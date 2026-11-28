@@ -120,6 +120,36 @@ class PlatformMiddleware(AgentMiddleware[HarnessState, Any, Any]):
         # LangGraph runs this after the entire parallel tool batch joins.
         return await self._read_steering(final=False)
 
+    def _model_system_message(
+        self, prompt: SystemMessage, *, final: bool
+    ) -> SystemMessage:
+        if not (final or self.steering_cursor):
+            return prompt
+        blocks: list[str | dict[str, Any]] = [dict(b) for b in prompt.content_blocks]
+        if self.steering_cursor:
+            blocks.append(
+                {
+                    "type": "text",
+                    "text": (
+                        "The user has updated the request during this run. Follow their latest "
+                        "instructions where they change the earlier request, keeping compatible "
+                        "requirements and reusing relevant tool results. Adjust any previous "
+                        "plan or draft to reflect the updated request."
+                    ),
+                }
+            )
+        if final:
+            blocks.append(
+                {
+                    "type": "text",
+                    "text": (
+                        "Tool execution is complete. Give the final answer now; do not call tools.\n"
+                        "Final answer instructions:\n" + self.runner.answer_instruction
+                    ),
+                }
+            )
+        return SystemMessage(content=blocks)
+
     async def awrap_model_call(
         self, request: ModelRequest, handler: Any
     ) -> ModelResponse:
@@ -143,21 +173,6 @@ class PlatformMiddleware(AgentMiddleware[HarnessState, Any, Any]):
                 if (tool.get("name") if isinstance(tool, dict) else tool.name) != "task"
             ]
         )
-        prompt = request.system_message or SystemMessage(content="")
-        if final:
-            blocks: list[str | dict[str, Any]] = [
-                dict(b) for b in prompt.content_blocks
-            ]
-            blocks.append(
-                {
-                    "type": "text",
-                    "text": (
-                        "Tool execution is complete. Give the final answer now; do not call tools.\n"
-                        "Final answer instructions:\n" + self.runner.answer_instruction
-                    ),
-                }
-            )
-            prompt = SystemMessage(content=blocks)
         request_messages = list(request.messages)
         if final and request_messages and isinstance(request_messages[-1], AIMessage):
             # Modern Anthropic models reject assistant-prefill requests. Keep
@@ -165,13 +180,16 @@ class PlatformMiddleware(AgentMiddleware[HarnessState, Any, Any]):
             request_messages.append(
                 HumanMessage(
                     content=(
-                        "Now answer the user's original request using the information above. "
-                        "Follow the final answer instructions and do not call tools."
+                        "Now answer the user's current request, including any updates they "
+                        "sent during this run. Use the relevant information above, follow "
+                        "the final answer instructions, and do not call tools."
                     )
                 )
             )
         request = request.override(
-            system_message=prompt,
+            system_message=self._model_system_message(
+                request.system_message or SystemMessage(content=""), final=final
+            ),
             tools=allowed_tools,
             tool_choice=None,
             messages=request_messages,

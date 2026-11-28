@@ -167,7 +167,10 @@ async def test_steering_joins_parallel_tool_batch_before_next_model(
     batch = call(call_id="fast", args={"city": "fast"})
     batch.tool_calls.extend(call(call_id="slow", args={"city": "slow"}).tool_calls)
     runner, model = engine(
-        [batch, answer()], [plugin(run=execute)], max_loop=1, steering_run_id="run"
+        [batch, answer("decision"), answer()],
+        [plugin(run=execute)],
+        max_loop=3,
+        steering_run_id="run",
     )
     chunks = [c async for c in WorkflowAgentRunner(engine=runner).run(span, trace)]
     receipt = next(
@@ -177,12 +180,19 @@ async def test_steering_joins_parallel_tool_batch_before_next_model(
     assert (
         sum(bool(chunk.choices[0].delta.tool_calls) for chunk in chunks[:receipt]) == 2
     )
-    model_inputs = model.prompts[-1]
-    assert {m.tool_call_id for m in model_inputs if isinstance(m, ToolMessage)} == {
+    decision, final = model.prompts[1:]
+    assert {m.tool_call_id for m in decision if isinstance(m, ToolMessage)} == {
         "fast",
         "slow",
     }
-    assert [m.content for m in model_inputs[-2:]] == ["Change city", "Be brief"]
+    assert [m.content for m in decision[-2:]] == ["Change city", "Be brief"]
+    assert "Follow their latest instructions" not in str(model.prompts[0][0].content)
+    for prompt in (decision, final):
+        assert "Follow their latest instructions" in str(prompt[0].content)
+    assert [m.id for m in final if m.id in {"one", "two"}] == ["one", "two"]
+    assert isinstance(final[-1], HumanMessage)
+    assert "current request" in final[-1].content
+    assert "original request" not in final[-1].content
 
 
 @pytest.mark.asyncio
