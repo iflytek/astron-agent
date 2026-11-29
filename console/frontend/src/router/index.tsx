@@ -24,6 +24,10 @@ function WorkflowToolRedirect({ panel }: { panel: 'analysis' | 'files' }) {
 }
 
 const AgentList = lazy(() => import('@/pages/agents/list'));
+const SuperAgentCatalog = lazy(() => import('@/pages/super-agents/catalog'));
+const SuperAgentWorkspace = lazy(
+  () => import('@/pages/super-agents/workspace')
+);
 const PersonalSpace = lazy(() => import('@/pages/space/personal'));
 const SpaceInvitations = lazy(() => import('@/pages/space/invitations'));
 const SpaceDetail = lazy(() => import('@/pages/space/space-detail'));
@@ -203,6 +207,22 @@ const routes = [
       </Suspense>
     ),
     children: [
+      {
+        path: '/space/super-agents',
+        element: (
+          <Suspense fallback={<Loading />}>
+            <SuperAgentCatalog />
+          </Suspense>
+        ),
+      },
+      {
+        path: '/space/super-agents/:id/:mode',
+        element: (
+          <Suspense fallback={<Loading />}>
+            <SuperAgentWorkspace />
+          </Suspense>
+        ),
+      },
       {
         path: '/space/agent',
         element: (

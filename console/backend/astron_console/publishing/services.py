@@ -12,14 +12,16 @@ from django.utils import timezone
 
 from astron_console.agents.definitions import READ, WRITE, snapshot_definition, validate_resources
 from astron_console.agents.models import Agent, AgentState, AgentVersion
+from astron_console.agents.super_definitions import SUPER_AGENT_VERSION, model_unavailability
 from astron_console.resources.common import number, parsed
-from astron_console.spaces.permissions import require_resource_access, space_membership
+from astron_console.spaces.permissions import identifier, require_resource_access, space_membership
 from astron_console.workflows.authorization import EXECUTE, active_scope, get_workflow
 from astron_console.workflows.execution_context import freeze_dependencies, freeze_graph
 from astron_console.workflows.models import Workflow, WorkflowVersion
 from astron_console.workflows.protocol import clean_config, to_protocol
 from astron_console.workflows.validation import validate_graph
 
+from . import super_release
 from .models import (
     App,
     Approval,
@@ -32,6 +34,11 @@ from .models import (
 
 logger = logging.getLogger(__name__)
 CHANNELS = {"MARKET", "API", "INTERNAL", "WECHAT"}
+
+
+class DraftRevisionConflict(ValidationError):
+    def __init__(self):
+        super().__init__("Super Agent 已被修改，请刷新并重新确认发布配置")
 
 
 def publication_target(channel, target_id):
@@ -48,8 +55,9 @@ def publication_target(channel, target_id):
     return channel, target_id
 
 
-def get_bot(scope, bot_id, permission=READ):
-    bot = Agent.objects.filter(pk=number(bot_id), is_delete=0).first()
+def get_bot(scope, bot_id, permission=READ, *, lock=False):
+    query = Agent.objects.select_for_update() if lock else Agent.objects
+    bot = query.filter(pk=number(bot_id), is_delete=0).first()
     if bot is None:
         raise Http404
     require_resource_access(
@@ -83,12 +91,28 @@ def workflow_for_bot(scope, bot):
     return get_workflow(scope, key, EXECUTE)
 
 
+def check_draft_revision(bot, expected_revision):
+    if bot.version != SUPER_AGENT_VERSION or expected_revision is None:
+        return
+    expected = identifier(expected_revision, required=True)
+    revision = AgentState.objects.filter(agent_id=bot.pk).values_list("revision", flat=True).first()
+    if expected != (revision if revision is not None else 1):
+        raise DraftRevisionConflict
+
+
 @transaction.atomic
-def _snapshot_candidate(scope, bot_id, version_id=None):
-    bot = get_bot(scope, bot_id, WRITE)
-    bot = Agent.objects.select_for_update().get(pk=bot.pk)
-    require_resource_access(scope, owner_uid=bot.uid, space_id=bot.space_id, permission_key=WRITE)
-    if bot.version == 1:
+def _snapshot_candidate(scope, bot_id, version_id=None, *, expected_revision=None):
+    bot = get_bot(scope, bot_id, WRITE, lock=True)
+    check_draft_revision(bot, expected_revision)
+    if bot.version == SUPER_AGENT_VERSION:
+        if version_id is not None:
+            raise ValidationError("Super Agent 发布使用当前已保存配置")
+        config = super_release.snapshot(scope, bot)
+        version = AgentVersion.objects.create(
+            agent_id=bot.pk, definition=config, created_by=scope.uid
+        )
+        kind, resource_id = super_release.SUPER_AGENT_KIND, str(bot.pk)
+    elif bot.version == 1:
         if version_id is None:
             config = snapshot_definition(bot, scope)
             validate_resources(scope, config)
@@ -148,12 +172,13 @@ def _snapshot_candidate(scope, bot_id, version_id=None):
         if media:
             config["talkAgentConfig"] = clean_config(media)
         kind, resource_id = "workflow", str(workflow.flow_id)
-    config = dict(config)
-    config["executionSnapshots"] = (
-        freeze_dependencies(scope, agent_config=config)
-        if kind == "agent"
-        else freeze_dependencies(scope, workflow=workflow, graph=graph)
-    )
+    if kind != super_release.SUPER_AGENT_KIND:
+        config = dict(config)
+        config["executionSnapshots"] = (
+            freeze_dependencies(scope, agent_config=config)
+            if kind == "agent"
+            else freeze_dependencies(scope, workflow=workflow, graph=graph)
+        )
     return PublicationCandidate.objects.create(
         bot_id=bot.pk,
         resource_kind=kind,
@@ -166,8 +191,8 @@ def _snapshot_candidate(scope, bot_id, version_id=None):
     )
 
 
-def create_candidate(scope, bot_id, version_id=None):
-    candidate = _snapshot_candidate(scope, bot_id, version_id)
+def create_candidate(scope, bot_id, version_id=None, *, expected_revision=None):
+    candidate = _snapshot_candidate(scope, bot_id, version_id, expected_revision=expected_revision)
     validate_candidate_engine(candidate)
     return candidate
 
@@ -178,11 +203,25 @@ def validate_candidate_engine(candidate, *, validation_timeout=60):
     if candidate.resource_kind == "workflow":
         workflow = get_workflow(scope, candidate.resource_id, EXECUTE)
         validate_graph(candidate.definition["graph"], workflow, scope, timeout=validation_timeout)
+    elif candidate.resource_kind == super_release.SUPER_AGENT_KIND:
+        super_release.validate_members(scope, candidate.definition)
 
 
 def validate_candidate(candidate):
     scope = candidate_scope(candidate)
     bot = get_bot(scope, candidate.bot_id)
+    if candidate.resource_kind == super_release.SUPER_AGENT_KIND:
+        version = AgentVersion.objects.filter(pk=candidate.version_id, agent_id=bot.pk).first()
+        if (
+            bot.version != SUPER_AGENT_VERSION
+            or candidate.resource_id != str(bot.pk)
+            or version is None
+            or version.definition != candidate.definition
+        ):
+            raise ValidationError("发布快照已失效")
+        if reason := model_unavailability(scope, candidate.definition["modelId"]):
+            raise ValidationError(f"路由模型不可用（{reason}）")
+        return scope
     if candidate.resource_kind == "agent":
         version = AgentVersion.objects.filter(pk=candidate.version_id, agent_id=bot.pk).first()
         definition = {
@@ -233,7 +272,9 @@ def activate(candidate, channel, target_id=""):
 def _activate(candidate, channel, target_id=""):
     channel, target_id = publication_target(channel, target_id)
     Agent.objects.select_for_update().get(pk=candidate.bot_id)
-    validate_candidate(candidate)
+    scope = validate_candidate(candidate)
+    if candidate.resource_kind == super_release.SUPER_AGENT_KIND:
+        super_release.validate_members(scope, candidate.definition)
     if channel == "API":
         app = App.objects.filter(app_id=target_id, uid=candidate.created_by, is_delete=0).first()
         if app is None:
@@ -244,7 +285,7 @@ def _activate(candidate, channel, target_id=""):
         target_id=target_id,
         defaults={"candidate": candidate, "active": True, "update_time": timezone.now()},
     )
-    if candidate.resource_kind == "agent":
+    if candidate.resource_kind in {"agent", super_release.SUPER_AGENT_KIND}:
         AgentState.objects.update_or_create(
             agent_id=candidate.bot_id, defaults={"published_version_id": candidate.version_id}
         )
@@ -282,7 +323,9 @@ def _activate(candidate, channel, target_id=""):
     return publication
 
 
-def submit(scope, bot_id, channel, *, target_id="", version_id=None, reason=""):
+def submit(
+    scope, bot_id, channel, *, target_id="", version_id=None, reason="", expected_revision=None
+):
     channel, target_id = publication_target(channel, target_id)
     if not isinstance(reason, str) or len(reason) > 512:
         raise ValidationError("申请理由过长")
@@ -296,19 +339,13 @@ def submit(scope, bot_id, channel, *, target_id="", version_id=None, reason=""):
     if pending and channel == "WECHAT":
         raise PermissionDenied
     if pending:
-        previous = Approval.objects.filter(
-            resource_id=str(bot.pk),
-            publish_type=channel,
-            target_id=target_id,
-            requester_uid=scope.uid,
-            space_id=scope.space_id,
-            deleted=0,
-            approval_status="PENDING",
-            candidate__isnull=False,
-        ).first()
-        if previous:
-            return {"approvalRequired": True, "approvalId": previous.pk, "status": "PENDING"}
-    candidate = create_candidate(scope, bot.pk, version_id)
+        with transaction.atomic():
+            bot = get_bot(scope, bot.pk, WRITE, lock=True)
+            check_draft_revision(bot, expected_revision)
+            previous = find_pending_approval(scope, bot, channel, target_id)
+            if previous:
+                return pending_approval(bot, previous)
+    candidate = create_candidate(scope, bot.pk, version_id, expected_revision=expected_revision)
     return _submit_candidate(scope, candidate, channel, target_id, reason)
 
 
@@ -326,18 +363,9 @@ def _submit_candidate(scope, candidate, channel, target_id, reason):
     ):
         raise PermissionDenied("发布应用不属于申请人")
     if pending:
-        previous = Approval.objects.filter(
-            resource_id=str(bot.pk),
-            publish_type=channel,
-            target_id=target_id,
-            requester_uid=scope.uid,
-            space_id=scope.space_id,
-            deleted=0,
-            approval_status="PENDING",
-            candidate__isnull=False,
-        ).first()
+        previous = find_pending_approval(scope, bot, channel, target_id)
         if previous:
-            return {"approvalRequired": True, "approvalId": previous.pk, "status": "PENDING"}
+            return pending_approval(bot, previous)
         approval = Approval.objects.create(
             space_id=scope.space_id,
             resource_id=str(bot.pk),
@@ -365,6 +393,28 @@ def _submit_candidate(scope, candidate, channel, target_id, reason):
     }
 
 
+def find_pending_approval(scope, bot, channel, target_id):
+    return Approval.objects.filter(
+        resource_id=str(bot.pk),
+        publish_type=channel,
+        target_id=target_id,
+        requester_uid=scope.uid,
+        space_id=scope.space_id,
+        deleted=0,
+        approval_status="PENDING",
+        candidate__isnull=False,
+    ).first()
+
+
+def pending_approval(bot, previous):
+    if bot.version == SUPER_AGENT_VERSION and any(
+        previous.candidate.definition.get(key) != value
+        for key, value in super_release.draft(bot).items()
+    ):
+        raise ValidationError("Super Agent 配置已变更，请撤回原申请后重新提交")
+    return {"approvalRequired": True, "approvalId": previous.pk, "status": "PENDING"}
+
+
 @transaction.atomic
 def offline(scope, bot_id, channel, target_id=""):
     channel, target_id = publication_target(channel, target_id)
@@ -390,7 +440,7 @@ def refresh_release_state(bot):
         .order_by("-update_time", "-id")
         .first()
     )
-    if bot.version == 1:
+    if bot.version in {1, SUPER_AGENT_VERSION}:
         AgentState.objects.filter(agent_id=bot.pk).update(
             published_version_id=remaining.candidate.version_id if remaining else None
         )

@@ -150,22 +150,45 @@ export default function ResourceNavigation(): ReactElement {
     };
   }, [user.uid, scopeRevision]);
 
+  const changeScope = (updateScope: () => void, destination: string): void => {
+    const apply = () => {
+      updateScope();
+      window.location.assign(destination);
+    };
+    if (
+      window.dispatchEvent(
+        new CustomEvent('console-scope-change', {
+          cancelable: true,
+          detail: apply,
+        })
+      )
+    )
+      apply();
+  };
+
   const selectSpace = (value: string): void => {
     const selected = spaces.find(item => String(item.id) === value);
     if (value && !selected) return;
-    setSpaceStore({
-      spaceId: selected ? String(selected.id) : '',
-      spaceName: selected?.name || '',
-      enterpriseName: selected?.enterpriseId
-        ? teams.find(team => String(team.id) === String(selected.enterpriseId))
-            ?.name || ''
-        : '',
-      enterpriseId: selected?.enterpriseId ? String(selected.enterpriseId) : '',
-      spaceType: selected?.enterpriseId ? 'team' : 'personal',
-      spaceAvatar: selected?.avatarUrl || '',
-    });
-    // Remount editors: pending changes must never move into a different scope.
-    window.location.assign('/space/agent');
+    changeScope(
+      () =>
+        setSpaceStore({
+          spaceId: selected ? String(selected.id) : '',
+          spaceName: selected?.name || '',
+          enterpriseName: selected?.enterpriseId
+            ? teams.find(
+                team => String(team.id) === String(selected.enterpriseId)
+              )?.name || ''
+            : '',
+          enterpriseId: selected?.enterpriseId
+            ? String(selected.enterpriseId)
+            : '',
+          spaceType: selected?.enterpriseId ? 'team' : 'personal',
+          spaceAvatar: selected?.avatarUrl || '',
+        }),
+      pathname.startsWith('/space/super-agents')
+        ? '/space/super-agents'
+        : '/space/agent'
+    );
   };
 
   const selectTeam = (value: string): void => {
@@ -175,15 +198,18 @@ export default function ResourceNavigation(): ReactElement {
     }
     const team = teams.find(item => String(item.id) === value);
     if (!team) return;
-    setSpaceStore({
-      spaceId: '',
-      spaceName: '',
-      spaceAvatar: '',
-      enterpriseId: value,
-      enterpriseName: team.name,
-      spaceType: 'team',
-    });
-    window.location.assign(`/enterprise/${value}/space`);
+    changeScope(
+      () =>
+        setSpaceStore({
+          spaceId: '',
+          spaceName: '',
+          spaceAvatar: '',
+          enterpriseId: value,
+          enterpriseName: team.name,
+          spaceType: 'team',
+        }),
+      `/enterprise/${value}/space`
+    );
   };
 
   const section = pathname.startsWith('/resource/')

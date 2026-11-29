@@ -1,9 +1,11 @@
+import hashlib
 import logging
 import secrets
+from types import SimpleNamespace
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import connection
+from django.db import connection, transaction
 from django.http import Http404
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
@@ -267,7 +269,7 @@ def runtime(request):
         from .e2b_files import workspace_metadata
 
         resource, purpose = workspace_resource(request, scope, agent, workflow, allow_public=True)
-        if resource is not None:
+        if resource is not None and not getattr(resource, "ephemeral", False):
             data["workspaceMetadata"] = workspace_metadata(resource, purpose)
     return no_store(data)
 
@@ -314,12 +316,24 @@ def workspace_resource(request, scope, agent, workflow, *, allow_public=False):
             )
         ):
             raise PermissionDenied
-    return agent if agent is not None else workflow, purpose
+    resource = agent if agent is not None else workflow
+    if root.snapshots.get("superAgentParentId"):
+        directory = resource.sandbox_directory.rsplit("/", 1)[0]
+        identity = hashlib.sha256(f"{root_id}:{run_id}:{request.GET.get('nodeId', '')}".encode())
+        resource = SimpleNamespace(
+            sandbox_directory=(
+                f"{directory}/dispatch-{int(root.deadline.timestamp())}-{identity.hexdigest()}"
+            ),
+            ephemeral=True,
+        )
+    return resource, purpose
 
 
 def docker_runtime(request, scope, agent, workflow, row):
-    resource, _ = workspace_resource(request, scope, agent, workflow)
+    resource, kind = workspace_resource(request, scope, agent, workflow)
     identity = sandbox_identity(resource)
+    if getattr(resource, "ephemeral", False):
+        register_dispatch_sandbox(request.GET["rootId"], kind, identity)
     return {
         "provider": "docker",
         "timeoutSeconds": row.timeout_seconds,
@@ -328,3 +342,15 @@ def docker_runtime(request, scope, agent, workflow, row):
         "sandboxResourceId": identity["resourceId"],
         "sandboxDirectory": resource.sandbox_directory,
     }
+
+
+@transaction.atomic
+def register_dispatch_sandbox(root_id, kind, identity):
+    from astron_console.workflows.execution_context import checked_root
+
+    root = checked_root(root_id, lock=True)
+    directories = root.snapshots.setdefault("dispatchSandboxes", [])
+    directory = {"kind": kind, **identity}
+    if directory not in directories:
+        directories.append(directory)
+        root.save(update_fields=["snapshots"])

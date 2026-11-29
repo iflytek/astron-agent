@@ -292,14 +292,25 @@ def deletion_marker(resource_id):
     return ".deleted-" + hashlib.sha256(resource_id.encode()).hexdigest()
 
 
+def dispatch_expired(resource_id):
+    match = re.fullmatch(r"dispatch-([0-9]{1,12})-[a-f0-9]{64}", resource_id)
+    return match is not None and time.time() >= int(match[1])
+
+
 def purge_resource(subject):
     with directory(WORKSPACE, subject[:-1], create=True) as parent:
         resource_id = subject[-1]
         marker = deletion_marker(resource_id)
-        fd = os.open(
-            marker, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=parent
-        )
-        os.close(fd)
+        if dispatch_expired(resource_id):
+            try:
+                os.unlink(marker, dir_fd=parent)
+            except FileNotFoundError:
+                pass
+        else:
+            fd = os.open(
+                marker, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=parent
+            )
+            os.close(fd)
         try:
             st = os.stat(resource_id, dir_fd=parent, follow_symlinks=False)
         except FileNotFoundError:
@@ -311,6 +322,8 @@ def purge_resource(subject):
 
 
 def require_live_resource(subject):
+    if dispatch_expired(subject[-1]):
+        raise JobError(410, "Dispatch workspace expired")
     try:
         with directory(WORKSPACE, subject[:-1]) as parent:
             os.stat(deletion_marker(subject[-1]), dir_fd=parent, follow_symlinks=False)

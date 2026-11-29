@@ -65,7 +65,9 @@ def select_graph(workflow, version=None):
     return graph_value(row.data), row.pk
 
 
-def freeze_dependencies(scope, *, workflow=None, graph=None, agent_config=None, previous=None):
+def freeze_dependencies(
+    scope, *, workflow=None, graph=None, agent_config=None, previous=None, reachable_only=False
+):
     snapshots = copy.deepcopy(previous or {"workflows": {}, "agents": {}})
     seen_flows, seen_agents = set(), set()
 
@@ -108,6 +110,15 @@ def freeze_dependencies(scope, *, workflow=None, graph=None, agent_config=None, 
         visit_flow(workflow, graph)
     if agent_config:
         agent_dependencies(agent_config)
+    if reachable_only:
+        return {
+            "agents": {
+                key: value for key, value in snapshots["agents"].items() if key in seen_agents
+            },
+            "workflows": {
+                key: value for key, value in snapshots["workflows"].items() if key in seen_flows
+            },
+        }
     return snapshots
 
 

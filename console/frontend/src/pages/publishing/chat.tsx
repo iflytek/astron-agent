@@ -28,7 +28,7 @@ import styles from './index.module.scss';
 interface Detail {
   name: string;
   description: string;
-  kind: 'agent' | 'workflow';
+  kind: 'agent' | 'workflow' | 'super-agent';
   prologue: string;
   supportUpload: boolean;
   inputs: (Pick<
@@ -52,6 +52,7 @@ interface Run {
   status: string;
   files?: PublishedFile[];
   interrupt?: Interrupt | null;
+  progress?: string;
 }
 
 interface Interrupt {
@@ -145,6 +146,7 @@ function PublishedConversation({
   detail: Detail;
 }) {
   const workflow = detail.kind === 'workflow';
+  const superAgent = detail.kind === 'super-agent';
   const emptyParams = () =>
     detail.inputs.map(({ allowedFileType, ...input }) => {
       const fileType =
@@ -177,6 +179,11 @@ function PublishedConversation({
   const alive = useRef(true);
   const stopRequested = useRef(false);
   const runId = useRef('');
+  const attemptedTurn = useRef<{
+    session: string;
+    message: string;
+    requestId: string;
+  }>();
   const fileInput = useRef<HTMLInputElement>(null);
   const messageList = useRef<HTMLDivElement>(null);
   const followsLatest = useRef(true);
@@ -231,6 +238,45 @@ function PublishedConversation({
       active = false;
     };
   }, [botId, shareKey, revision]);
+
+  useEffect(() => {
+    if (!superAgent || !running || busy || !latest?.id) return;
+    const controller = new AbortController();
+    let polling = false;
+    const timer = window.setInterval(() => {
+      if (polling) return;
+      polling = true;
+      void http
+        .get<unknown, Run[]>(`/published/${botId}/history`, {
+          params: { shareKey },
+          signal: controller.signal,
+        })
+        .then(rows => {
+          if (controller.signal.aborted) return;
+          setHistory(rows);
+          if (
+            rows.some(
+              run =>
+                run.id === latest.id &&
+                run.status !== 'running' &&
+                run.status !== 'resuming'
+            )
+          ) {
+            setCurrent(previous =>
+              previous?.id === latest.id ? undefined : previous
+            );
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          polling = false;
+        });
+    }, 2500);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [botId, busy, latest?.id, running, shareKey, superAgent]);
 
   useEffect(() => {
     if (messageList.current && followsLatest.current) {
@@ -299,6 +345,15 @@ function PublishedConversation({
       return;
     }
 
+    let requestId: string | undefined;
+    if (superAgent && typeof question === 'string') {
+      const previous = attemptedTurn.current;
+      requestId =
+        previous?.session === session && previous.message === question
+          ? previous.requestId
+          : uuid();
+      attemptedTurn.current = { session, message: question, requestId };
+    }
     const abort = new AbortController();
     controller.current = abort;
     stopRequested.current = false;
@@ -323,6 +378,7 @@ function PublishedConversation({
               : question,
             answer: '',
             status: 'running',
+            progress: superAgent ? '正在分配任务' : undefined,
             files,
           }
     );
@@ -355,7 +411,12 @@ function PublishedConversation({
               : {
                   ...(workflow
                     ? { inputs: question }
-                    : { message: question, files: files.map(file => file.id) }),
+                    : {
+                        message: question,
+                        ...(superAgent
+                          ? { requestId }
+                          : { files: files.map(file => file.id) }),
+                      }),
                   sessionId: session,
                   shareKey,
                 }
@@ -402,6 +463,7 @@ function PublishedConversation({
             }
             if (event.event === 'end' || event.event === 'run-end') {
               ended = true;
+              attemptedTurn.current = undefined;
               setCurrent(
                 previous =>
                   previous && {
@@ -414,6 +476,28 @@ function PublishedConversation({
                       data.status === 'paused' ? pendingInterrupt : null,
                   }
               );
+              return;
+            }
+            if (
+              superAgent &&
+              (event.event === 'stage' || event.event === 'progress')
+            ) {
+              setCurrent(previous => {
+                if (!previous) return previous;
+                if (data.stage === 'summarizing')
+                  return { ...previous, progress: '正在整理结果' };
+                if (typeof data.count === 'number' && data.count > 0)
+                  return {
+                    ...previous,
+                    progress: '正在处理 ' + data.count + ' 项任务',
+                  };
+                if (data.stage === 'executing') {
+                  if (previous.progress?.startsWith('正在处理'))
+                    return previous;
+                  return { ...previous, progress: '正在处理任务' };
+                }
+                return previous;
+              });
               return;
             }
             if (event.event === 'error' || Number(data.code)) {
@@ -738,12 +822,19 @@ function PublishedConversation({
                           <Attachment key={file.id} file={file} />
                         ))}
                       {run.status !== 'completed' && (
-                        <span className={`agents-status ${run.status}`}>
+                        <span
+                          role="status"
+                          className={`agents-status ${run.status}`}
+                        >
                           {run.status === 'paused'
                             ? '等待补充输入'
-                            : statusText[
-                                run.status as keyof typeof statusText
-                              ] || run.status}
+                            : run.status === 'partial'
+                              ? '部分完成'
+                              : run.status === 'running' && run.progress
+                                ? run.progress
+                                : statusText[
+                                    run.status as keyof typeof statusText
+                                  ] || run.status}
                         </span>
                       )}
                     </div>

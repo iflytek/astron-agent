@@ -59,7 +59,12 @@ def run_data(row):
 def get_session(request, agent_id, session_id):
     agent, scope = get_agent(request, agent_id)
     row = AgentSession.objects.filter(
-        pk=session_id, agent_id=agent.pk, uid=scope.uid, space_id=scope.space_id, deleted=False
+        pk=session_id,
+        agent_id=agent.pk,
+        uid=scope.uid,
+        space_id=scope.space_id,
+        deleted=False,
+        kind__in=("chat", "debug"),
     ).first()
     if row is None:
         raise Http404
@@ -132,6 +137,7 @@ def stop(request, agent_id, run_id):
         session__agent_id=agent_id,
         session__uid=scope.uid,
         session__space_id=scope.space_id,
+        session__kind__in=("chat", "debug"),
     ).first()
     if not row:
         raise Http404

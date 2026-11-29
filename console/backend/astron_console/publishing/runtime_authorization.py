@@ -4,6 +4,7 @@ from django.core.exceptions import PermissionDenied
 from django.http import Http404
 
 from astron_console.accounts.models import User
+from astron_console.agents.conversation_models import AgentRun
 from astron_console.agents.definitions import get_scoped_agent
 from astron_console.spaces.permissions import space_membership
 from astron_console.workflows.authorization import active_scope
@@ -13,6 +14,18 @@ from .services import require_publication
 
 
 def grant_for_root(root):
+    if parent_id := root.snapshots.get("superAgentParentId"):
+        if not AgentRun.objects.filter(
+            pk=parent_id, status="running", cancel_requested=False
+        ).exists():
+            raise PermissionDenied
+    if super_run_id := root.snapshots.get("superAgentRunId"):
+        grant = (
+            PublicRunGrant.objects.filter(run_id=super_run_id).select_related("candidate").first()
+        )
+        if grant is None:
+            raise PermissionDenied
+        return grant
     return PublicRunGrant.objects.filter(root_id=root.pk).select_related("candidate").first()
 
 
@@ -59,6 +72,8 @@ def memory_scope(root, agent):
     grant = check_root(root)
     if grant is None:
         return active_scope(root.uid, root.space_id)
+    if grant.candidate.resource_kind == "super-agent":
+        return None
     if grant.identity_kind != "console":
         return None
     try:

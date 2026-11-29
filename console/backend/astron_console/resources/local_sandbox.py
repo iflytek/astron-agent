@@ -62,6 +62,32 @@ def purge_deleted_resources():
                 continue
             pending.filter(pk=resource.pk).update(sandbox_cleanup_pending=False)
             logger.info("Sandbox directory removed kind=%s id=%s", kind, resource.pk)
+    purge_dispatch_sandboxes()
+
+
+def purge_dispatch_sandboxes():
+    from django.utils import timezone
+
+    from astron_console.workflows.models import ExecutionContext
+
+    closed = ExecutionContext.objects.filter(
+        deadline__lte=timezone.now(),
+        snapshots__dispatchSandboxes__isnull=False,
+    )
+    for root in closed.iterator(chunk_size=100):
+        remaining = []
+        for directory in root.snapshots["dispatchSandboxes"]:
+            try:
+                request_runner("purge", **directory)
+            except Http404:
+                pass
+            except (ValidationError, UpstreamError):
+                remaining.append(directory)
+        if remaining:
+            root.snapshots["dispatchSandboxes"] = remaining
+        else:
+            root.snapshots.pop("dispatchSandboxes")
+        root.save(update_fields=["snapshots"])
 
 
 def request_runner(operation, **fields):

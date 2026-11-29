@@ -25,6 +25,7 @@ interface Item {
   isFavorite: boolean;
   avatar?: string;
   version: number;
+  resourceKind?: 'agent' | 'workflow' | 'super-agent';
   botType?: number | null;
 }
 interface MarketCardProps {
@@ -39,7 +40,8 @@ function MarketCard({
   busy,
   onFavorite,
 }: MarketCardProps): ReactElement {
-  const isWorkflow = item.version !== 1;
+  const superAgent = item.resourceKind === 'super-agent' || item.version === 5;
+  const isWorkflow = !superAgent && item.version !== 1;
   const fallback = isWorkflow ? workflowIcon : botIcon;
   return (
     <article className={styles.card}>
@@ -62,7 +64,11 @@ function MarketCard({
           <div className={styles.details}>
             <h2 title={item.botName}>{item.botName}</h2>
             <span className={styles.tag}>
-              {isWorkflow ? '工作流' : '独立 Agent'}
+              {superAgent
+                ? 'Super Agent'
+                : isWorkflow
+                  ? '工作流'
+                  : '独立 Agent'}
             </span>
           </div>
         </Link>

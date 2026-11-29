@@ -27,6 +27,7 @@ const BasicLayout: FC<BasicLayoutProps> = ({ showHeader }) => {
   const { enterpriseId, spaceId } = useSpaceStore();
   const requiresSpace =
     isResource ||
+    /^\/space\/super-agents(\/|$)/.test(location.pathname) ||
     /^\/management\/(model|release)(\/|$)/.test(location.pathname) ||
     ['/management/bot-api', '/space/agent', '/space/workflows'].includes(
       location.pathname

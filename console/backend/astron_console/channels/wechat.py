@@ -22,7 +22,7 @@ from redis.exceptions import RedisError
 
 from astron_console.agents.memory import decrypt as decrypt_secret
 from astron_console.agents.memory import encrypt as encrypt_secret
-from astron_console.http import api_endpoint
+from astron_console.http import api_endpoint, error_response
 from astron_console.resources.common import UpstreamError, number, scope_for, text, upstream_errors
 from astron_console.spaces.permissions import require_resource_access
 
@@ -133,7 +133,12 @@ def authorizer_token(appid):
 @api_endpoint(["POST"])
 @upstream_errors
 def auth_url(request):
-    from astron_console.publishing.services import assert_direct_publish, create_candidate
+    from astron_console.publishing.public_runtime import wechat_workflow_input
+    from astron_console.publishing.services import (
+        DraftRevisionConflict,
+        assert_direct_publish,
+        create_candidate,
+    )
 
     scope = scope_for(request, WRITE)
     assert_direct_publish(scope)
@@ -151,7 +156,15 @@ def auth_url(request):
         or urlsplit(redirect).netloc != urlsplit(settings.CONSOLE_PUBLIC_ORIGIN).netloc
     ):
         raise ValidationError("微信授权回调必须是本站HTTPS地址")
-    candidate = create_candidate(scope, number(request.payload.get("botId")))
+    try:
+        candidate = create_candidate(
+            scope,
+            number(request.payload.get("botId")),
+            expected_revision=request.payload.get("expectedRevision"),
+        )
+    except DraftRevisionConflict as exc:
+        return error_response(exc.messages[0], 409)
+    wechat_workflow_input(candidate)
     code = clients.pre_auth_code(access_token())
     state = secrets.token_urlsafe(32)
     with transaction.atomic():
@@ -199,10 +212,13 @@ def auth_url(request):
 @api_endpoint(["POST"])
 @upstream_errors
 def auth_callback(request):
-    from astron_console.publishing.models import PublicationCandidate
+    from astron_console.agents.models import Agent
+    from astron_console.publishing.models import Publication, PublicationCandidate
+    from astron_console.publishing.public_runtime import wechat_workflow_input
     from astron_console.publishing.services import (
         _activate,
         assert_direct_publish,
+        refresh_release_state,
         validate_candidate_engine,
     )
 
@@ -226,11 +242,13 @@ def auth_callback(request):
         auth.status = "exchanging"
         auth.save(update_fields=["status"])
     try:
-        info = clients.query_authorizer(access_token(), code)
+        component_access_token = access_token()
+        info = clients.query_authorizer(component_access_token, code)
         if info["authorizer_appid"] != auth.appid:
             raise ValidationError("实际授权公众号与请求不匹配")
-        receiver_id = clients.authorizer_identity(access_token(), auth.appid)
+        receiver_id = clients.authorizer_identity(component_access_token, auth.appid)
         candidate = PublicationCandidate.objects.get(pk=auth.candidate_id)
+        wechat_workflow_input(candidate)
         validate_candidate_engine(candidate)
         with transaction.atomic():
             auth = WechatAuthorization.objects.select_for_update().get(pk=auth.pk)
@@ -241,13 +259,24 @@ def auth_callback(request):
             ):
                 raise ValidationError("微信授权请求已取消")
             assert_direct_publish(scope)
+            former_publications = Publication.objects.filter(
+                channel="WECHAT", target_id=auth.appid, active=True
+            ).exclude(bot_id=candidate.bot_id)
+            former_bot_ids = set(former_publications.values_list("bot_id", flat=True))
+            bots = list(
+                Agent.objects.select_for_update()
+                .filter(pk__in=former_bot_ids | {candidate.bot_id})
+                .order_by("pk")
+            )
             publication = _activate(candidate, "WECHAT", target_id=auth.appid)
-            # A different active agent binding for this account is explicitly revoked.
-            from astron_console.publishing.models import Publication
-
-            Publication.objects.filter(channel="WECHAT", target_id=auth.appid).exclude(
-                pk=publication.pk
-            ).update(active=False)
+            WebhookEvent.objects.filter(
+                publication_id__in=former_publications.values("pk"),
+                status__in=["queued", "running"],
+            ).update(status="failed", error="微信公众号已改绑", updated_at=timezone.now())
+            former_publications.update(active=False, update_time=timezone.now())
+            for bot in bots:
+                if bot.pk in former_bot_ids:
+                    refresh_release_state(bot)
             save_credentials(
                 auth.appid,
                 {
@@ -297,6 +326,9 @@ def revoke(appid):
         status="revoked", updated_at=timezone.now()
     )
     Publication.objects.filter(channel="WECHAT", target_id=appid).update(active=False)
+    WebhookEvent.objects.filter(appid=appid, status__in=["queued", "running"]).update(
+        status="failed", error="微信发布已撤销", updated_at=timezone.now()
+    )
     for row in bindings:
         WechatRecord.objects.create(bot_id=row.bot_id, appid=appid, auth_type=2)
     for bot in bots:
@@ -304,22 +336,44 @@ def revoke(appid):
 
 
 @api_endpoint(["GET", "DELETE"])
+@transaction.atomic
 def binding(request):
     from astron_console.publishing.services import assert_direct_publish
 
     scope = scope_for(request, WRITE)
     payload = request.GET if request.method == "GET" else request.payload
-    auth = WechatAuthorization.objects.filter(
+    authorizations = WechatAuthorization.objects.filter(
         appid=text(payload, "appid", required=True, limit=100)
-    ).first()
+    )
+    if request.method == "DELETE":
+        authorizations = authorizations.select_for_update()
+    auth = authorizations.first()
     if auth is None:
         raise Http404
     require_resource_access(scope, owner_uid=auth.uid, space_id=auth.space_id, permission_key=WRITE)
     if request.method == "DELETE":
         assert_direct_publish(scope)
+        if (bot_id := payload.get("botId")) is not None:
+            from astron_console.publishing.models import Publication
+
+            if not Publication.objects.filter(
+                pk=auth.publication_id, bot_id=number(bot_id), active=True
+            ).exists():
+                raise ValidationError("该公众号未发布到当前应用")
         revoke(auth.appid)
         return None
     return {"appid": auth.appid, "status": auth.status, "publicationId": auth.publication_id}
+
+
+def require_active_binding(publication, appid):
+    if (
+        publication.channel != "WECHAT"
+        or publication.target_id != appid
+        or not WechatBinding.objects.filter(
+            appid=appid, bot_id=publication.bot_id, status=1
+        ).exists()
+    ):
+        raise PermissionDenied
 
 
 @csrf_exempt
@@ -377,17 +431,15 @@ def callback(request, appid=None):
                     status="done",
                 )
             else:
-                auth = WechatAuthorization.objects.filter(appid=appid).first()
-                binding = WechatBinding.objects.filter(appid=appid, status=1).first()
-                if auth is None or binding is None or not auth.publication_id:
+                auth = WechatAuthorization.objects.select_for_update().filter(appid=appid).first()
+                if auth is None or auth.status == "revoked" or not auth.publication_id:
                     raise PermissionDenied
                 if not auth.receiver_id or data.get("ToUserName") != auth.receiver_id:
                     raise PermissionDenied
                 from astron_console.publishing.services import require_publication
 
                 publication = require_publication(publication_id=auth.publication_id)
-                if publication.channel != "WECHAT" or publication.target_id != appid:
-                    raise PermissionDenied
+                require_active_binding(publication, appid)
                 if data.get("MsgType") != "text":
                     WebhookEvent.objects.create(
                         event_key=key,

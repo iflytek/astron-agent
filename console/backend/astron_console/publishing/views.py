@@ -12,8 +12,12 @@ from django.views.decorators.cache import never_cache
 
 from astron_console.accounts.deployment import public_origin
 from astron_console.agents.definitions import LIST as AGENT_LIST
-from astron_console.agents.models import Agent, AgentFavorite, AgentRun, AgentVersion
-from astron_console.http import api_endpoint
+from astron_console.agents.models import Agent, AgentFavorite, AgentRun, AgentState, AgentVersion
+from astron_console.agents.super_definitions import (
+    SUPER_AGENT_VERSION,
+    current_member,
+)
+from astron_console.http import api_endpoint, error_response
 from astron_console.resources.common import number, serialize, text, upstream_errors
 from astron_console.spaces.permissions import (
     permits,
@@ -25,7 +29,7 @@ from astron_console.workflows.management_views import LIST as WORKFLOW_LIST
 from astron_console.workflows.models import Workflow, WorkflowRun, WorkflowVersion
 from astron_console.workflows.protocol import schema as workflow_schema
 
-from . import services, tenant
+from . import services, super_release, tenant
 from .models import (
     App,
     Approval,
@@ -36,6 +40,8 @@ from .models import (
     ShareRecord,
     WorkflowBot,
 )
+
+AGENT_TYPES = (1, SUPER_AGENT_VERSION)
 
 
 def paginated(query, payload, serializer):
@@ -74,7 +80,10 @@ def projection(publication, uid=None):
             if candidate.resource_kind == "workflow"
             else config.get("botType", 1)
         ),
-        "version": 1 if candidate.resource_kind == "agent" else 3,
+        "version": {"agent": 1, super_release.SUPER_AGENT_KIND: SUPER_AGENT_VERSION}.get(
+            candidate.resource_kind, 3
+        ),
+        "resourceKind": candidate.resource_kind,
         "versionId": candidate.version_id,
         "publicationId": publication.pk,
         "prologue": config.get("prologue", ""),
@@ -84,7 +93,35 @@ def projection(publication, uid=None):
     }
 
 
-def bot_data(bot, scope):
+def publication_data(row, *, details):
+    config = row.candidate.definition
+    result = {
+        "id": row.pk,
+        "channel": row.channel,
+        "versionId": row.candidate.version_id,
+        "targetId": row.target_id,
+        "updatedTime": row.update_time,
+        "hasFrozenDependencies": "executionSnapshots" in config or "memberAccess" in config,
+    }
+    if details and row.candidate.resource_kind == super_release.SUPER_AGENT_KIND:
+        try:
+            publisher = services.candidate_scope(row.candidate)
+        except (PermissionDenied, Http404):
+            result["memberStatus"] = [
+                {
+                    **reference,
+                    "name": f"Agent {reference['agentId']}",
+                    "available": False,
+                    "unavailableReason": "发布者无权访问此空间",
+                }
+                for reference in config["members"]
+            ]
+        else:
+            result["memberStatus"] = super_release.member_status(publisher, config)
+    return result
+
+
+def bot_data(bot, scope, *, details=False, draft_state=None):
     publications = list(
         Publication.objects.filter(bot_id=bot.pk, active=True).select_related("candidate")
     )
@@ -97,7 +134,7 @@ def bot_data(bot, scope):
         )
     )
     workflow = None
-    if bot.version != 1:
+    if bot.version not in AGENT_TYPES:
         binding = WorkflowBot.objects.filter(bot_id=bot.pk).first()
         workflow = scope_queryset(
             Workflow.objects.filter(
@@ -110,12 +147,15 @@ def bot_data(bot, scope):
     )
     if scope.space_id is None or services.requires_approval(scope):
         approvals = approvals.filter(requester_uid=scope.uid)
-    return {
+    resource_kind = {1: "agent", SUPER_AGENT_VERSION: super_release.SUPER_AGENT_KIND}.get(
+        bot.version, "workflow"
+    )
+    result = {
         "legacyPublicationIssues": issues,
         "botId": bot.pk,
         "botName": workflow.name if workflow else bot.bot_name,
         "botDesc": workflow.description if workflow else bot.bot_desc,
-        "resourceKind": "workflow" if bot.version != 1 else "agent",
+        "resourceKind": resource_kind,
         "resourceId": workflow.flow_id if workflow else str(bot.pk),
         "workflowId": workflow.pk if workflow else None,
         "avatar": workflow.avatar_icon if workflow else bot.avatar,
@@ -123,27 +163,30 @@ def bot_data(bot, scope):
         "botType": bot.bot_type,
         "botStatus": 1 if publications else 0,
         "publishChannels": [row.channel for row in publications],
-        "publications": [
-            {
-                "id": row.pk,
-                "channel": row.channel,
-                "versionId": row.candidate.version_id,
-                "targetId": row.target_id,
-                "updatedTime": row.update_time,
-                "hasFrozenDependencies": "executionSnapshots" in row.candidate.definition,
-            }
-            for row in publications
-        ],
+        "publications": [publication_data(row, details=details) for row in publications],
         "pendingApprovals": list(approvals.values("id", "publish_type", "target_id")),
         "legacyPublicationNeedsReview": bool(legacy and legacy.bot_status and not publications),
     }
+    if bot.version == SUPER_AGENT_VERSION and details:
+        config = draft_state.config if draft_state else {}
+        result["revision"] = draft_state.revision if draft_state else 1
+        result["members"] = [
+            current_member(scope, reference) for reference in config.get("members", [])
+        ]
+    return result
 
 
 @api_endpoint(["GET"])
 def bots(request, bot_id=None):
     scope = resolve_scope(request)
     if bot_id is not None:
-        return bot_data(services.get_bot(scope, bot_id), scope)
+        bot = services.get_bot(scope, bot_id)
+        draft_state = None
+        if bot.version == SUPER_AGENT_VERSION:
+            with transaction.atomic():
+                bot = services.get_bot(scope, bot_id, lock=True)
+                draft_state = AgentState.objects.filter(agent_id=bot.pk).first()
+        return bot_data(bot, scope, details=True, draft_state=draft_state)
     can_list_agents = can_list_workflows = True
     if scope.space_id:
         can_list_agents = permits(require_space_permission, scope.uid, scope.space_id, AGENT_LIST)
@@ -154,24 +197,36 @@ def bots(request, bot_id=None):
             raise PermissionDenied
     query = scope_queryset(Agent.objects.filter(is_delete=0), scope)
     if not can_list_agents:
-        query = query.exclude(version=1)
+        query = query.exclude(version__in=AGENT_TYPES)
     if not can_list_workflows:
-        query = query.filter(version=1)
+        query = query.filter(version__in=AGENT_TYPES)
     search = request.GET.get("search") or request.GET.get("name")
+    kind = request.GET.get("resourceKind")
     if request.GET.get("includeWorkflows") == "true":
         # Read-only union: opening the catalog must not create workflow bindings.
-        agents = query.filter(version=1)
+        agents = query.filter(version__in=AGENT_TYPES)
         workflows = scope_queryset(Workflow.objects.filter(deleted=False), scope)
         if search:
             agents = agents.filter(bot_name__icontains=search)
             workflows = workflows.filter(name__icontains=search)
-        kind = request.GET.get("resourceKind")
-        if kind == "agent" or not can_list_workflows:
+        if kind in {"agent", super_release.SUPER_AGENT_KIND} or not can_list_workflows:
             workflows = workflows.none()
         if kind == "workflow":
             agents = agents.none()
+        elif kind == "agent":
+            agents = agents.filter(version=1)
+        elif kind == super_release.SUPER_AGENT_KIND:
+            agents = agents.filter(version=SUPER_AGENT_VERSION)
         identities = (
-            agents.annotate(resource_kind=models.Value("agent"))
+            agents.annotate(
+                resource_kind=models.Case(
+                    models.When(
+                        version=SUPER_AGENT_VERSION,
+                        then=models.Value(super_release.SUPER_AGENT_KIND),
+                    ),
+                    default=models.Value("agent"),
+                )
+            )
             .values_list("id", "create_time", "resource_kind")
             .union(
                 workflows.annotate(resource_kind=models.Value("workflow")).values_list(
@@ -183,11 +238,15 @@ def bots(request, bot_id=None):
 
         def resource_data(identity):
             key, _, resource_kind = identity
-            if resource_kind == "agent":
+            if resource_kind in {"agent", super_release.SUPER_AGENT_KIND}:
                 return bot_data(agents.get(pk=key), scope)
             workflow = workflows.get(pk=key)
             binding = WorkflowBot.objects.filter(flow_id=workflow.flow_id).first()
-            bot = query.filter(pk=binding.bot_id).exclude(version=1).first() if binding else None
+            bot = (
+                query.filter(pk=binding.bot_id).exclude(version__in=AGENT_TYPES).first()
+                if binding
+                else None
+            )
             if bot:
                 return bot_data(bot, scope)
             return {
@@ -203,6 +262,12 @@ def bots(request, bot_id=None):
             }
 
         return paginated(identities, request.GET, resource_data)
+    if kind == "agent":
+        query = query.filter(version=1)
+    elif kind == super_release.SUPER_AGENT_KIND:
+        query = query.filter(version=SUPER_AGENT_VERSION)
+    elif kind == "workflow":
+        query = query.exclude(version__in=AGENT_TYPES)
     if search:
         query = query.filter(bot_name__icontains=search)
     return paginated(query.order_by("-id"), request.GET, lambda bot: bot_data(bot, scope))
@@ -225,23 +290,31 @@ def publish(request, bot_id):
         return services.offline(scope, bot_id, channel, options.get("appId", ""))
     if action != "PUBLISH":
         raise ValidationError("发布操作无效")
-    return services.submit(
-        scope,
-        bot_id,
-        channel,
-        target_id=options.get("appId", ""),
-        version_id=options.get("versionId"),
-        reason=options.get("reason", ""),
-    )
+    try:
+        return services.submit(
+            scope,
+            bot_id,
+            channel,
+            target_id=options.get("appId", ""),
+            version_id=options.get("versionId"),
+            reason=options.get("reason", ""),
+            expected_revision=options.get("expectedRevision"),
+        )
+    except services.DraftRevisionConflict as exc:
+        return error_response(exc.messages[0], 409)
 
 
 @api_endpoint(["GET"])
 def prepare(request, bot_id):
-    bot = services.get_bot(resolve_scope(request), bot_id)
+    scope = resolve_scope(request)
+    bot = services.get_bot(scope, bot_id)
     channel = request.GET.get("type", "MARKET").upper()
     if channel not in {"MARKET", "API", "INTERNAL"}:
         raise ValidationError("该渠道需要独立授权或尚不支持")
-    if bot.version == 1:
+    if bot.version == SUPER_AGENT_VERSION:
+        versions = AgentVersion.objects.none()
+        serializer = None
+    elif bot.version == 1:
         versions = AgentVersion.objects.filter(agent_id=bot.pk).order_by("-id")
         serializer = lambda row: {  # noqa: E731
             "id": row.pk,
@@ -249,7 +322,7 @@ def prepare(request, bot_id):
             "createdTime": row.create_time,
         }
     else:
-        workflow = services.workflow_for_bot(resolve_scope(request), bot)
+        workflow = services.workflow_for_bot(scope, bot)
         versions = WorkflowVersion.objects.filter(
             flow_id=workflow.flow_id, is_deleted=0, deleted=1
         ).order_by("-id")
@@ -262,7 +335,7 @@ def prepare(request, bot_id):
         "type": channel,
         "botId": bot.pk,
         "botName": bot.bot_name,
-        "requiresApproval": services.requires_approval(resolve_scope(request)),
+        "requiresApproval": services.requires_approval(scope),
         "versions": paginated(versions, request.GET, serializer),
         "apps": [
             serialize(row, exclude=("app_key", "app_secret"))
@@ -323,13 +396,16 @@ def example_value(schema, file_type=False):
 
 
 def api_request_example(candidate):
-    if candidate.resource_kind == "agent":
-        return {
+    if candidate.resource_kind in {"agent", super_release.SUPER_AGENT_KIND}:
+        example = {
             "bot_id": candidate.bot_id,
             "user": "your-user-id",
             "stream": True,
             "messages": [{"role": "user", "content": "你好"}],
-        }, []
+        }
+        if candidate.resource_kind == super_release.SUPER_AGENT_KIND:
+            example["requestId"] = secrets.token_hex(16)
+        return example, []
     start = next(
         (
             node
@@ -390,6 +466,7 @@ def api_info(request):
         return None
     candidate = publication.candidate
     example, inputs = api_request_example(candidate)
+    api_kind = "workflow" if candidate.resource_kind == "workflow" else "agent"
     return {
         "botId": bot.pk,
         "botName": candidate.definition.get("botName", bot.bot_name),
@@ -400,7 +477,7 @@ def api_info(request):
             if request.GET.get("metadataOnly") != "true"
             else {}
         ),
-        "serviceUrl": f"{public_origin(request)}/{candidate.resource_kind}/v1/chat/completions",
+        "serviceUrl": f"{public_origin(request)}/{api_kind}/v1/chat/completions",
         "resourceKind": candidate.resource_kind,
         "flowId": candidate.resource_id,
         "versionId": candidate.version_id,
@@ -424,13 +501,22 @@ def approval_data(row, scope):
             "requiresResubmission": row.candidate_id is None,
         }
     )
+    if row.candidate_id and row.candidate.resource_kind == super_release.SUPER_AGENT_KIND:
+        snapshot = row.candidate.definition
+        result["resourceKind"] = super_release.SUPER_AGENT_KIND
+        result["superAgentSnapshot"] = {
+            "name": snapshot["botName"],
+            "description": snapshot["botDesc"],
+            "modelId": snapshot["modelId"],
+            "members": [current_member(scope, reference) for reference in snapshot["members"]],
+        }
     return result
 
 
 @api_endpoint(["GET"])
 def approvals(request, approval_id=None):
     scope = resolve_scope(request, require_space=True)
-    query = Approval.objects.filter(space_id=scope.space_id, deleted=0)
+    query = Approval.objects.filter(space_id=scope.space_id, deleted=0).select_related("candidate")
     if services.requires_approval(scope):
         query = query.filter(requester_uid=scope.uid)
     if approval_id is not None:
@@ -519,10 +605,15 @@ def market(request):
     search = payload.get("search") or payload.get("botName")
     if search:
         query = query.filter(candidate__definition__botName__icontains=search)
+    if payload.get("resourceKind") in ("agent", "workflow", super_release.SUPER_AGENT_KIND):
+        query = query.filter(candidate__resource_kind=payload["resourceKind"])
     category = payload.get("type")
     if category == "uncategorized":
         query = query.filter(
-            models.Q(candidate__resource_kind="agent", candidate__definition__botType=None)
+            models.Q(
+                candidate__resource_kind__in=("agent", super_release.SUPER_AGENT_KIND),
+                candidate__definition__botType=None,
+            )
             | (
                 models.Q(candidate__resource_kind="workflow")
                 & (
@@ -538,7 +629,10 @@ def market(request):
             # Legacy Agent snapshots default to type 1 in the market projection.
             agent_category |= models.Q(candidate__definition__botType__isnull=True)
         query = query.filter(
-            (models.Q(candidate__resource_kind="agent") & agent_category)
+            (
+                models.Q(candidate__resource_kind__in=("agent", super_release.SUPER_AGENT_KIND))
+                & agent_category
+            )
             | models.Q(
                 candidate__resource_kind="workflow",
                 candidate__definition__workflowCategory=category,
