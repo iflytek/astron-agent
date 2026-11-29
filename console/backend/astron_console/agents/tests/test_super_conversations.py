@@ -5,7 +5,7 @@ from asgiref.sync import async_to_sync
 from django.test import TransactionTestCase, override_settings
 
 from astron_console.accounts.models import User, UserProfile
-from astron_console.agents import conversations
+from astron_console.agents import conversations, super_conversations
 from astron_console.agents.conversation_models import AgentRun, AgentSession
 from astron_console.agents.models import Agent, AgentState
 from astron_console.agents.super_definitions import SUPER_AGENT_VERSION
@@ -123,6 +123,16 @@ class SuperConversationTests(TransactionTestCase):
             events = self.turn("invalid")
         self.assertIn("routing_failed", events)
         self.assertFalse(AgentSession.objects.filter(kind="dispatch").exists())
+
+    def test_routing_accepts_model_task_text_alias(self):
+        plan = self.plan(self.worker.pk).replace('"task":', '"text":')
+        note, tasks = super_conversations.parse_plan(
+            plan, {self.worker.pk: {"name": self.worker.bot_name}}
+        )
+        self.assertEqual(note, "")
+        self.assertEqual(tasks[0]["task"], "Search precedent")
+        with self.assertRaises(ValueError):
+            super_conversations.parse_plan(plan, {self.manager.pk: {"name": "Other"}})
 
     def test_published_runtime_hides_dispatch_and_uses_latest_member(self):
         scope = ResourceScope(self.user.pk, None, None)

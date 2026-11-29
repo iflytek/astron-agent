@@ -38,8 +38,11 @@ ROUTING_RULES = (
     "For a single clear intent, choose one member. For independent intents, delegate only "
     "to members that cover them. Combine related work going to the same member. "
     "Return exactly one JSON object with keys action, message and tasks. "
-    "Use action 'dispatch' with a list of tasks, each having integer agentId, text task "
-    "and a short user-facing reason. The message can mention work that no member can do. "
+    'For a complete assignment, use this exact shape: {"action":"dispatch","message":"",'
+    '"tasks":[{"agentId":123,"task":"request for the member","reason":"why this member"}]}. '
+    "Replace 123 with an actual integer ID from the member list. The task field is named "
+    "'task'. Leave message empty if all requested work is assigned. Otherwise, describe "
+    "only the unassigned work in message. "
     "Use action 'clarify' or 'unsupported' with a nonempty user-facing message and no tasks "
     "when nothing can be dispatched. Do not perform the work yourself. Use the user's language."
 )
@@ -286,7 +289,12 @@ def parse_plan(output, members):
     checked = []
     seen = set()
     for task in tasks:
-        if not isinstance(task, dict) or set(task) != {"agentId", "task", "reason"}:
+        if not isinstance(task, dict):
+            raise ValueError("Invalid member task")
+        if set(task) == {"agentId", "text", "reason"}:
+            # Some models label the task text as 'text'. Normalize only that field.
+            task = {"agentId": task["agentId"], "task": task["text"], "reason": task["reason"]}
+        if set(task) != {"agentId", "task", "reason"}:
             raise ValueError("Invalid member task")
         agent_id = task["agentId"]
         if type(agent_id) is not int or agent_id not in members or agent_id in seen:
