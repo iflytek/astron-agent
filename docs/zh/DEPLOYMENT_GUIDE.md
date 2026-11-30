@@ -79,6 +79,8 @@ Console 签名密钥在首次启动时自动生成到 `console_signing_secrets` 
 
 启动 astronAgent 服务请运行我们的 [docker-compose.yaml](/docker/astronAgent/docker-compose.yaml) 文件。在运行安装命令之前，请确保您的机器上安装了 Docker 和 Docker Compose。
 
+主 Compose 会启动本地 Docker 沙箱，新空间及未保存沙箱配置的已有空间默认使用它。本地沙箱使用卷子路径挂载，需要 Docker Engine 26.1 或更高版本。部署主机的 Docker socket 默认为 `/var/run/docker.sock`，其他路径可在 `.env` 中通过 `LOCAL_SANDBOX_DOCKER_SOCKET` 指定。
+
 ```bash
 # 进入 astronAgent 目录
 cd docker/astronAgent

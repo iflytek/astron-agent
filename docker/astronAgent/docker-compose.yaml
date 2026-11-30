@@ -610,6 +610,7 @@ services:
       WORKFLOW_INTERNAL_API_KEY_FILE: "/app/secrets/workflow/workflow-internal-api-key"
       SKILL_SANDBOX_ARTIFACT_UPLOAD_TOKEN_FILE: "/app/secrets/artifact/artifact-upload-token"
       SKILL_SANDBOX_ARTIFACT_UPLOAD_URL: "http://console-hub:8080/workflow/artifacts/internal-upload"
+      LOCAL_SANDBOX_URL: "http://local-sandbox-runner:8090"
       SKILL_SANDBOX_RUNTIME_CREDENTIAL_TOKEN_FILE: "/app/secrets/runtime/sandbox-runtime-credential-token"
       SKILL_SANDBOX_RUNTIME_CONFIG_URL: "http://console-hub:8080/skill-sandbox/internal-runtime-config"
       SKILL_RESOURCE_TRUSTED_ORIGIN: "${OSS_REMOTE_ENDPOINT:-http://minio.localhost:${EXPOSE_MINIO_PORT:-18998}}"
@@ -757,6 +758,7 @@ services:
       RPA_BASE_URL: "${RPA_BASE_URL:-http://core-rpa:${CORE_RPA_PORT:-17198}}"
       SKILL_SANDBOX_ARTIFACT_UPLOAD_TOKEN_FILE: "/app/secrets/artifact/artifact-upload-token"
       SKILL_SANDBOX_ARTIFACT_UPLOAD_URL: "http://console-hub:8080/workflow/artifacts/internal-upload"
+      LOCAL_SANDBOX_URL: "http://local-sandbox-runner:8090"
       SKILL_SANDBOX_RUNTIME_CREDENTIAL_TOKEN_FILE: "/app/secrets/runtime/sandbox-runtime-credential-token"
       SKILL_SANDBOX_RUNTIME_CONFIG_URL: "http://console-hub:8080/skill-sandbox/internal-runtime-config"
     depends_on:
@@ -791,6 +793,56 @@ services:
   # ============================================================================
   # astron-agent Console Services
   # ============================================================================
+
+  # Local Docker sandbox
+  local-sandbox-runtime:
+    image: ghcr.io/iflytek/astron-agent/console-hub:local-sandbox-runtime-${ASTRON_AGENT_VERSION:-latest}
+    container_name: astron-agent-local-sandbox-runtime
+    labels:
+      ai.astron-agent.local-sandbox: runtime
+    user: "10001:10001"
+    network_mode: none
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 1
+    mem_limit: 512m
+    pids_limit: 128
+    tmpfs:
+      - /tmp:size=32m,uid=10001,gid=10001,mode=0700,nosuid,nodev
+    volumes:
+      - local_sandbox_workspace:/workspace
+      - local_sandbox_jobs:/run/sandbox-jobs
+    restart: unless-stopped
+
+  local-sandbox-runner:
+    image: ghcr.io/iflytek/astron-agent/console-hub:local-sandbox-runner-${ASTRON_AGENT_VERSION:-latest}
+    user: "0:10001"
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      LOCAL_SANDBOX_CONTAINER: astron-agent-local-sandbox-runtime
+      SKILL_SANDBOX_RUNTIME_CREDENTIAL_TOKEN_FILE: /app/secrets/runtime/sandbox-runtime-credential-token
+    depends_on:
+      internal-credentials-init:
+        condition: service_completed_successfully
+      local-sandbox-runtime:
+        condition: service_started
+    volumes:
+      - type: bind
+        source: ${LOCAL_SANDBOX_DOCKER_SOCKET:-/var/run/docker.sock}
+        target: /var/run/docker.sock
+        read_only: true
+        bind:
+          create_host_path: false
+      - local_sandbox_jobs:/run/sandbox-jobs
+      - sandbox_runtime_credential_secrets:/app/secrets/runtime:ro
+    networks:
+      - astron-agent-network
+    restart: unless-stopped
 
   # Nginx Reverse Proxy
   nginx:
@@ -897,12 +949,15 @@ services:
       MAAS_MCP_REGISTER: "${MAAS_MCP_REGISTER:-}"
       MAAS_WORKFLOW_CONFIG: "${MAAS_WORKFLOW_CONFIG:-}"
       BOT_API_CBM_BASE_URL: "${BOT_API_CBM_BASE_URL:-}"
+      AITOOLS_BASE_URL: "${AITOOLS_BASE_URL:-http://core-aitools:${CORE_AITOOLS_PORT:-18668}}"
+      OSS_BUCKET_NAME: "${OSS_BUCKET_NAME:-workflow}"
       TENANT_CREATE_APP: "${TENANT_CREATE_APP:-}"
       TENANT_GET_APP_DETAIL: "${TENANT_GET_APP_DETAIL:-}"
       TENANT_VERIFY_APP_AUTH: "${TENANT_VERIFY_APP_AUTH:-http://core-tenant:${CORE_TENANT_PORT:-5052}/v2/app/key/verify}"
       CONSOLE_INTERNAL_BASE_URL: "http://console-hub:8080"
       WORKFLOW_INTERNAL_API_KEY_FILE: "/app/secrets/workflow/workflow-internal-api-key"
       SKILL_SANDBOX_ARTIFACT_UPLOAD_TOKEN_FILE: "/app/secrets/artifact/artifact-upload-token"
+      LOCAL_SANDBOX_URL: "http://local-sandbox-runner:8090"
       SKILL_SANDBOX_RUNTIME_CREDENTIAL_TOKEN_FILE: "/app/secrets/runtime/sandbox-runtime-credential-token"
       SKILL_SANDBOX_ARTIFACT_BUCKET: "${SKILL_SANDBOX_ARTIFACT_BUCKET:-workflow-artifacts}"
       SKILL_SANDBOX_ARTIFACT_MAX_FILE_SIZE: "${SKILL_SANDBOX_ARTIFACT_MAX_FILE_SIZE:-20MB}"
@@ -949,6 +1004,8 @@ networks:
 # Volume Configuration
 # ============================================================================
 volumes:
+  local_sandbox_workspace:
+  local_sandbox_jobs:
   postgres_data:
     driver: local
   mysql_data:

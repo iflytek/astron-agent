@@ -1,4 +1,4 @@
-"""Run a single file or command operation inside the shared execution container."""
+"""Stage scoped files in the manager and execute commands in a separate container."""
 
 import base64
 import binascii
@@ -22,8 +22,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 WORKSPACE = Path("/workspace")
-SKILLS = Path("/skills")
 JOBCONTROL = Path("/run/sandbox-jobs")
+COMMAND_CONTROL = Path("/run/sandbox-job")
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 FILE = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
 MAX_FILE_BYTES = 20 * 1024 * 1024
@@ -179,7 +179,7 @@ def write_file(root, parts, content, *, create_only=False):
                 pass
 
 
-def stage_files(subject, files, *, allow_skills=False, create_only=False):
+def stage_files(subject, files, *, skills_root=None, create_only=False):
     total = 0
     for item in files:
         path = item["path"]
@@ -192,20 +192,12 @@ def stage_files(subject, files, *, allow_skills=False, create_only=False):
         total += len(content)
         if len(content) > MAX_FILE_BYTES or total > MAX_STAGE_BYTES:
             raise JobError(413, "Workspace files exceed the size limit")
-        if allow_skills and path.startswith("/skills/"):
-            write_file(SKILLS, path_parts(path.removeprefix("/skills/")), content)
+        if skills_root is not None and path.startswith("/skills/"):
+            write_file(skills_root, path_parts(path.removeprefix("/skills/")), content)
         else:
             write_file(
                 WORKSPACE, subject + path_parts(path), content, create_only=create_only
             )
-
-
-def clear_skills():
-    for entry in SKILLS.iterdir():
-        if entry.is_dir() and not entry.is_symlink():
-            shutil.rmtree(entry)
-        else:
-            entry.unlink()
 
 
 def scan_files(subject, base_path):
@@ -345,7 +337,7 @@ def changed_files(subject, base_path, before):
     changed = []
     bytes_left = MAX_FILE_BYTES
     for path, st in sorted(after.items()):
-        if path in prior and version(prior[path]) == version(st):
+        if path in prior and tuple(prior[path]) == version(st):
             continue
         if len(changed) >= MAX_ARTIFACTS or st.st_size > bytes_left:
             truncated = True
@@ -367,16 +359,16 @@ def end_group(pid):
         pass
 
 
-def run_command(argv, cwd, timeout, output_limit, cancel_path):
+def run_command(argv, cwd, timeout, output_limit, cancel_path=None):
     with (
         subprocess.Popen(
             argv,
             cwd=cwd,
             env={
-                "HOME": os.getcwd(),
+                "HOME": str(cwd),
                 "PATH": "/usr/local/bin:/usr/bin:/bin",
                 "LANG": "C.UTF-8",
-                "PYTHONPATH": os.getcwd(),
+                "PYTHONPATH": str(cwd),
                 "TMPDIR": "/tmp",
             },
             stdin=subprocess.DEVNULL,
@@ -393,7 +385,9 @@ def run_command(argv, cwd, timeout, output_limit, cancel_path):
         deadline = time.monotonic() + timeout
         try:
             while selector.get_map() or process.poll() is None:
-                if time.monotonic() >= deadline or cancel_path.exists():
+                if time.monotonic() >= deadline or (
+                    cancel_path and cancel_path.exists()
+                ):
                     timed_out = time.monotonic() >= deadline
                     stopped = True
                     end_group(process.pid)
@@ -422,32 +416,55 @@ def run_command(argv, cwd, timeout, output_limit, cancel_path):
     }
 
 
-def execute(subject, job, cancel_path):
-    clear_skills()
-    try:
-        stage_files(subject, job["files"], allow_skills=True)
-        collect = job["collectArtifacts"]
-        with tempfile.TemporaryDirectory(prefix="astron-") as temp:
-            if job["pythonCode"] is not None:
-                program = Path(temp, "main.py")
-                program.write_text(job["pythonCode"], encoding="utf-8")
-                argv = [sys.executable, str(program)]
+def prepare_command(subject, job, auxiliary, cancel_path):
+    if cancel_path.exists():
+        raise JobError(499, "Local sandbox request disconnected")
+    require_live_resource(subject)
+    control = auxiliary / "control"
+    control.mkdir(mode=0o750)
+    skills = auxiliary / "skills"
+    skills.mkdir(mode=0o750)
+    stage_files(subject, job["files"], skills_root=skills)
+    output = ["output"] if job["kind"] == "agent" else []
+    with directory(WORKSPACE, subject + output, create=True):
+        pass
+    command = {
+        key: job[key] for key in ("command", "pythonCode", "timeout", "outputLimit")
+    }
+    (control / "command.json").write_text(json.dumps(command), encoding="utf-8")
+    if collect := job["collectArtifacts"]:
+        before, truncated = scan_files(subject, collect)
+        snapshot = ({path: version(st) for path, st in before.items()}, truncated)
+        (auxiliary / "before.json").write_text(json.dumps(snapshot), encoding="utf-8")
+    return {}
+
+
+def execute_command(job, cwd, cancel_path=None):
+    with tempfile.TemporaryDirectory(prefix="astron-") as temp:
+        if job["pythonCode"] is not None:
+            program = Path(temp, "main.py")
+            program.write_text(job["pythonCode"], encoding="utf-8")
+            argv = [sys.executable, str(program)]
+        else:
+            argv = ["/bin/bash", "-c", job["command"]]
+        return run_command(argv, cwd, job["timeout"], job["outputLimit"], cancel_path)
+
+
+def collect_command(subject, job, auxiliary):
+    if not job["collectArtifacts"]:
+        return {}
+    before = json.loads((auxiliary / "before.json").read_text(encoding="utf-8"))
+    return changed_files(subject, job["collectArtifacts"], before)
+
+
+def cleanup_command(auxiliary):
+    with directory(auxiliary.parent, [auxiliary.name]) as fd, os.scandir(fd) as entries:
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                shutil.rmtree(entry.name, dir_fd=fd)
             else:
-                argv = ["/bin/bash", "-c", job["command"]]
-            with directory(WORKSPACE, subject, create=True) as fd:
-                os.fchdir(fd)
-                if job["kind"] == "agent":
-                    with directory(WORKSPACE, subject + ["output"], create=True):
-                        pass
-                before = scan_files(subject, collect) if collect else None
-                result = run_command(
-                    argv, ".", job["timeout"], job["outputLimit"], cancel_path
-                )
-        if collect and before is not None:
-            result.update(changed_files(subject, collect, before))
-        return result
-    finally:
-        clear_skills()
+                os.unlink(entry.name, dir_fd=fd)
+    return {}
 
 
 def dispatch(job, cancel_path):
@@ -468,7 +485,7 @@ def dispatch(job, cancel_path):
     if operation == "list-tree":
         return list_tree(subject, job.get("after"))
     if operation == "execute":
-        return execute(subject, job, cancel_path)
+        raise JobError(400, "Commands require an isolated execution container")
     if operation == "list":
         return list_files(subject, path, job.get("after"))
     if operation == "read":
@@ -485,16 +502,36 @@ def dispatch(job, cancel_path):
     return {}
 
 
+def manager_operation(job, identifier, phase):
+    cancel_path = JOBCONTROL / (identifier + ".cancel")
+    if phase == "file":
+        return dispatch(job, cancel_path)
+    auxiliary = JOBCONTROL / identifier
+    subject = [job["kind"] + "s", job["scope"], job["resourceId"]]
+    if phase == "prepare":
+        return prepare_command(subject, job, auxiliary, cancel_path)
+    if phase == "collect":
+        return collect_command(subject, job, auxiliary)
+    if phase == "cleanup":
+        return cleanup_command(auxiliary)
+    raise JobError(400, "Invalid manager operation")
+
+
 def main():
     identifier = sys.argv[1]
+    if identifier == "worker":
+        job = json.loads((COMMAND_CONTROL / "command.json").read_text(encoding="utf-8"))
+        print(json.dumps(execute_command(job, Path.cwd()), separators=(",", ":")))
+        return
     if re.fullmatch(r"[0-9a-f]{32}", identifier) is None:
         raise ValueError("Invalid job ID")
+    phase = sys.argv[2] if len(sys.argv) > 2 else "file"
     try:
         job = json.loads((JOBCONTROL / (identifier + ".json")).read_bytes())
         try:
             with (JOBCONTROL / "lock").open("rb") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                result = dispatch(job, JOBCONTROL / (identifier + ".cancel"))
+                result = manager_operation(job, identifier, phase)
         except BlockingIOError as exc:
             raise JobError(503, "Local sandbox is busy") from exc
         print(json.dumps({"status": 200, "data": result}, separators=(",", ":")))

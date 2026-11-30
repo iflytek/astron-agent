@@ -18,8 +18,8 @@ class WorkspaceTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.workspace = self.root / "work"
         self.workspace.mkdir()
-        self.skills = self.root / "skills"
-        self.skills.mkdir()
+        self.auxiliary = self.root / "auxiliary"
+        self.skills = self.auxiliary / "skills"
         self.subject = ["agents", "space-7", "9"]
         self.job = {
             "operation": "execute",
@@ -37,19 +37,25 @@ class WorkspaceTests(unittest.TestCase):
         self.cancel_path = self.root / "cancel"
         previous_cwd = Path.cwd()
         self.addCleanup(os.chdir, previous_cwd)
-        workspace_patch = patch.multiple(
-            execution, WORKSPACE=self.workspace, SKILLS=self.skills
-        )
+        workspace_patch = patch.object(execution, "WORKSPACE", self.workspace)
         workspace_patch.start()
         self.addCleanup(workspace_patch.stop)
 
     def run_job(self, **fields):
-        # Each actual job runs in a fresh container process.
-        previous_cwd = Path.cwd()
+        job = {**self.job, **fields}
+        if job["operation"] != "execute":
+            return execution.dispatch(job, self.cancel_path)
+        subject = [job["kind"] + "s", job["scope"], job["resourceId"]]
+        self.auxiliary.mkdir()
         try:
-            return execution.dispatch({**self.job, **fields}, self.cancel_path)
+            execution.prepare_command(subject, job, self.auxiliary, self.cancel_path)
+            result = execution.execute_command(
+                job, self.workspace.joinpath(*subject), self.cancel_path
+            )
+            return {**result, **execution.collect_command(subject, job, self.auxiliary)}
         finally:
-            os.chdir(previous_cwd)
+            execution.cleanup_command(self.auxiliary)
+            self.auxiliary.rmdir()
 
     def test_execution_preserves_workspace_and_returns_only_changed_files(self):
         job = self.run_job(
@@ -66,7 +72,7 @@ class WorkspaceTests(unittest.TestCase):
             [(f["path"], base64.b64decode(f["content"])) for f in job["changedFiles"]],
             [("report.txt", b"one")],
         )
-        self.assertEqual(list(self.skills.iterdir()), [])
+        self.assertFalse(self.skills.exists())
         job = self.run_job(pythonCode="print(open('report.txt').read())")
         self.assertEqual(job["stdout"], "one\n")
         self.assertEqual(job["changedFiles"], [])
@@ -266,11 +272,21 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_cancelled_job_can_be_followed_by_another(self):
         self.cancel_path.touch()
-        result = self.run_job(command="sleep 30")
+        with self.assertRaises(execution.JobError) as error:
+            self.run_job(command="sleep 30")
+        self.assertEqual(error.exception.status, 499)
+        result = execution.execute_command(
+            {**self.job, "command": "sleep 30"}, self.workspace, self.cancel_path
+        )
         self.assertEqual(result["exitCode"], 130)
         self.assertFalse(result["timedOut"])
         self.cancel_path.unlink()
         self.assertEqual(self.run_job(command="printf ok")["stdout"], "ok")
+
+    def test_manager_rejects_command_execution(self):
+        with self.assertRaises(execution.JobError) as error:
+            execution.dispatch({**self.job, "command": "true"}, self.cancel_path)
+        self.assertEqual(error.exception.status, 400)
 
 
 if __name__ == "__main__":

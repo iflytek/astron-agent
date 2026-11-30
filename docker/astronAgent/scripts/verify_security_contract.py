@@ -330,6 +330,24 @@ def validate_contract(config: Mapping[str, Any]) -> List[str]:
     services = _mapping(config.get("services"))
     volumes = _mapping(config.get("volumes"))
 
+    runner = _mapping(services.get("local-sandbox-runner"))
+    runtime = _mapping(services.get("local-sandbox-runtime"))
+    socket_mounts = _mounts(runner, "/var/run/docker.sock")
+    if (
+        len(socket_mounts) != 1
+        or socket_mounts[0].get("type") != "bind"
+        or not socket_mounts[0].get("read_only")
+    ):
+        errors.append("Local Docker sandbox runner: expected read-only Docker socket mount")
+    if runner.get("ports") or runtime.get("network_mode") != "none":
+        errors.append("Local Docker sandbox: expected private runner and network-isolated runtime")
+    for service in (runner, runtime):
+        if service.get("profiles") or not service.get("image") or not service.get("read_only"):
+            errors.append("Local Docker sandbox: expected default registry service with read-only root")
+    for name in ("local_sandbox_workspace", "local_sandbox_jobs"):
+        if not isinstance(volumes.get(name), dict):
+            errors.append(f"volumes.{name}: missing named sandbox volume")
+
     for service_name in SERVICES:
         if not isinstance(services.get(service_name), dict):
             errors.append(f"services.{service_name}: missing")
@@ -486,6 +504,8 @@ def validate_contract(config: Mapping[str, Any]) -> List[str]:
     for service_name in SERVICES:
         service = _mapping(services.get(service_name))
         environment = _mapping(service.get("environment"))
+        if environment.get("LOCAL_SANDBOX_URL") != "http://local-sandbox-runner:8090":
+            errors.append(f"services.{service_name}.environment.LOCAL_SANDBOX_URL: missing sandbox URL")
         if "10001" not in [str(group) for group in service.get("group_add", [])]:
             errors.append(f"services.{service_name}.group_add: missing credential read group")
 

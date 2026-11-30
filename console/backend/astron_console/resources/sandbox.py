@@ -29,8 +29,18 @@ READ = "ToolBoxController_getDetail_GET"
 WRITE = "ToolBoxController_updateTool_PUT"
 
 
+def sandbox_config(scope):
+    return scope_queryset(SandboxConfig.objects.filter(deleted=False), scope).first()
+
+
+def default_sandbox():
+    local = available()
+    return SandboxConfig(provider="docker" if local else "e2b", enabled=local)
+
+
 def enabled_sandbox(scope):
-    return scope_queryset(SandboxConfig.objects.filter(deleted=False, enabled=True), scope).first()
+    row = sandbox_config(scope) or default_sandbox()
+    return row if row.enabled else None
 
 
 def agent_sandbox_selection(scope):
@@ -100,12 +110,13 @@ def model_runtime(request):
 
 def masked(row):
     if row is None:
+        row = default_sandbox()
         return {
-            "provider": "e2b",
-            "enabled": False,
+            "provider": row.provider,
+            "enabled": row.enabled,
             "apiKey": "",
             "apiKeyMasked": False,
-            "timeoutSeconds": 60,
+            "timeoutSeconds": row.timeout_seconds,
             "allowInternetAccess": False,
             "localAvailable": available(),
         }
@@ -123,8 +134,10 @@ def masked(row):
 
 def validated_config(request):
     scope = scope_for(request, WRITE)
-    row = scope_queryset(SandboxConfig.objects.filter(deleted=False), scope).first()
-    row = row or SandboxConfig(uid=scope.uid, space_id=scope.space_id)
+    row = sandbox_config(scope)
+    if row is None:
+        row = default_sandbox()
+        row.uid, row.space_id = scope.uid, scope.space_id
     payload = request.payload
     provider = payload.get("provider", row.provider)
     if provider not in ("e2b", "docker"):
@@ -159,7 +172,7 @@ def config(request):
         row.save()
         return masked(row)
     scope = scope_for(request, READ)
-    return masked(scope_queryset(SandboxConfig.objects.filter(deleted=False), scope).first())
+    return masked(sandbox_config(scope))
 
 
 @never_cache
@@ -181,7 +194,7 @@ def test(request):
         number(request.payload.get("timeoutSeconds"), 60, 600)
         if request_runner("probe").get("status") != "ok":
             raise UpstreamError("本地 Docker 沙箱测试失败")
-        row = scope_queryset(SandboxConfig.objects.filter(deleted=False), scope).first()
+        row = sandbox_config(scope)
         return {
             **masked(row),
             "provider": "docker",
