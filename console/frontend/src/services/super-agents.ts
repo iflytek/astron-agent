@@ -62,10 +62,16 @@ export type MemberActivity = { taskId: string } & (
   | { kind: 'result'; content: string }
 );
 
+export interface RoutingMessage {
+  id: string;
+  content: string;
+}
+
 export interface Events {
   run: { id: string; sessionId: string; question?: string };
   dispatch: Dispatch;
   memberActivity: MemberActivity;
+  routingMessage: RoutingMessage;
   stage: { stage: string };
   delta: { content?: string };
   error: { code?: string; message?: string };
@@ -183,6 +189,7 @@ const streamTurn = async (
         case 'delta':
         case 'dispatch':
         case 'memberActivity':
+        case 'routingMessage':
         case 'stage':
         case 'error':
         case 'end':

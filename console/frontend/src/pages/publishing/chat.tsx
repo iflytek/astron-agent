@@ -15,9 +15,11 @@ import AgentComposer from '@/pages/agents/composer';
 import { errorText } from '@/pages/agents/errors';
 import { statusText } from '@/pages/agents/run-state';
 import MarkdownRender from '@/components/markdown-render';
+import SuperAgentAnswers from '@/components/super-agent-answers';
 import WorkflowInputs from '@/components/workflow/drawer/chat-debugger/components/chat-input';
 import { FlowTextArea } from '@/components/workflow/ui';
 import type { StartNodeType } from '@/components/workflow/types';
+import type { RoutingMessage } from '@/services/super-agents';
 import http, { getLanguageCode, downloadFileWithHeaders } from '@/utils/http';
 import { fetchSseWithContext } from '@/utils/sse-request';
 import useSpaceStore from '@/store/space-store';
@@ -53,6 +55,7 @@ interface Run {
   files?: PublishedFile[];
   interrupt?: Interrupt | null;
   progress?: string;
+  routingMessages?: RoutingMessage[];
 }
 
 interface Interrupt {
@@ -478,6 +481,26 @@ function PublishedConversation({
               );
               return;
             }
+            if (superAgent && event.event === 'routingMessage') {
+              const { id, content } = data;
+              if (typeof id === 'string' && typeof content === 'string') {
+                setCurrent(previous => {
+                  if (
+                    !previous ||
+                    previous.routingMessages?.some(message => message.id === id)
+                  )
+                    return previous;
+                  return {
+                    ...previous,
+                    routingMessages: [
+                      ...(previous.routingMessages || []),
+                      { id, content },
+                    ],
+                  };
+                });
+              }
+              return;
+            }
             if (
               superAgent &&
               (event.event === 'stage' || event.event === 'progress')
@@ -486,16 +509,15 @@ function PublishedConversation({
                 if (!previous) return previous;
                 if (data.stage === 'summarizing')
                   return { ...previous, progress: '正在整理结果' };
+                if (data.stage === 'replanning')
+                  return { ...previous, progress: '正在评估成员结果' };
                 if (typeof data.count === 'number' && data.count > 0)
                   return {
                     ...previous,
-                    progress: '正在处理 ' + data.count + ' 项任务',
+                    progress: '已分配 ' + data.count + ' 项任务',
                   };
-                if (data.stage === 'executing') {
-                  if (previous.progress?.startsWith('正在处理'))
-                    return previous;
-                  return { ...previous, progress: '正在处理任务' };
-                }
+                if (data.stage === 'executing')
+                  return { ...previous, progress: '正在等待成员结果' };
                 return previous;
               });
               return;
@@ -810,12 +832,11 @@ function PublishedConversation({
                   )}
                   <div className="agents-answer-content">
                     <div className="agents-answer">
-                      {run.answer && (
-                        <MarkdownRender
-                          content={run.answer}
-                          isSending={busy && run === latest}
-                        />
-                      )}
+                      <SuperAgentAnswers
+                        messages={run.routingMessages}
+                        answer={run.answer}
+                        isSending={busy && run === latest}
+                      />
                       {run.files
                         ?.filter(file => file.direction === 'output')
                         .map(file => (

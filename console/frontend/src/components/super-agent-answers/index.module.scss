@@ -1,0 +1,17 @@
+.answers {
+  width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.reply {
+  padding-block: 12px;
+  border-top: 1px solid var(--console-line);
+
+  h4 {
+    margin: 0 0 4px;
+    color: var(--console-muted);
+    font-size: 13px;
+    font-weight: 600;
+  }
+}

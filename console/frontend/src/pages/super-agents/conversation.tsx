@@ -18,6 +18,7 @@ import { v4 as uuid } from 'uuid';
 import copy from 'copy-to-clipboard';
 import MarkdownRender from '@/components/markdown-render';
 import SandboxFileBrowser from '@/components/sandbox-file-browser';
+import SuperAgentAnswers from '@/components/super-agent-answers';
 import { errorText } from '@/pages/agents/errors';
 import type { AgentKind, AgentSession } from '@/services/agents';
 import {
@@ -30,6 +31,7 @@ import {
   summarizeSuperAgentRun,
   type Dispatch,
   type MemberActivity,
+  type RoutingMessage,
   type Run,
   type RunEvent,
 } from '@/services/super-agents';
@@ -48,6 +50,10 @@ const statuses: Record<string, string> = {
   cancelled: '已停止',
   interrupted: '连接已中断，请核对本轮结果',
 };
+
+function isPendingStatus(status: string): boolean {
+  return status === 'queued' || status === 'pending' || status === 'running';
+}
 
 function TaskIcon({ status }: { status: string }): ReactElement {
   if (status === 'completed') return <CheckCircleOutlined />;
@@ -68,13 +74,15 @@ function MemberTrace({
   activity: MemberActivity[];
   openFiles: (task: Dispatch) => void;
 }): ReactElement {
-  const dependencies = (task.dependsOn || []).map(
-    id => members.get(id)?.name || id
-  );
+  const dependencies = task.dependsOn || [];
+  const waitingForInput = dependencies.some(id => {
+    const source = members.get(id);
+    return !source || isPendingStatus(source.status);
+  });
   const result = activity.find(item => item.kind === 'result');
   const steps = activity.filter(item => item.kind !== 'result');
   const status =
-    task.status === 'queued' && dependencies.length
+    task.status === 'queued' && waitingForInput
       ? '等待前置任务'
       : task.status === 'interrupted'
         ? '已中断'
@@ -94,7 +102,8 @@ function MemberTrace({
         <div className={styles.traceBody}>
           {dependencies.length > 0 && (
             <div className={styles.dependency}>
-              <ApartmentOutlined /> 依赖 {dependencies.join('、')}
+              <ApartmentOutlined /> {waitingForInput ? '依赖' : '结果来源'}{' '}
+              {dependencies.map(id => members.get(id)?.name || id).join('、')}
             </div>
           )}
           {task.task && <p className={styles.assignment}>{task.task}</p>}
@@ -149,6 +158,7 @@ function Turn({
 }): ReactElement {
   const members = new Map<string, Dispatch>();
   const activity = new Map<string, MemberActivity[]>();
+  const routingMessages = new Map<string, RoutingMessage>();
   let stage = '';
   let possiblySummarize = false;
   const errors = new Set<string>();
@@ -164,6 +174,8 @@ function Turn({
       activity.set(item.data.taskId, steps);
     } else if (item.type === 'stage') {
       stage = item.data.stage;
+    } else if (item.type === 'routingMessage') {
+      routingMessages.set(item.data.id, item.data);
     } else if (item.type === 'error') {
       if (item.data.message) errors.add(item.data.message);
       possiblySummarize ||= item.data.code === 'summary_failed';
@@ -171,6 +183,19 @@ function Turn({
   }
   const [copied, setCopied] = useState(false);
   const active = run.status === 'running';
+  const pendingCount = [...members.values()].filter(task =>
+    isPendingStatus(task.status)
+  ).length;
+  const progress =
+    stage === 'replanning'
+      ? '正在评估成员结果'
+      : stage === 'summarizing' || stage === 'summary'
+        ? '正在整理结果'
+        : pendingCount > 0
+          ? `正在等待 ${pendingCount} 项任务完成`
+          : stage === 'executing'
+            ? '正在等待成员结果'
+            : '正在分配任务';
 
   return (
     <article className={styles.turn}>
@@ -178,11 +203,7 @@ function Turn({
       <div className={styles.answer}>
         {active && (
           <p aria-live="polite" className={styles.progress}>
-            {stage === 'summarizing' || stage === 'summary'
-              ? '正在整理结果'
-              : members.size
-                ? '正在处理 ' + members.size + ' 项任务'
-                : '正在分配任务'}
+            {progress}
           </p>
         )}
         {members.size > 0 && (
@@ -203,9 +224,11 @@ function Turn({
             </ol>
           </section>
         )}
-        {run.answer && (
-          <MarkdownRender content={run.answer} isSending={active} />
-        )}
+        <SuperAgentAnswers
+          messages={[...routingMessages.values()]}
+          answer={run.answer}
+          isSending={active}
+        />
         {!active && run.status !== 'completed' && (
           <p role="status" className={styles.progress}>
             {statuses[run.status]}

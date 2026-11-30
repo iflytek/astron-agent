@@ -65,31 +65,58 @@ class SuperConversationTests(TransactionTestCase):
 
         return async_to_sync(collect)()
 
+    def assignment(self, agent_id, task_id="research", *, inputs=()):
+        return {
+            "taskId": task_id,
+            "agentId": agent_id,
+            "task": "Search precedent",
+            "reason": "Research",
+            "dependsOn": list(inputs),
+        }
+
     def plan(self, agent_id):
-        return json.dumps(
+        return self.decision("dispatch", self.assignment(agent_id))
+
+    @staticmethod
+    def decision(action, *tasks, message=""):
+        return json.dumps({"action": action, "message": message, "tasks": tasks})
+
+    @staticmethod
+    async def output(content):
+        yield json.dumps(
             {
-                "action": "dispatch",
-                "message": "",
-                "tasks": [{"agentId": agent_id, "task": "Search precedent", "reason": "Research"}],
+                "code": 0,
+                "choices": [{"delta": {"content": content}, "finish_reason": None}],
             }
         )
+        yield json.dumps({"code": 0, "choices": [{"delta": {}, "finish_reason": "stop"}]})
+        yield "[DONE]"
 
     async def completion(self, payload, *, direct_completion=False):
         self.upstream_calls.append((payload, direct_completion))
         if not direct_completion:
             result = payload["instruction"]["answer"]
-        elif "route tasks" in payload["messages"][0]["content"]:
-            result = self.plan(self.worker.pk)
         else:
-            result = json.loads(payload["messages"][1]["content"])["results"][0]["answer"]
-        yield json.dumps(
-            {
-                "code": 0,
-                "choices": [{"delta": {"content": result}, "finish_reason": None}],
-            }
+            results = json.loads(payload["messages"][1]["content"])["results"]
+            result = (
+                self.decision("finish", message=results[0]["answer"])
+                if results
+                else self.plan(self.worker.pk)
+            )
+        async for chunk in self.output(result):
+            yield chunk
+
+    def add_member(self, name):
+        member = Agent.objects.create(
+            uid=self.user.pk,
+            bot_name=name,
+            model_id=self.worker.model_id,
+            prompt=name,
         )
-        yield json.dumps({"code": 0, "choices": [{"delta": {}, "finish_reason": "stop"}]})
-        yield "[DONE]"
+        state = AgentState.objects.get(agent_id=self.manager.pk)
+        state.config["members"].append({"agentId": member.pk, "responsibility": name})
+        state.save(update_fields=["config"])
+        return member
 
     def test_latest_configuration_no_router_tools_and_duplicate_request(self):
         with patch.object(conversations, "upstream", side_effect=self.completion) as upstream:
@@ -125,235 +152,226 @@ class SuperConversationTests(TransactionTestCase):
         self.assertIn("routing_failed", events)
         self.assertFalse(AgentSession.objects.filter(kind="dispatch").exists())
 
-    def test_routing_accepts_model_task_text_alias(self):
-        plan = self.plan(self.worker.pk).replace('"task":', '"text":')
-        note, tasks = super_conversations.parse_plan(
-            plan, {self.worker.pk: {"name": self.worker.bot_name}}
-        )
-        self.assertEqual(note, "")
-        self.assertEqual(tasks[0]["task"], "Search precedent")
-        with self.assertRaises(ValueError):
-            super_conversations.parse_plan(plan, {self.manager.pk: {"name": "Other"}})
-
-    def dependent_plan(self, writer):
-        return {
-            "action": "dispatch",
-            "message": "",
-            "tasks": [
-                {
-                    "taskId": "write",
-                    "agentId": writer.pk,
-                    "task": "Write the supplied news",
-                    "reason": "Files",
-                    "dependsOn": ["search"],
-                },
-                {
-                    "taskId": "search",
-                    "agentId": self.worker.pk,
-                    "task": "Search today's news",
-                    "reason": "Research",
-                    "dependsOn": [],
-                },
-            ],
+    def test_router_validates_references_against_its_result_snapshot(self):
+        writer = self.add_member("Writer")
+        members = {
+            agent.pk: {"name": agent.bot_name, "available": True} for agent in (self.worker, writer)
         }
-
-    def test_dependent_member_waits_for_answer_and_activity_survives_refresh(self):
-        writer = Agent.objects.create(
-            uid=self.user.pk, bot_name="Writer", model_id=self.worker.model_id
+        search = self.assignment(self.worker.pk)
+        write = self.assignment(writer.pk, "write", inputs=["research"])
+        with self.assertRaisesRegex(ValueError, "finished results"):
+            super_conversations.parse_decision(
+                self.decision("dispatch", search, write),
+                members,
+                {},
+                set(),
+                set(),
+                {},
+            )
+        with self.assertRaisesRegex(ValueError, "no active task"):
+            super_conversations.parse_decision(
+                self.plan(self.worker.pk).replace("research", "second"),
+                members,
+                {"research": search},
+                {"research"},
+                set(),
+                {},
+            )
+        decision = super_conversations.parse_decision(
+            self.decision("dispatch", write).replace('"task":', '"text":'),
+            members,
+            {"research": search},
+            set(),
+            set(),
+            {"research": {"answer": "source"}},
         )
-        state = AgentState.objects.get(agent_id=self.manager.pk)
-        state.config["members"].append({"agentId": writer.pk, "responsibility": "Files"})
-        state.save(update_fields=["config"])
-        child_calls = []
+        self.assertEqual(decision.tasks[0]["dependsOn"], ["research"])
+
+    def test_sequential_work_is_replanned_and_passes_the_saved_result(self):
+        writer = self.add_member("Writer")
+        actions = []
 
         async def upstream(payload, *, direct_completion=False):
             if direct_completion:
-                async for event in self.completion(payload, direct_completion=True):
-                    yield event
-                return
-            member = int(payload["meta_data"]["agent_id"])
-            child_calls.append(member)
-            if member == self.worker.pk:
+                request = json.loads(payload["messages"][1]["content"])
+                ids = request["newResultIds"]
+                actions.append(("route", ids))
+                if not ids:
+                    answer = self.plan(self.worker.pk)
+                elif ids == ["research"]:
+                    self.assertEqual(request["results"][0]["answer"], "Verified headline and URL")
+                    task = self.assignment(writer.pk, "write", inputs=ids)
+                    task["task"] = "Save the verified headline and its URL verbatim"
+                    answer = self.decision("dispatch", task)
+                else:
+                    answer = self.decision("finish", message="File written")
+            elif int(payload["meta_data"]["agent_id"]) == self.worker.pk:
+                actions.append(("run", "research"))
                 answer = "Verified headline and URL"
-                delta = {
-                    "reasoning_content": "private thought",
-                    "tool_calls": [
-                        {
-                            "type": "plugin",
-                            "function": {"name": "news_search", "arguments": "private input"},
-                        }
-                    ],
-                }
-                yield json.dumps({"choices": [{"delta": delta}]})
+                yield json.dumps(
+                    {
+                        "choices": [
+                            {
+                                "delta": {
+                                    "reasoning_content": "private thought",
+                                    "tool_calls": [
+                                        {
+                                            "type": "plugin",
+                                            "function": {
+                                                "name": "news_search",
+                                                "arguments": "private input",
+                                            },
+                                        }
+                                    ],
+                                }
+                            }
+                        ]
+                    }
+                )
             else:
+                actions.append(("run", "write"))
                 data = json.loads(payload["messages"][0]["content"])
-                self.assertEqual(data["task"], "Write the supplied news")
+                self.assertEqual(data["task"], "Save the verified headline and its URL verbatim")
                 self.assertEqual(
                     data["prerequisiteResults"],
                     [
                         {
-                            "taskId": "search",
+                            "taskId": "research",
                             "name": "Research",
+                            "status": "completed",
                             "answer": "Verified headline and URL",
                         }
                     ],
                 )
-                answer = "Written"
-            yield json.dumps({"choices": [{"delta": {"content": answer}, "finish_reason": "stop"}]})
-            yield "[DONE]"
+                answer = "Saved"
+            async for chunk in self.output(answer):
+                yield chunk
 
-        plan = self.dependent_plan(writer)
-        with (
-            patch.object(self, "plan", return_value=json.dumps(plan)),
-            patch.object(conversations, "upstream", side_effect=upstream),
-        ):
-            stream = self.turn("dependencies")
-        self.assertEqual(child_calls, [self.worker.pk, writer.pk])
-        self.assertIn("event: memberActivity", stream)
+        with patch.object(conversations, "upstream", side_effect=upstream):
+            stream = self.turn("serial")
+        self.assertEqual(
+            actions,
+            [
+                ("route", []),
+                ("run", "research"),
+                ("route", ["research"]),
+                ("run", "write"),
+                ("route", ["write"]),
+            ],
+        )
         self.assertIn("news_search", stream)
         self.assertNotIn("private thought", stream)
         self.assertNotIn("private input", stream)
-        run = self.session.agentrun_set.get()
-        completed = [
-            (event["data"]["taskId"], event["data"]["status"])
-            for event in run.events
-            if event["type"] == "dispatch"
-        ]
-        self.assertLess(
-            completed.index(("search", "completed")), completed.index(("write", "running"))
+        self.assertIn("File written", stream)
+        self.assertEqual(self.session.agentrun_set.get().status, "completed")
+
+    def test_failed_result_can_trigger_another_task_for_the_same_member(self):
+        writer = self.add_member("Writer")
+        routed_results = []
+
+        async def upstream(payload, *, direct_completion=False):
+            if direct_completion:
+                request = json.loads(payload["messages"][1]["content"])
+                routed_results.append([row["status"] for row in request["results"]])
+                if not request["results"]:
+                    answer = self.plan(self.worker.pk)
+                elif len(request["results"]) == 1:
+                    answer = self.decision("dispatch", self.assignment(self.worker.pk, "retry"))
+                else:
+                    answer = self.decision("clarify", message="Which source should I use?")
+            else:
+                run_id = payload["meta_data"]["run_id"]
+                task_id = await AgentRun.objects.values_list(
+                    "definition__superTaskId", flat=True
+                ).aget(pk=run_id)
+                if task_id == "research":
+                    yield json.dumps({"code": "failed"})
+                    yield "[DONE]"
+                    return
+                answer = "Source inaccessible"
+            async for chunk in self.output(answer):
+                yield chunk
+
+        with patch.object(conversations, "upstream", side_effect=upstream):
+            output = self.turn("failed-prerequisite")
+        self.assertEqual(routed_results, [[], ["failed"], ["failed", "completed"]])
+        self.assertIn("Which source", output)
+        self.assertFalse(AgentSession.objects.filter(kind="dispatch", agent_id=writer.pk).exists())
+
+    def test_first_parallel_result_wakes_router_and_sends_progress_before_slow_result(self):
+        slow = self.add_member("Slow")
+
+        async def scenario(response, release):
+            async for chunk in response.streaming_content:
+                frame = chunk.decode()
+                if frame.startswith("event: routingMessage"):
+                    self.assertIn("Research ready", frame)
+                    run = await AgentRun.objects.aget(session_id=self.session.pk)
+                    self.assertTrue(any(item["type"] == "routingMessage" for item in run.events))
+                    self.assertNotIn("slow", run.definition.get("taskResults", {}))
+                    release.set()
+                yield frame
+
+        release = asyncio.Event()
+        slow_started = asyncio.Event()
+
+        async def upstream(payload, *, direct_completion=False):
+            if direct_completion:
+                request = json.loads(payload["messages"][1]["content"])
+                ids = request["newResultIds"]
+                if not ids:
+                    answer = self.decision(
+                        "dispatch",
+                        self.assignment(self.worker.pk),
+                        self.assignment(slow.pk, "slow"),
+                    )
+                elif ids == ["research"]:
+                    self.assertEqual(request["activeTasks"][0]["taskId"], "slow")
+                    answer = self.decision("wait", message="Research ready")
+                else:
+                    self.assertEqual(ids, ["slow"])
+                    self.assertEqual(request["priorProgressAnswers"], ["Research ready"])
+                    answer = self.decision("finish", message="Both done")
+            elif int(payload["meta_data"]["agent_id"]) == slow.pk:
+                slow_started.set()
+                await asyncio.wait_for(release.wait(), 10)
+                answer = "Slow result"
+            else:
+                await asyncio.wait_for(slow_started.wait(), 10)
+                answer = "Fast result"
+            async for chunk in self.output(answer):
+                yield chunk
+
+        response = self.client.post(
+            self.endpoint(),
+            {"message": "Work independently", "requestId": "parallel"},
+            content_type="application/json",
         )
+
+        async def frames():
+            return "".join([frame async for frame in scenario(response, release)])
+
+        with patch.object(conversations, "upstream", side_effect=upstream):
+            output = async_to_sync(frames)()
+            replay = self.client.post(
+                self.endpoint(),
+                {"message": "Work independently", "requestId": "parallel"},
+                content_type="application/json",
+            )
+
+            async def replay_frames():
+                return b"".join([item async for item in replay.streaming_content]).decode()
+
+            self.assertEqual(async_to_sync(replay_frames)().count("event: routingMessage"), 1)
+        self.assertLess(output.index("Research ready"), output.index("Slow result"))
+        self.assertIn("Both done", output)
         history = self.client.get(
             f"/super-agents/{self.manager.pk}/sessions/{self.session.pk}/messages"
         ).json()["data"]
-        self.assertIn("news_search", json.dumps(history))
-        self.assertIn("Written", json.dumps(history))
-
-    def test_failed_dependency_blocks_only_its_dependents(self):
-        run = AgentRun.objects.create(session=self.session)
-        writer = Agent.objects.create(uid=self.user.pk, bot_name="Writer")
-        other = Agent.objects.create(uid=self.user.pk, bot_name="Independent")
-        tasks = self.dependent_plan(writer)["tasks"]
-        tasks.append({**tasks[1], "taskId": "independent", "agentId": other.pk})
-        members = {agent.pk: {"name": agent.bot_name} for agent in (self.worker, writer, other)}
-        _, checked = super_conversations.parse_plan(
-            json.dumps({"action": "dispatch", "message": "", "tasks": tasks}), members
-        )
-
-        async def collect():
-            independent_started = asyncio.Event()
-
-            async def dispatch(_parent, _scope, _member, task, _inputs, _slots, _events):
-                if task["taskId"] == "search":
-                    await asyncio.wait_for(independent_started.wait(), timeout=1)
-                    return "failed", ""
-                self.assertEqual(task["taskId"], "independent")
-                independent_started.set()
-                return "completed", "Separate result"
-
-            with patch.object(super_conversations, "dispatch", side_effect=dispatch):
-                return await super_conversations.collect(
-                    run, None, members, checked, asyncio.Queue()
-                )
-
         self.assertEqual(
-            [item["status"] for item in async_to_sync(collect)()],
-            ["failed", "completed", "blocked"],
+            [event["data"] for event in history[0]["events"] if event["type"] == "routingMessage"],
+            [{"id": "2", "content": "Research ready"}],
         )
-
-    def test_multitask_plan_rejects_unknown_duplicate_and_cyclic_dependencies(self):
-        writer = Agent.objects.create(uid=self.user.pk, bot_name="Writer")
-        members = {agent.pk: {"name": agent.bot_name} for agent in (self.worker, writer)}
-        for case, updates in (
-            ("unknown", {"dependsOn": ["missing"]}),
-            ("duplicate ID", {"taskId": "write"}),
-            ("duplicate member", {"agentId": writer.pk}),
-            ("cycle", {"dependsOn": ["write"]}),
-            ("self", {"dependsOn": ["search"]}),
-        ):
-            with self.subTest(case=case):
-                plan = self.dependent_plan(writer)
-                plan["tasks"][1].update(updates)
-                with self.assertRaises(ValueError):
-                    super_conversations.parse_plan(json.dumps(plan), members)
-
-    def test_terminal_turn_preserves_buffered_activity_and_resolves_member_status(self):
-        writer = Agent.objects.create(uid=self.user.pk, bot_name="Writer")
-        members = {
-            agent.pk: {
-                "agentId": agent.pk,
-                "name": agent.bot_name,
-                "responsibility": agent.bot_name,
-                "available": True,
-            }
-            for agent in (self.worker, writer)
-        }
-        for reason, search_status, write_status, disconnect in (
-            (super_conversations.TurnCancelled, "cancelled", "cancelled", False),
-            (TimeoutError, "timeout", "blocked", False),
-            (TimeoutError, "timeout", "blocked", True),
-        ):
-            with self.subTest(reason=reason.__name__, disconnect=disconnect):
-                run = AgentRun.objects.create(session=self.session)
-
-                async def monitor(work, parent, _deadline, queue, failure=reason):
-                    if parent.events[-1]["data"]["stage"] == "routing":
-                        yield False, await work
-                        return
-                    work.close()
-                    _, tasks = super_conversations.parse_plan(
-                        json.dumps(self.dependent_plan(writer)), members
-                    )
-                    await queue.put(("dispatch", {**tasks[0], "status": "running"}))
-                    await queue.put(
-                        (
-                            "memberActivity",
-                            {
-                                "taskId": "search",
-                                "kind": "tool",
-                                "name": "search_news",
-                            },
-                        )
-                    )
-                    raise failure
-
-                async def frames(parent=run, close_early=disconnect):
-                    stream = super_conversations.stream_turn(parent, None, self.manager, {}, [])
-                    try:
-                        parts = []
-                        async for part in stream:
-                            parts.append(part)
-                            if (
-                                close_early
-                                and part.startswith("event: dispatch")
-                                and ('"status":"timeout"' in part or '"status": "timeout"' in part)
-                            ):
-                                break
-                        return parts
-                    finally:
-                        await stream.aclose()
-
-                with (
-                    patch.object(super_conversations, "runtime_for", return_value=({}, members)),
-                    patch.object(
-                        super_conversations,
-                        "no_tools",
-                        return_value=json.dumps(self.dependent_plan(writer)),
-                    ) as route,
-                    patch.object(super_conversations, "monitor", side_effect=monitor),
-                ):
-                    stream = "".join(async_to_sync(frames)())
-                route.assert_awaited_once()
-                self.assertIn("search_news", stream)
-                if disconnect:
-                    self.assertNotIn("event: end", stream)
-                run.refresh_from_db()
-                self.assertTrue(any(item["type"] == "memberActivity" for item in run.events))
-                states = {
-                    item["data"]["taskId"]: item["data"]["status"]
-                    for item in run.events
-                    if item["type"] == "dispatch"
-                }
-                self.assertEqual(states, {"search": search_status, "write": write_status})
 
     def test_published_runtime_hides_dispatch_and_uses_latest_member(self):
         scope = ResourceScope(self.user.pk, None, None)
@@ -375,6 +393,141 @@ class SuperConversationTests(TransactionTestCase):
         self.assertNotIn("Search precedent", output)
         self.assertNotIn("memberAccess", output)
         self.assertEqual(AgentRun.objects.get(pk=prepared[0].pk).status, "completed")
+
+    def test_published_replay_returns_progress_answers_only_on_browser_stream(self):
+        scope = ResourceScope(self.user.pk, None, None)
+        result = services.submit(scope, self.manager.pk, "MARKET")
+        publication = Publication.objects.get(pk=result["publicationId"])
+        run, grant, _ = public_runtime.prepare_public(
+            publication, self.user.pk, {"message": "Research"}
+        )
+        run.status = "completed"
+        run.answer = "Final output"
+        run.events = [
+            {
+                "type": "memberActivity",
+                "data": {"taskId": "research", "kind": "result", "content": "private trace"},
+            },
+            {"type": "routingMessage", "data": {"id": "2", "content": "Progress output"}},
+        ]
+        run.save(update_fields=["status", "answer", "events"])
+        prepared = (run, grant, None)
+
+        async def frames(source):
+            return "".join([item async for item in source(prepared)])
+
+        browser = async_to_sync(frames)(public_runtime.source_for)
+        api = async_to_sync(frames)(public_runtime.api_source)
+        self.assertIn("Progress output", browser)
+        self.assertNotIn("private trace", browser)
+        self.assertNotIn("Progress output", api)
+        self.assertIn("Final output", api)
+
+    def test_replanning_can_withdraw_queued_work_while_workers_finish(self):
+        second, third, queued = (self.add_member(name) for name in ("Second", "Third", "Queued"))
+        second_released = asyncio.Event()
+        second_finished = asyncio.Event()
+        third_released = asyncio.Event()
+        started = []
+
+        async def member(_run, _scope, _member, task, _inputs, _events):
+            task_id = task["taskId"]
+            started.append(task_id)
+            if task_id == "second":
+                await second_released.wait()
+                second_finished.set()
+            if task_id == "third":
+                await third_released.wait()
+            return "completed", task_id
+
+        async def route(_model, _scope, _run, _prompt, request, *, max_length):
+            ids = request["newResultIds"]
+            if not ids:
+                return self.decision(
+                    "dispatch",
+                    self.assignment(self.worker.pk),
+                    self.assignment(second.pk, "second"),
+                    self.assignment(third.pk, "third"),
+                    self.assignment(queued.pk, "queued"),
+                )
+            active = {task["taskId"]: task["status"] for task in request["activeTasks"]}
+            if active.get("queued") == "queued":
+                second_released.set()
+                await second_finished.wait()
+                self.assertNotIn("queued", started)
+                return json.dumps(
+                    {"action": "wait", "message": "", "tasks": [], "cancelTaskIds": ["queued"]}
+                )
+            third_released.set()
+            return self.decision("wait") if active else self.decision("finish", message="Result")
+
+        with (
+            patch.object(super_conversations, "dispatch", side_effect=member),
+            patch.object(super_conversations, "no_tools", side_effect=route),
+        ):
+            self.turn("cancel-queued")
+        self.assertCountEqual(started, ["research", "second", "third"])
+        self.assertEqual(
+            self.session.agentrun_set.get().definition["taskResults"]["queued"]["status"],
+            "cancelled",
+        )
+
+    @override_settings(AGENT_TIMEOUT_SECONDS=1)
+    def test_whole_turn_timeout_returns_and_saves_partial_result(self):
+        slow = self.add_member("Slow")
+
+        async def member(_run, _scope, _member, task, _inputs, _events):
+            if task["taskId"] == "slow":
+                await asyncio.Event().wait()
+            return "completed", "Saved fast result"
+
+        async def route(_model, _scope, _run, _prompt, request, *, max_length):
+            if request["results"]:
+                return self.decision("wait")
+            return self.decision(
+                "dispatch", self.assignment(self.worker.pk), self.assignment(slow.pk, "slow")
+            )
+
+        with (
+            patch.object(super_conversations, "dispatch", side_effect=member),
+            patch.object(super_conversations, "no_tools", side_effect=route),
+        ):
+            output = self.turn("timeout-with-partial")
+        self.assertIn("Saved fast result", output)
+        run = self.session.agentrun_set.get()
+        self.assertEqual((run.status, run.error_code), ("partial", "summary_failed"))
+        self.assertEqual(len(run.definition["results"]), 2)
+        self.assertIn("Saved fast result", run.answer)
+
+    def test_stop_during_replanning_never_dispatches_the_next_member(self):
+        writer = self.add_member("Writer")
+        cancel = asyncio.Event()
+        model_stopped = asyncio.Event()
+
+        async def upstream(payload, *, direct_completion=False):
+            if not direct_completion:
+                answer = "Research complete"
+            elif json.loads(payload["messages"][1]["content"])["results"]:
+                run_id = payload["meta_data"]["run_id"]
+                await AgentRun.objects.filter(pk=run_id).aupdate(cancel_requested=True)
+                cancel.set()
+                try:
+                    await model_stopped.wait()
+                finally:
+                    model_stopped.set()
+                answer = self.decision("dispatch", self.assignment(writer.pk, "write"))
+            else:
+                answer = self.plan(self.worker.pk)
+            async for chunk in self.output(answer):
+                yield chunk
+
+        with patch.object(conversations, "upstream", side_effect=upstream):
+            output = self.turn("stop-during-replanning")
+        self.assertTrue(cancel.is_set())
+        self.assertTrue(model_stopped.is_set())
+        self.assertIn("cancelled", output)
+        self.assertEqual(self.session.agentrun_set.get().status, "cancelled")
+        self.assertFalse(AgentSession.objects.filter(kind="dispatch", agent_id=writer.pk).exists())
 
     def test_wechat_execute_accepts_super_agent_frozen_publication(self):
         scope = ResourceScope(self.user.pk, None, None)

@@ -376,6 +376,8 @@ def source_for(prepared):
 async def api_source(prepared):
     run, _, agent_data = prepared
     async for event in source_for(prepared):
+        if event.startswith("event: routingMessage\n"):
+            continue
         if agent_data is None or event.startswith(":"):
             yield event
             continue
@@ -753,6 +755,15 @@ def published_history(request, bot_id):
                 if isinstance(run, AgentRun)
                 else hide_workflow_file_references(run.inputs),
                 "answer": workflow_output(run),
+                **(
+                    {
+                        "routingMessages": [
+                            item["data"] for item in run.events if item["type"] == "routingMessage"
+                        ]
+                    }
+                    if grant.candidate.resource_kind == SUPER_AGENT_KIND
+                    else {}
+                ),
                 "status": run.status,
                 "interrupt": workflow_interrupt(run),
                 "files": artifacts,
