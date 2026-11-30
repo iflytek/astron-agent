@@ -1,3 +1,4 @@
+import asyncio
 import json
 from unittest.mock import patch
 
@@ -134,6 +135,226 @@ class SuperConversationTests(TransactionTestCase):
         with self.assertRaises(ValueError):
             super_conversations.parse_plan(plan, {self.manager.pk: {"name": "Other"}})
 
+    def dependent_plan(self, writer):
+        return {
+            "action": "dispatch",
+            "message": "",
+            "tasks": [
+                {
+                    "taskId": "write",
+                    "agentId": writer.pk,
+                    "task": "Write the supplied news",
+                    "reason": "Files",
+                    "dependsOn": ["search"],
+                },
+                {
+                    "taskId": "search",
+                    "agentId": self.worker.pk,
+                    "task": "Search today's news",
+                    "reason": "Research",
+                    "dependsOn": [],
+                },
+            ],
+        }
+
+    def test_dependent_member_waits_for_answer_and_activity_survives_refresh(self):
+        writer = Agent.objects.create(
+            uid=self.user.pk, bot_name="Writer", model_id=self.worker.model_id
+        )
+        state = AgentState.objects.get(agent_id=self.manager.pk)
+        state.config["members"].append({"agentId": writer.pk, "responsibility": "Files"})
+        state.save(update_fields=["config"])
+        child_calls = []
+
+        async def upstream(payload, *, direct_completion=False):
+            if direct_completion:
+                async for event in self.completion(payload, direct_completion=True):
+                    yield event
+                return
+            member = int(payload["meta_data"]["agent_id"])
+            child_calls.append(member)
+            if member == self.worker.pk:
+                answer = "Verified headline and URL"
+                delta = {
+                    "reasoning_content": "private thought",
+                    "tool_calls": [
+                        {
+                            "type": "plugin",
+                            "function": {"name": "news_search", "arguments": "private input"},
+                        }
+                    ],
+                }
+                yield json.dumps({"choices": [{"delta": delta}]})
+            else:
+                data = json.loads(payload["messages"][0]["content"])
+                self.assertEqual(data["task"], "Write the supplied news")
+                self.assertEqual(
+                    data["prerequisiteResults"],
+                    [
+                        {
+                            "taskId": "search",
+                            "name": "Research",
+                            "answer": "Verified headline and URL",
+                        }
+                    ],
+                )
+                answer = "Written"
+            yield json.dumps({"choices": [{"delta": {"content": answer}, "finish_reason": "stop"}]})
+            yield "[DONE]"
+
+        plan = self.dependent_plan(writer)
+        with (
+            patch.object(self, "plan", return_value=json.dumps(plan)),
+            patch.object(conversations, "upstream", side_effect=upstream),
+        ):
+            stream = self.turn("dependencies")
+        self.assertEqual(child_calls, [self.worker.pk, writer.pk])
+        self.assertIn("event: memberActivity", stream)
+        self.assertIn("news_search", stream)
+        self.assertNotIn("private thought", stream)
+        self.assertNotIn("private input", stream)
+        run = self.session.agentrun_set.get()
+        completed = [
+            (event["data"]["taskId"], event["data"]["status"])
+            for event in run.events
+            if event["type"] == "dispatch"
+        ]
+        self.assertLess(
+            completed.index(("search", "completed")), completed.index(("write", "running"))
+        )
+        history = self.client.get(
+            f"/super-agents/{self.manager.pk}/sessions/{self.session.pk}/messages"
+        ).json()["data"]
+        self.assertIn("news_search", json.dumps(history))
+        self.assertIn("Written", json.dumps(history))
+
+    def test_failed_dependency_blocks_only_its_dependents(self):
+        run = AgentRun.objects.create(session=self.session)
+        writer = Agent.objects.create(uid=self.user.pk, bot_name="Writer")
+        other = Agent.objects.create(uid=self.user.pk, bot_name="Independent")
+        tasks = self.dependent_plan(writer)["tasks"]
+        tasks.append({**tasks[1], "taskId": "independent", "agentId": other.pk})
+        members = {agent.pk: {"name": agent.bot_name} for agent in (self.worker, writer, other)}
+        _, checked = super_conversations.parse_plan(
+            json.dumps({"action": "dispatch", "message": "", "tasks": tasks}), members
+        )
+
+        async def collect():
+            independent_started = asyncio.Event()
+
+            async def dispatch(_parent, _scope, _member, task, _inputs, _slots, _events):
+                if task["taskId"] == "search":
+                    await asyncio.wait_for(independent_started.wait(), timeout=1)
+                    return "failed", ""
+                self.assertEqual(task["taskId"], "independent")
+                independent_started.set()
+                return "completed", "Separate result"
+
+            with patch.object(super_conversations, "dispatch", side_effect=dispatch):
+                return await super_conversations.collect(
+                    run, None, members, checked, asyncio.Queue()
+                )
+
+        self.assertEqual(
+            [item["status"] for item in async_to_sync(collect)()],
+            ["failed", "completed", "blocked"],
+        )
+
+    def test_multitask_plan_rejects_unknown_duplicate_and_cyclic_dependencies(self):
+        writer = Agent.objects.create(uid=self.user.pk, bot_name="Writer")
+        members = {agent.pk: {"name": agent.bot_name} for agent in (self.worker, writer)}
+        for case, updates in (
+            ("unknown", {"dependsOn": ["missing"]}),
+            ("duplicate ID", {"taskId": "write"}),
+            ("duplicate member", {"agentId": writer.pk}),
+            ("cycle", {"dependsOn": ["write"]}),
+            ("self", {"dependsOn": ["search"]}),
+        ):
+            with self.subTest(case=case):
+                plan = self.dependent_plan(writer)
+                plan["tasks"][1].update(updates)
+                with self.assertRaises(ValueError):
+                    super_conversations.parse_plan(json.dumps(plan), members)
+
+    def test_terminal_turn_preserves_buffered_activity_and_resolves_member_status(self):
+        writer = Agent.objects.create(uid=self.user.pk, bot_name="Writer")
+        members = {
+            agent.pk: {
+                "agentId": agent.pk,
+                "name": agent.bot_name,
+                "responsibility": agent.bot_name,
+                "available": True,
+            }
+            for agent in (self.worker, writer)
+        }
+        for reason, search_status, write_status, disconnect in (
+            (super_conversations.TurnCancelled, "cancelled", "cancelled", False),
+            (TimeoutError, "timeout", "blocked", False),
+            (TimeoutError, "timeout", "blocked", True),
+        ):
+            with self.subTest(reason=reason.__name__, disconnect=disconnect):
+                run = AgentRun.objects.create(session=self.session)
+
+                async def monitor(work, parent, _deadline, queue, failure=reason):
+                    if parent.events[-1]["data"]["stage"] == "routing":
+                        yield False, await work
+                        return
+                    work.close()
+                    _, tasks = super_conversations.parse_plan(
+                        json.dumps(self.dependent_plan(writer)), members
+                    )
+                    await queue.put(("dispatch", {**tasks[0], "status": "running"}))
+                    await queue.put(
+                        (
+                            "memberActivity",
+                            {
+                                "taskId": "search",
+                                "kind": "tool",
+                                "name": "search_news",
+                            },
+                        )
+                    )
+                    raise failure
+
+                async def frames(parent=run, close_early=disconnect):
+                    stream = super_conversations.stream_turn(parent, None, self.manager, {}, [])
+                    try:
+                        parts = []
+                        async for part in stream:
+                            parts.append(part)
+                            if (
+                                close_early
+                                and part.startswith("event: dispatch")
+                                and ('"status":"timeout"' in part or '"status": "timeout"' in part)
+                            ):
+                                break
+                        return parts
+                    finally:
+                        await stream.aclose()
+
+                with (
+                    patch.object(super_conversations, "runtime_for", return_value=({}, members)),
+                    patch.object(
+                        super_conversations,
+                        "no_tools",
+                        return_value=json.dumps(self.dependent_plan(writer)),
+                    ) as route,
+                    patch.object(super_conversations, "monitor", side_effect=monitor),
+                ):
+                    stream = "".join(async_to_sync(frames)())
+                route.assert_awaited_once()
+                self.assertIn("search_news", stream)
+                if disconnect:
+                    self.assertNotIn("event: end", stream)
+                run.refresh_from_db()
+                self.assertTrue(any(item["type"] == "memberActivity" for item in run.events))
+                states = {
+                    item["data"]["taskId"]: item["data"]["status"]
+                    for item in run.events
+                    if item["type"] == "dispatch"
+                }
+                self.assertEqual(states, {"search": search_status, "write": write_status})
+
     def test_published_runtime_hides_dispatch_and_uses_latest_member(self):
         scope = ResourceScope(self.user.pk, None, None)
         result = services.submit(scope, self.manager.pk, "MARKET")
@@ -150,6 +371,7 @@ class SuperConversationTests(TransactionTestCase):
         self.assertIn("Latest channel reply", output)
         self.assertIn("event: progress", output)
         self.assertNotIn("event: dispatch", output)
+        self.assertNotIn("event: memberActivity", output)
         self.assertNotIn("Search precedent", output)
         self.assertNotIn("memberAccess", output)
         self.assertEqual(AgentRun.objects.get(pk=prepared[0].pk).status, "completed")

@@ -350,6 +350,8 @@ async def public_super_stream(run, data):
     )
     async with aclosing(source) as events:
         async for item in events:
+            if item.startswith("event: memberActivity\n"):
+                continue
             if item.startswith("event: dispatch\n"):
                 data_line = next(
                     line[6:] for line in item.splitlines() if line.startswith("data: ")

@@ -1,14 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Drawer, Empty, Input, Modal, Spin } from 'antd';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { Alert, Button, Drawer, Empty, Input, Modal, Skeleton } from 'antd';
 import {
+  ApartmentOutlined,
+  CheckCircleOutlined,
+  ClockCircleOutlined,
   CopyOutlined,
   DeleteOutlined,
+  FolderOpenOutlined,
   HistoryOutlined,
+  LoadingOutlined,
+  MessageOutlined,
   PlusOutlined,
+  RightOutlined,
+  WarningOutlined,
 } from '@ant-design/icons';
 import { v4 as uuid } from 'uuid';
 import copy from 'copy-to-clipboard';
 import MarkdownRender from '@/components/markdown-render';
+import SandboxFileBrowser from '@/components/sandbox-file-browser';
 import { errorText } from '@/pages/agents/errors';
 import type { AgentKind, AgentSession } from '@/services/agents';
 import {
@@ -20,6 +29,7 @@ import {
   streamSuperAgent,
   summarizeSuperAgentRun,
   type Dispatch,
+  type MemberActivity,
   type Run,
   type RunEvent,
 } from '@/services/super-agents';
@@ -34,28 +44,124 @@ const statuses: Record<string, string> = {
   failed: '失败',
   timeout: '已超时',
   unavailable: '不可用',
+  blocked: '前置任务未完成',
   cancelled: '已停止',
   interrupted: '连接已中断，请核对本轮结果',
 };
 
+function TaskIcon({ status }: { status: string }): ReactElement {
+  if (status === 'completed') return <CheckCircleOutlined />;
+  if (status === 'running') return <LoadingOutlined />;
+  if (status === 'queued' || status === 'pending')
+    return <ClockCircleOutlined />;
+  return <WarningOutlined />;
+}
+
+function MemberTrace({
+  task,
+  members,
+  activity,
+  openFiles,
+}: {
+  task: Dispatch;
+  members: Map<string, Dispatch>;
+  activity: MemberActivity[];
+  openFiles: (task: Dispatch) => void;
+}): ReactElement {
+  const dependencies = (task.dependsOn || []).map(
+    id => members.get(id)?.name || id
+  );
+  const result = activity.find(item => item.kind === 'result');
+  const steps = activity.filter(item => item.kind !== 'result');
+  const status =
+    task.status === 'queued' && dependencies.length
+      ? '等待前置任务'
+      : task.status === 'interrupted'
+        ? '已中断'
+        : statuses[task.status] || task.status;
+
+  return (
+    <li className={styles.traceItem}>
+      <details>
+        <summary className={styles.traceSummary}>
+          <RightOutlined className={styles.chevron} />
+          <strong>{task.name}</strong>
+          <span className={styles.taskStatus} data-status={task.status}>
+            <TaskIcon status={task.status} />
+            {status}
+          </span>
+        </summary>
+        <div className={styles.traceBody}>
+          {dependencies.length > 0 && (
+            <div className={styles.dependency}>
+              <ApartmentOutlined /> 依赖 {dependencies.join('、')}
+            </div>
+          )}
+          {task.task && <p className={styles.assignment}>{task.task}</p>}
+          {task.reason && <p className={styles.muted}>{task.reason}</p>}
+          {steps.length > 0 && (
+            <ol className={styles.steps} aria-label="工具活动">
+              {steps.map((step, index) => (
+                <li key={index}>
+                  {step.kind === 'tool' ? (
+                    <>使用工具 {step.name && <code>{step.name}</code>}</>
+                  ) : step.kind === 'knowledge' ? (
+                    '检索知识库'
+                  ) : (
+                    '已达到工具活动显示上限'
+                  )}
+                </li>
+              ))}
+            </ol>
+          )}
+          {result?.kind === 'result' && (
+            <div className={styles.memberResult}>
+              <h4>成员结果</h4>
+              <MarkdownRender content={result.content} isSending={false} />
+            </div>
+          )}
+          {task.hasWorkspace && (
+            <Button
+              type="link"
+              size="small"
+              icon={<FolderOpenOutlined />}
+              onClick={() => openFiles(task)}
+            >
+              打开成员工作区
+            </Button>
+          )}
+        </div>
+      </details>
+    </li>
+  );
+}
+
 function Turn({
   run,
-  debug,
+  openFiles,
   onSummarize,
   summarizing,
 }: {
   run: Run;
-  debug: boolean;
+  openFiles: (task: Dispatch) => void;
   onSummarize: (id: string) => void;
   summarizing: boolean;
-}) {
+}): ReactElement {
   const members = new Map<string, Dispatch>();
+  const activity = new Map<string, MemberActivity[]>();
   let stage = '';
   let possiblySummarize = false;
   const errors = new Set<string>();
   for (const item of run.events || []) {
     if (item.type === 'dispatch') {
-      members.set(item.data.taskId, item.data);
+      members.set(item.data.taskId, {
+        ...members.get(item.data.taskId),
+        ...item.data,
+      });
+    } else if (item.type === 'memberActivity') {
+      const steps = activity.get(item.data.taskId) || [];
+      steps.push(item.data);
+      activity.set(item.data.taskId, steps);
     } else if (item.type === 'stage') {
       stage = item.data.stage;
     } else if (item.type === 'error') {
@@ -79,22 +185,23 @@ function Turn({
                 : '正在分配任务'}
           </p>
         )}
-        {debug && members.size > 0 && (
-          <details className={styles.dispatch}>
-            <summary>本轮分配 · {members.size} 项任务</summary>
-            <ul>
+        {members.size > 0 && (
+          <section className={styles.trace} aria-label="成员执行">
+            <h3>
+              <ApartmentOutlined /> 成员执行
+            </h3>
+            <ol className={styles.traceList}>
               {[...members.values()].map(task => (
-                <li key={task.taskId}>
-                  <strong>{task.name}</strong>
-                  <span className={styles.taskStatus}>
-                    {statuses[task.status] || task.status}
-                  </span>
-                  {task.task && <p>{task.task}</p>}
-                  {task.reason && <p className={styles.muted}>{task.reason}</p>}
-                </li>
+                <MemberTrace
+                  key={task.taskId}
+                  task={task}
+                  members={members}
+                  activity={activity.get(task.taskId) || []}
+                  openFiles={openFiles}
+                />
               ))}
-            </ul>
-          </details>
+            </ol>
+          </section>
         )}
         {run.answer && (
           <MarkdownRender content={run.answer} isSending={active} />
@@ -141,13 +248,14 @@ export default function SuperConversation({
   kind: AgentKind;
   ready: boolean;
   disabledReason: string;
-}) {
+}): ReactElement {
   const debug = kind === 'debug';
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [session, setSession] = useState<string | null>(null);
   const [runs, setRuns] = useState<Run[]>([]);
   const [draft, setDraft] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [fileMember, setFileMember] = useState<Dispatch | null>(null);
   const [remove, setRemove] = useState<AgentSession | null>(null);
   const [reading, setReading] = useState(true);
   const [readError, setReadError] = useState('');
@@ -168,6 +276,7 @@ export default function SuperConversation({
   } | null>(null);
   const readSequence = useRef(0);
   const scroll = useRef<HTMLDivElement>(null);
+  const followOutput = useRef(true);
   const historyButton = useRef<HTMLButtonElement>(null);
 
   const activeRun = runs.find(run => run.status === 'running');
@@ -195,6 +304,7 @@ export default function SuperConversation({
   };
 
   const selectSession = (sid: string | null) => {
+    followOutput.current = true;
     sessionRef.current = sid;
     setSession(sid);
     setRuns([]);
@@ -235,7 +345,8 @@ export default function SuperConversation({
   }, []);
   useEffect(() => {
     const container = scroll.current;
-    if (container && sending) container.scrollTop = container.scrollHeight;
+    if (container && followOutput.current)
+      container.scrollTop = container.scrollHeight;
   }, [runs, sending]);
 
   const createSession = async () => {
@@ -271,6 +382,20 @@ export default function SuperConversation({
       if (event.type === 'run') {
         runId = event.data.id;
         const receivedId = runId;
+        const question = event.data.question || message;
+        const sessionId = event.data.sessionId;
+        setSessions(current => {
+          const selected = current.find(item => item.id === sessionId);
+          if (!selected) return current;
+          const title =
+            selected.title === '新会话'
+              ? Array.from(question).slice(0, 80).join('')
+              : selected.title;
+          return [
+            { ...selected, title, updatedAt: new Date().toISOString() },
+            ...current.filter(item => item.id !== sessionId),
+          ];
+        });
         setRuns(current =>
           current.some(item => item.id === receivedId)
             ? current
@@ -278,7 +403,7 @@ export default function SuperConversation({
                 ...current,
                 {
                   id: receivedId,
-                  question: event.data.question || message,
+                  question,
                   answer: '',
                   status: 'running',
                   events: summary
@@ -317,6 +442,7 @@ export default function SuperConversation({
     setActionError('');
     setSending(true);
     setDraft('');
+    followOutput.current = true;
     const controller = new AbortController();
     stream.current = controller;
     const consumer = consumeTurn(message);
@@ -432,119 +558,186 @@ export default function SuperConversation({
     busy ||
     starting ||
     Boolean(summarizing);
+  const historyList = sessions.length ? (
+    <ul className={styles.historyList}>
+      {sessions.map(row => (
+        <li key={row.id} data-current={row.id === session || undefined}>
+          <button
+            type="button"
+            className={styles.sessionButton}
+            title={row.title}
+            aria-label={row.title}
+            aria-current={row.id === session ? 'true' : undefined}
+            disabled={busy || reading}
+            onClick={() => {
+              selectSession(row.id);
+              setHistoryOpen(false);
+            }}
+          >
+            <MessageOutlined />
+            <span>{row.title}</span>
+          </button>
+          <Button
+            type="text"
+            size="small"
+            icon={<DeleteOutlined />}
+            aria-label={'删除会话 ' + row.title}
+            disabled={busy}
+            onClick={() => setRemove(row)}
+          />
+        </li>
+      ))}
+    </ul>
+  ) : (
+    <p className={styles.historyEmpty}>还没有会话</p>
+  );
+
   return (
     <section
       className={styles.conversation}
+      data-mode={kind}
       aria-label={debug ? '调试' : '对话'}
     >
-      <header className={styles.conversationHeader}>
-        <h2>{debug ? '调试' : '对话'}</h2>
-        <div className={styles.controls}>
-          <Button
-            ref={historyButton}
-            icon={<HistoryOutlined />}
-            onClick={() => setHistoryOpen(true)}
-          >
-            历史
-          </Button>
-          <Button
-            icon={<PlusOutlined />}
-            disabled={busy || reading}
-            loading={starting}
-            onClick={() => void newChat()}
-          >
-            新建会话
-          </Button>
-        </div>
-      </header>
-      <div className={styles.transcript} ref={scroll}>
-        {readError && (
-          <Alert
-            type="error"
-            showIcon
-            message="无法读取会话记录"
-            description={readError}
-            action={
-              <Button
-                onClick={() =>
-                  session ? void readMessages(session) : void initialize()
-                }
-              >
-                重试
-              </Button>
-            }
-          />
-        )}
-        {reading && !sending && <Spin aria-label="正在读取会话记录" />}
-        {!reading && !readError && runs.length === 0 && (
-          <Empty
-            image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description={
-              debug
-                ? '输入一条测试消息，查看每项任务分配给谁。'
-                : '发送消息开始对话'
-            }
-          />
-        )}
-        {runs.map(run => (
-          <Turn
-            key={run.id}
-            run={run}
-            debug={debug}
-            onSummarize={rid => void summarize(rid)}
-            summarizing={summarizing === run.id}
-          />
-        ))}
-      </div>
-      <footer className={styles.composer}>
-        {actionError && <Alert type="error" showIcon message={actionError} />}
-        {!ready && <p className={styles.progress}>{disabledReason}</p>}
-        <Input.TextArea
-          aria-label={debug ? '测试消息' : '消息'}
-          placeholder={debug ? '输入一条测试消息' : '输入消息'}
-          autoSize={{ minRows: 2, maxRows: 5 }}
-          maxLength={32000}
-          value={draft}
-          onChange={event => setDraft(event.target.value)}
-          onKeyDown={event => {
-            if (
-              event.key === 'Enter' &&
-              !event.shiftKey &&
-              !event.nativeEvent.isComposing &&
-              event.nativeEvent.keyCode !== 229
-            ) {
-              event.preventDefault();
-              void send();
-            }
-          }}
-        />
-        <div className={styles.composerActions}>
-          {busy ? (
-            <>
-              {!sending && session && (
-                <Button onClick={() => void readMessages(session)}>
-                  刷新进度
-                </Button>
-              )}
-              <Button
-                disabled={!activeRun}
-                loading={stopping}
-                onClick={() => void stop()}
-              >
-                停止
-              </Button>
-            </>
-          ) : (
+      {!debug && (
+        <aside className={styles.historyRail} aria-label="会话历史">
+          <div className={styles.historyHeader}>
+            <h2>会话历史</h2>
             <Button
-              type="primary"
-              disabled={sendDisabled || !draft.trim()}
-              onClick={() => void send()}
+              type="text"
+              icon={<PlusOutlined />}
+              aria-label="新建会话"
+              title="新建会话"
+              disabled={busy || reading}
+              loading={starting}
+              onClick={() => void newChat()}
+            />
+          </div>
+          {historyList}
+        </aside>
+      )}
+      <div className={styles.chatPane}>
+        <header className={styles.conversationHeader}>
+          <h2>{debug ? '调试' : '对话'}</h2>
+          <div className={styles.compactHistory}>
+            <Button
+              ref={historyButton}
+              icon={<HistoryOutlined />}
+              aria-label="历史"
+              onClick={() => setHistoryOpen(true)}
             >
-              发送
+              历史
             </Button>
+            <Button
+              icon={<PlusOutlined />}
+              disabled={busy || reading}
+              loading={starting}
+              onClick={() => void newChat()}
+            >
+              新建会话
+            </Button>
+          </div>
+        </header>
+        <div
+          className={styles.transcript}
+          ref={scroll}
+          onScroll={event => {
+            const pane = event.currentTarget;
+            followOutput.current =
+              pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80;
+          }}
+        >
+          {readError && (
+            <Alert
+              type="error"
+              showIcon
+              message="无法读取会话记录"
+              description={readError}
+              action={
+                <Button
+                  onClick={() =>
+                    session ? void readMessages(session) : void initialize()
+                  }
+                >
+                  重试
+                </Button>
+              }
+            />
           )}
+          {reading && !sending && (
+            <div aria-label="正在读取会话记录" aria-busy="true">
+              <Skeleton active title={false} paragraph={{ rows: 3 }} />
+            </div>
+          )}
+          {!reading && !readError && runs.length === 0 && (
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={
+                debug
+                  ? '发送测试消息，查看任务分配和成员执行过程'
+                  : '发送消息开始对话'
+              }
+            />
+          )}
+          {runs.map(run => (
+            <Turn
+              key={run.id}
+              run={run}
+              openFiles={setFileMember}
+              onSummarize={rid => void summarize(rid)}
+              summarizing={summarizing === run.id}
+            />
+          ))}
         </div>
-      </footer>
+        <footer className={styles.composer}>
+          {actionError && <Alert type="error" showIcon message={actionError} />}
+          {!ready && <p className={styles.progress}>{disabledReason}</p>}
+          <Input.TextArea
+            aria-label={debug ? '测试消息' : '消息'}
+            placeholder={debug ? '输入一条测试消息' : '输入消息'}
+            autoSize={{ minRows: 2, maxRows: 5 }}
+            maxLength={32000}
+            value={draft}
+            onChange={event => setDraft(event.target.value)}
+            onKeyDown={event => {
+              if (
+                event.key === 'Enter' &&
+                !event.shiftKey &&
+                !event.nativeEvent.isComposing &&
+                event.nativeEvent.keyCode !== 229
+              ) {
+                event.preventDefault();
+                void send();
+              }
+            }}
+          />
+          <div className={styles.composerActions}>
+            {busy ? (
+              <>
+                {!sending && session && (
+                  <Button onClick={() => void readMessages(session)}>
+                    刷新进度
+                  </Button>
+                )}
+                <Button
+                  disabled={!activeRun}
+                  loading={stopping}
+                  onClick={() => void stop()}
+                >
+                  停止
+                </Button>
+              </>
+            ) : (
+              <Button
+                type="primary"
+                disabled={sendDisabled || !draft.trim()}
+                onClick={() => void send()}
+              >
+                发送
+              </Button>
+            )}
+          </div>
+        </footer>
+      </div>
       <Drawer
         title={debug ? '调试历史' : '对话历史'}
         open={historyOpen}
@@ -553,36 +746,26 @@ export default function SuperConversation({
           if (!open) historyButton.current?.focus();
         }}
       >
-        {sessions.length ? (
-          <ul className={styles.historyList}>
-            {sessions.map(row => (
-              <li key={row.id}>
-                <Button
-                  type={row.id === session ? 'primary' : 'text'}
-                  disabled={busy || reading || Boolean(summarizing)}
-                  onClick={() => {
-                    selectSession(row.id);
-                    setHistoryOpen(false);
-                  }}
-                >
-                  {row.title}
-                </Button>
-                <Button
-                  type="text"
-                  icon={<DeleteOutlined />}
-                  danger
-                  aria-label={'删除会话 ' + row.title}
-                  disabled={busy}
-                  onClick={() => setRemove(row)}
-                />
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <Empty
-            image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description="还没有会话"
-          />
+        {historyList}
+      </Drawer>
+      <Drawer
+        title={fileMember ? fileMember.name + ' 的沙箱文件' : '沙箱文件'}
+        open={!!fileMember}
+        onClose={() => setFileMember(null)}
+        width={640}
+        styles={{ wrapper: { maxWidth: '100vw' } }}
+      >
+        {fileMember && (
+          <>
+            <p className={styles.workspaceNote}>
+              这里显示成员固定工作区中的文件。
+            </p>
+            <SandboxFileBrowser
+              kind="agent"
+              id={String(fileMember.agentId)}
+              readOnly
+            />
+          </>
         )}
       </Drawer>
       <Modal

@@ -114,8 +114,7 @@
 }
 
 .muted,
-.progress,
-.taskStatus {
+.progress {
   margin: 0;
   color: var(--console-muted);
   overflow-wrap: anywhere;
@@ -124,15 +123,14 @@
 .members,
 .candidates,
 .historyList,
-.dispatch ul {
+.traceList {
   list-style: none;
   padding: 0;
   margin: 0;
 }
 
 .members > li,
-.candidates > li,
-.historyList > li {
+.candidates > li {
   padding: 10px 0;
   border-top: 1px solid var(--console-line);
   overflow-wrap: anywhere;
@@ -147,28 +145,94 @@
 .pickerState {
   margin-top: 16px;
 }
-.historyList li {
-  display: flex;
-  gap: 8px;
-  justify-content: space-between;
-  button:first-child {
-    min-width: 0;
-    height: auto;
-    white-space: normal;
-    text-align: left;
-    overflow-wrap: anywhere;
-  }
-}
-
 .conversation {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   overflow: hidden;
   border: 1px solid var(--console-line);
   border-radius: 12px;
-  max-height: max(500px, calc(100dvh - 152px));
-  min-height: min(520px, calc(100dvh - 160px));
+  height: max(440px, calc(100dvh - 172px));
+}
+
+.chatPane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.historyRail {
+  display: none;
+  min-height: 0;
+  flex-direction: column;
+  background: #f7f8fc;
+  border-inline-end: 1px solid var(--console-line);
+}
+
+.historyHeader,
+.compactHistory {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.historyHeader {
+  justify-content: space-between;
+  padding: 12px 14px;
+  h2 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 650;
+  }
+}
+
+.historyList {
+  overflow: auto;
+  padding: 0 8px 12px;
+  li {
+    display: flex;
+    align-items: center;
+    padding-inline-end: 4px;
+    border-radius: 8px;
+    &:hover,
+    &:focus-within {
+      background: #edf0f7;
+    }
+    &[data-current] {
+      background: #e8efff;
+      color: var(--console-primary);
+    }
+  }
+}
+
+.historyEmpty {
+  margin: 4px 14px;
+  color: var(--console-muted);
+}
+
+.sessionButton {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 9px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  &:disabled {
+    cursor: default;
+  }
+  span:last-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 
 .conversationHeader,
@@ -182,11 +246,15 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 16px;
+  gap: 28px;
   min-height: 0;
   padding: 16px;
   overflow: auto;
   scrollbar-width: thin;
+  > * {
+    width: min(100%, 720px);
+    margin-inline: auto;
+  }
 }
 .composer {
   display: grid;
@@ -195,7 +263,7 @@
 }
 .turn {
   display: grid;
-  gap: 10px;
+  gap: 16px;
   min-width: 0;
 }
 .question {
@@ -218,26 +286,136 @@
     max-width: 100%;
   }
 }
-.dispatch {
+.trace {
   width: 100%;
-  padding: 6px 12px;
+  overflow: hidden;
   border: 1px solid var(--console-line);
-  border-radius: 8px;
-  summary {
-    cursor: pointer;
-    color: var(--console-primary);
-  }
-  li {
-    padding: 6px 0;
-    border-top: 1px solid var(--console-line);
-  }
-  p {
-    margin: 4px 0 0;
+  border-radius: 12px;
+  h3 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    padding: 10px 12px;
+    background: #f7f8fc;
+    font-size: 13px;
+    font-weight: 650;
   }
 }
+
+.traceItem {
+  border-top: 1px solid var(--console-line);
+}
+
+.traceSummary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  cursor: pointer;
+  list-style: none;
+  &::-webkit-details-marker {
+    display: none;
+  }
+  &:hover {
+    background: #f7f8fc;
+  }
+}
+
+.sessionButton:focus-visible,
+.traceSummary:focus-visible {
+  outline: 2px solid var(--console-primary);
+  outline-offset: -2px;
+}
+
+.chevron {
+  color: var(--console-muted);
+  font-size: 10px;
+}
+
+details[open] > .traceSummary .chevron {
+  transform: rotate(90deg);
+}
+
 .taskStatus {
-  margin-left: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--console-muted);
   font-size: 12px;
+  &[data-status='running'] {
+    color: var(--console-primary);
+  }
+  &[data-status='completed'] {
+    color: #19714a;
+  }
+  &[data-status='blocked'],
+  &[data-status='failed'],
+  &[data-status='timeout'] {
+    color: #9c4515;
+  }
+}
+
+.traceBody {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding: 0 12px 12px 30px;
+  > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+}
+
+.dependency {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--console-muted);
+  font-size: 12px;
+}
+
+.assignment {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.steps {
+  margin: 2px 0;
+  padding-inline-start: 18px;
+  color: var(--console-muted);
+  font-size: 13px;
+  li + li {
+    margin-top: 4px;
+  }
+}
+
+.memberResult {
+  width: 100%;
+  padding-top: 8px;
+  border-top: 1px solid var(--console-line);
+  h4 {
+    margin: 0 0 6px;
+    font-size: 13px;
+  }
+}
+
+.workspaceNote {
+  margin: 0 0 16px;
+  color: var(--console-muted);
+}
+
+@media (min-width: 1050px) {
+  .conversation[data-mode='chat'] {
+    grid-template-columns: minmax(180px, 224px) minmax(0, 1fr);
+    .historyRail {
+      display: flex;
+    }
+    .compactHistory {
+      display: none;
+    }
+  }
 }
 @media (max-width: 980px) {
   .mobileTabs {

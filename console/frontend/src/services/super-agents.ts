@@ -52,11 +52,20 @@ export interface Dispatch {
   task: string;
   reason: string;
   status: string;
+  dependsOn?: string[];
+  hasWorkspace?: boolean;
 }
+
+export type MemberActivity = { taskId: string } & (
+  | { kind: 'tool'; name?: string }
+  | { kind: 'knowledge' | 'limit' }
+  | { kind: 'result'; content: string }
+);
 
 export interface Events {
   run: { id: string; sessionId: string; question?: string };
   dispatch: Dispatch;
+  memberActivity: MemberActivity;
   stage: { stage: string };
   delta: { content?: string };
   error: { code?: string; message?: string };
@@ -173,6 +182,7 @@ const streamTurn = async (
         case 'run':
         case 'delta':
         case 'dispatch':
+        case 'memberActivity':
         case 'stage':
         case 'error':
         case 'end':

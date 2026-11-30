@@ -644,3 +644,38 @@ class LocalSandboxTests(TestCase):
         root.agent_id += 1
         root.save(update_fields=["agent_id"])
         self.assertEqual(self.client.get(RUNTIME, fields, **TOKEN_HEADER).status_code, 403)
+
+    def test_super_member_uses_fixed_directory_and_requires_running_parent(self):
+        SandboxConfig.objects.create(uid=self.owner.pk, enabled=True, provider="docker")
+        parent_session = AgentSession.objects.create(uid=self.owner.pk, agent_id=self.agent.pk)
+        parent = AgentRun.objects.create(session=parent_session, status="running")
+        session = AgentSession.objects.create(
+            uid=self.owner.pk, agent_id=self.agent.pk, kind="dispatch"
+        )
+        run = AgentRun.objects.create(session=session, status="running")
+        root = ExecutionContext.objects.create(
+            uid=self.owner.pk,
+            agent_run_id=run.pk,
+            agent_id=self.agent.pk,
+            deadline=timezone.now() + timedelta(minutes=1),
+            snapshots={"superAgentParentId": parent.pk, "superAgentMemberWorkspace": True},
+        )
+        fields = {
+            "uid": self.owner.pk,
+            "agentId": self.agent.pk,
+            "rootId": root.pk,
+            "runId": run.pk,
+        }
+        response = self.client.get(RUNTIME, fields, **TOKEN_HEADER)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["data"]["sandboxDirectory"], self.agent.sandbox_directory)
+        root.refresh_from_db()
+        self.assertNotIn("dispatchSandboxes", root.snapshots)
+        root.snapshots.pop("superAgentMemberWorkspace")
+        root.save(update_fields=["snapshots"])
+        response = self.client.get(RUNTIME, fields, **TOKEN_HEADER)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertTrue(response.json()["data"]["sandboxResourceId"].startswith("dispatch-"))
+        parent.cancel_requested = True
+        parent.save(update_fields=["cancel_requested"])
+        self.assertEqual(self.client.get(RUNTIME, fields, **TOKEN_HEADER).status_code, 403)

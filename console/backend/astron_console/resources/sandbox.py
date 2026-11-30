@@ -330,7 +330,10 @@ def workspace_resource(request, scope, agent, workflow, *, allow_public=False):
         ):
             raise PermissionDenied
     resource = agent if agent is not None else workflow
-    if root.snapshots.get("superAgentParentId"):
+    fixed_member_workspace = (
+        root.snapshots.get("superAgentMemberWorkspace") and workflow is None and not allow_public
+    )
+    if root.snapshots.get("superAgentParentId") and not fixed_member_workspace:
         directory = resource.sandbox_directory.rsplit("/", 1)[0]
         identity = hashlib.sha256(f"{root_id}:{run_id}:{request.GET.get('nodeId', '')}".encode())
         resource = SimpleNamespace(

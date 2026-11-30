@@ -131,11 +131,23 @@ async function removeFile(
 export default function SandboxFileBrowser({
   kind,
   id,
-}: Resource): ReactElement {
-  return <DirectoryBrowser key={kind + ':' + id} kind={kind} id={id} />;
+  readOnly,
+}: Resource & { readOnly?: boolean }): ReactElement {
+  return (
+    <DirectoryBrowser
+      key={kind + ':' + id}
+      kind={kind}
+      id={id}
+      readOnly={readOnly}
+    />
+  );
 }
 
-function DirectoryBrowser({ kind, id }: Resource): ReactElement {
+function DirectoryBrowser({
+  kind,
+  id,
+  readOnly,
+}: Resource & { readOnly?: boolean }): ReactElement {
   const [notify, messageHolder] = message.useMessage();
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState<DirectoryState>({ status: 'loading' });
@@ -299,7 +311,7 @@ function DirectoryBrowser({ kind, id }: Resource): ReactElement {
             size="small"
             columns={directoryColumns(
               entry => downloadSandboxFile(kind, id, entry),
-              listing.canDelete
+              listing.canDelete && !readOnly
                 ? (entry): Promise<void> =>
                     removeFile({ kind, id }, entry, notify, refresh)
                 : undefined
