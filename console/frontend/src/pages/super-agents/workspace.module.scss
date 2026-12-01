@@ -2,6 +2,48 @@ header.catalogCardTop {
   gap: 12px;
 }
 
+.superScope,
+.superModal,
+.superDrawer {
+  input,
+  textarea,
+  :global(.ant-input),
+  :global(.ant-input-affix-wrapper),
+  :global(.ant-input-outlined),
+  :global(.ant-input-search),
+  :global(.ant-select-selector),
+  :global(.ant-select-selection-search-input) {
+    &:focus,
+    &:focus-visible,
+    &:focus-within {
+      outline: none !important;
+      box-shadow: none !important;
+    }
+  }
+
+  :global(
+    .ant-input-outlined:not(.ant-input-status-error):not(
+        .ant-input-disabled
+      ):hover
+  ),
+  :global(.ant-input-outlined:not(.ant-input-status-error):focus),
+  :global(.ant-input-outlined:not(.ant-input-status-error):focus-within),
+  :global(
+    .ant-input-affix-wrapper-focused:not(.ant-input-affix-wrapper-status-error)
+  ),
+  :global(
+    .ant-select-focused:not(.ant-select-status-error) .ant-select-selector
+  ),
+  :global(
+    .ant-select:not(.ant-select-status-error):not(.ant-select-disabled):hover
+      .ant-select-selector
+  ) {
+    border-color: #b7c4d8 !important;
+    box-shadow: none !important;
+    outline: none !important;
+  }
+}
+
 .statusChip,
 .debugReadyPill {
   display: inline-flex;
@@ -209,7 +251,7 @@ header.catalogCardTop {
 
 .configCardHeader {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
   min-width: 0;
 
@@ -232,13 +274,6 @@ header.catalogCardTop {
   background: #edf3ff;
   color: var(--console-primary);
   font-size: 15px;
-}
-
-.cardHint {
-  margin: 2px 0 0;
-  color: var(--console-muted);
-  font-size: 12px;
-  line-height: 18px;
 }
 
 .fields {
@@ -274,16 +309,6 @@ header.catalogCardTop {
 .fieldError {
   color: #c93545;
   font-size: 12px;
-}
-
-.policyNote {
-  margin: 0;
-  padding: 8px 11px;
-  border-radius: 8px;
-  background: #f5f8fe;
-  color: var(--console-muted);
-  font-size: 12px;
-  line-height: 18px;
 }
 
 .memberHeadingLine {
@@ -1476,9 +1501,12 @@ header.catalogCardTop {
   justify-content: flex-start;
 }
 
-.workspaceNote {
-  margin: 0 0 16px;
-  color: var(--console-muted);
+.sandboxDrawerBody {
+  min-width: 0;
+
+  :global(.ant-table-cell) {
+    vertical-align: top;
+  }
 }
 
 /* Floating capsule composer (Grok Bot inspired) */
@@ -1526,8 +1554,8 @@ header.catalogCardTop {
     box-shadow 150ms ease;
 
   &:focus-within {
-    border-color: var(--console-primary);
-    box-shadow: 0 4px 22px rgba(49, 95, 244, 0.12);
+    border-color: #b7c4d8;
+    box-shadow: 0 4px 18px rgba(24, 36, 61, 0.07);
   }
 
   &[data-disabled] {
@@ -1537,27 +1565,24 @@ header.catalogCardTop {
 
 .composerInput {
   padding: 2px 0 !important;
+  border: 0 !important;
   font-size: 14px;
   line-height: 22px;
   color: var(--console-ink);
   resize: none;
 
-  &:focus {
-    outline: none;
-    box-shadow: none;
+  &:focus,
+  &:focus-visible {
+    outline: none !important;
+    box-shadow: none !important;
   }
 }
 
 .composerBottomBar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 10px;
-}
-
-.composerHint {
-  color: var(--console-muted);
-  font-size: 11px;
 }
 
 .sendCircleButton {
@@ -1649,10 +1674,6 @@ header.catalogCardTop {
 @media (max-width: 720px) {
   .floatingChatBar {
     padding: 10px 12px;
-  }
-
-  .composerHint {
-    display: none;
   }
 }
 

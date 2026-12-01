@@ -321,3 +321,54 @@ test('SuperAgentAnswers separates phase replies from the final synthesized answe
   assert.match(markup, /最终答复/);
   assert.match(markup, /最终总结内容/);
 });
+
+test('Super Agent inputs suppress harsh focus outline/glow across pages, modals, and drawers', () => {
+  const scss = readFileSync(
+    path.join(sourceRoot, 'pages/super-agents/workspace.module.scss'),
+    'utf8'
+  );
+  assert.match(scss, /\.superScope,\s*\.superModal,\s*\.superDrawer/);
+  assert.match(scss, /outline:\s*none\s*!important/);
+  assert.match(scss, /box-shadow:\s*none\s*!important/);
+
+  for (const rel of [
+    'pages/super-agents/catalog.tsx',
+    'pages/super-agents/workspace.tsx',
+    'pages/super-agents/components/candidate-picker.tsx',
+    'pages/super-agents/conversation.tsx',
+  ]) {
+    const src = readFileSync(path.join(sourceRoot, rel), 'utf8');
+    assert.match(src, /superScope|superModal|superDrawer/, rel);
+  }
+});
+
+test('SandboxFileBrowser wraps long file paths inside a div so names never overlap size column', () => {
+  const browserSource = readFileSync(
+    path.join(sourceRoot, 'components/sandbox-file-browser/index.tsx'),
+    'utf8'
+  );
+  assert.match(
+    browserSource,
+    /<div\s+className="[^"]*whitespace-normal[^"]*break-all[^"]*"/
+  );
+  assert.match(browserSource, /className:\s*'tabular-nums whitespace-nowrap'/);
+  const modifiedWidth = browserSource.match(
+    /dataIndex:\s*'modifiedAt'[\s\S]*?width:\s*(\d+)/
+  );
+  assert.ok(modifiedWidth && Number(modifiedWidth[1]) >= 192);
+});
+
+test('Super Agent config and composer omit cluttered redundant helper copy', () => {
+  const configSource = readFileSync(
+    path.join(sourceRoot, 'pages/super-agents/components/config-panel.tsx'),
+    'utf8'
+  );
+  const convSource = readFileSync(
+    path.join(sourceRoot, 'pages/super-agents/conversation.tsx'),
+    'utf8'
+  );
+  assert.doesNotMatch(configSource, /留空使用默认值/);
+  assert.doesNotMatch(configSource, /整轮时限包含路由和排队/);
+  assert.doesNotMatch(convSource, /Enter 发送 · Shift \+ Enter 换行/);
+  assert.doesNotMatch(convSource, /这里显示成员固定工作区中的文件/);
+});

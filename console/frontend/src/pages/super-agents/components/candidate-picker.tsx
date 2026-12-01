@@ -66,6 +66,7 @@ export default function CandidatePicker({
   return (
     <Drawer
       title="添加成员 Agent"
+      rootClassName={styles.superDrawer}
       open={open}
       width="min(500px, 100vw)"
       onClose={() => {

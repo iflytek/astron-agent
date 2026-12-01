@@ -57,9 +57,7 @@ export function TimeoutField({
           )
         }
       />
-      <small className={invalid ? styles.fieldError : styles.muted}>
-        {invalid ? '请输入正整数' : `留空使用默认值 ${defaultValue} 秒`}
-      </small>
+      {invalid && <small className={styles.fieldError}>请输入正整数</small>}
     </label>
   );
 }
@@ -162,12 +160,7 @@ export default function ConfigPanel({
           <span className={styles.sectionBadge} aria-hidden="true">
             <RobotOutlined />
           </span>
-          <div>
-            <h2>基础信息</h2>
-            <p className={styles.cardHint}>
-              定义 Super Agent 的名称与核心职责定位
-            </p>
-          </div>
+          <h2>基础信息</h2>
         </div>
         <div className={styles.fields}>
           <label className={styles.field}>
@@ -204,12 +197,7 @@ export default function ConfigPanel({
           <span className={styles.sectionBadge} aria-hidden="true">
             <SlidersOutlined />
           </span>
-          <div>
-            <h2>路由与执行时限</h2>
-            <p className={styles.cardHint}>
-              选择负责意图拆解、任务委派与汇总答复的零工具路由模型
-            </p>
-          </div>
+          <h2>路由与执行时限</h2>
         </div>
         <div className={styles.fields}>
           <label className={styles.field}>
@@ -251,9 +239,6 @@ export default function ConfigPanel({
             disabled={!saved.canEdit || saving}
             onChange={timeoutSeconds => onUpdate({ timeoutSeconds })}
           />
-          <p className={styles.policyNote}>
-            整轮时限包含路由和排队。成员从启动时计时，最多使用整轮剩余时间。
-          </p>
         </div>
       </div>
 
@@ -263,17 +248,11 @@ export default function ConfigPanel({
             <span className={styles.sectionBadge} aria-hidden="true">
               <TeamOutlined />
             </span>
-            <div>
-              <div className={styles.memberHeadingLine}>
-                <h2>成员 Agent</h2>
-                <span className={styles.memberCountPill}>
-                  {draft.members.length} 个成员
-                </span>
-              </div>
-              <p className={styles.cardHint}>
-                Super Agent 按成员分工分配任务。普通 Agent
-                保存后，下一轮使用最新配置。
-              </p>
+            <div className={styles.memberHeadingLine}>
+              <h2>成员 Agent</h2>
+              <span className={styles.memberCountPill}>
+                {draft.members.length} 个成员
+              </span>
             </div>
           </div>
           {saved.canEdit && (

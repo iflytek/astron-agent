@@ -808,8 +808,8 @@ export default function SuperConversation({
                 aria-label={debug ? '测试消息' : '消息'}
                 placeholder={
                   debug
-                    ? '输入一条测试消息，按 Enter 发送...'
-                    : `向 ${agentName || 'Super Agent'} 发送任务...`
+                    ? '输入测试消息'
+                    : `向 ${agentName || 'Super Agent'} 发送任务`
                 }
                 autoSize={{ minRows: 1, maxRows: 6 }}
                 maxLength={32000}
@@ -828,9 +828,6 @@ export default function SuperConversation({
                 }}
               />
               <div className={styles.composerBottomBar}>
-                <span className={styles.composerHint}>
-                  Enter 发送 · Shift + Enter 换行
-                </span>
                 <div className={styles.composerActions}>
                   {busy ? (
                     <>
@@ -877,6 +874,7 @@ export default function SuperConversation({
 
       <Drawer
         title={debug ? '调试历史' : '对话历史'}
+        rootClassName={styles.superDrawer}
         open={historyOpen}
         onClose={() => setHistoryOpen(false)}
         afterOpenChange={open => {
@@ -891,22 +889,20 @@ export default function SuperConversation({
 
       <Drawer
         title={fileMember ? fileMember.name + ' 的沙箱文件' : '沙箱文件'}
+        rootClassName={styles.superDrawer}
         open={!!fileMember}
         onClose={() => setFileMember(null)}
-        width={640}
+        width={720}
         styles={{ wrapper: { maxWidth: '100vw' } }}
       >
         {fileMember && (
-          <>
-            <p className={styles.workspaceNote}>
-              这里显示成员固定工作区中的文件。
-            </p>
+          <div className={styles.sandboxDrawerBody}>
             <SandboxFileBrowser
               kind="agent"
               id={String(fileMember.agentId)}
               readOnly
             />
-          </>
+          </div>
         )}
       </Drawer>
 

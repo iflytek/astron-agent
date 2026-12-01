@@ -273,7 +273,7 @@ function Workspace({ id, chat }: WorkspaceProps): ReactElement {
 
   if (chat) {
     return (
-      <main className={styles.chatShellPage}>
+      <main className={`${styles.chatShellPage} ${styles.superScope}`}>
         <SuperConversation
           id={id}
           kind="chat"
@@ -295,7 +295,7 @@ function Workspace({ id, chat }: WorkspaceProps): ReactElement {
   }
 
   return (
-    <main className={styles.workPage}>
+    <main className={`${styles.workPage} ${styles.superScope}`}>
       <header className={styles.workspaceHeader}>
         <div className={styles.workspaceIdentity}>
           <Link to={catalog} className={styles.back}>

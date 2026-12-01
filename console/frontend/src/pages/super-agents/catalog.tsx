@@ -119,7 +119,7 @@ function Catalog() {
   };
 
   return (
-    <main className={styles.page}>
+    <main className={`${styles.page} ${workspace.superScope}`}>
       <div className={styles.content}>
         <header className={styles.header}>
           <div className={styles.heading}>
@@ -294,6 +294,7 @@ function Catalog() {
       </div>
       <Modal
         title="创建 Super Agent"
+        rootClassName={workspace.superModal}
         open={creating}
         okText="创建"
         cancelText="取消"
