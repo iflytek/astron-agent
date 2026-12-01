@@ -22,6 +22,7 @@ import marketModule from './icons/primary/market.svg';
 import adminModule from './icons/primary/admin.svg';
 import agent from './icons/builder/agent.svg';
 import workflow from './icons/builder/workflow.svg';
+import superAgent from './icons/builder/super-agent.svg';
 import resourceManagement from './icons/builder/resource-management.svg';
 import workspaceModels from './icons/builder/workspace-model-management.svg';
 import providerModels from './icons/models/provider-model-management.svg';
@@ -454,6 +455,7 @@ export default function ResourceNavigation(): ReactElement {
                   <p className={styles.groupLabel}>应用构建</p>
                   {link('/space/agent', 'Agent', agent)}
                   {link('/space/workflows', '工作流', workflow)}
+                  {link('/space/super-agents', 'Super Agent', superAgent)}
                   <div className={styles.divider} />
                   <p className={styles.groupLabel}>空间资源</p>
                   {link('/resource/knowledge', '资源管理', resourceManagement)}

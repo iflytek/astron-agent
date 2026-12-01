@@ -1,24 +1,25 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
-import { Alert, Button, Drawer, Empty, Input, Modal, Skeleton } from 'antd';
+import { Alert, Button, Drawer, Input, Modal, Skeleton } from 'antd';
 import {
-  ApartmentOutlined,
-  CheckCircleOutlined,
-  ClockCircleOutlined,
+  ArrowLeftOutlined,
+  ArrowUpOutlined,
+  CheckOutlined,
   CopyOutlined,
   DeleteOutlined,
-  FolderOpenOutlined,
   HistoryOutlined,
-  LoadingOutlined,
   MessageOutlined,
   PlusOutlined,
-  RightOutlined,
-  WarningOutlined,
+  ReloadOutlined,
+  SearchOutlined,
+  SettingOutlined,
+  StopOutlined,
 } from '@ant-design/icons';
+import { Link } from 'react-router-dom';
 import { v4 as uuid } from 'uuid';
 import copy from 'copy-to-clipboard';
-import MarkdownRender from '@/components/markdown-render';
 import SandboxFileBrowser from '@/components/sandbox-file-browser';
 import SuperAgentAnswers from '@/components/super-agent-answers';
+import SuperAgentIcon from '@/components/super-agent-icon';
 import { errorText } from '@/pages/agents/errors';
 import type { AgentKind, AgentSession } from '@/services/agents';
 import {
@@ -35,114 +36,17 @@ import {
   type Run,
   type RunEvent,
 } from '@/services/super-agents';
+import MemberExecutionPanel, {
+  isPendingTaskStatus,
+  RUN_STATUS_LABELS,
+} from './components/member-execution-panel';
 import styles from './workspace.module.scss';
 
-const statuses: Record<string, string> = {
-  queued: '待执行',
-  pending: '待执行',
-  running: '执行中',
-  completed: '已完成',
-  partial: '部分完成',
-  failed: '失败',
-  timeout: '已超时',
-  unavailable: '不可用',
-  blocked: '前置任务未完成',
-  cancelled: '已停止',
-  interrupted: '连接已中断，请核对本轮结果',
-};
-
-function isPendingStatus(status: string): boolean {
-  return status === 'queued' || status === 'pending' || status === 'running';
-}
-
-function TaskIcon({ status }: { status: string }): ReactElement {
-  if (status === 'completed') return <CheckCircleOutlined />;
-  if (status === 'running') return <LoadingOutlined />;
-  if (status === 'queued' || status === 'pending')
-    return <ClockCircleOutlined />;
-  return <WarningOutlined />;
-}
-
-function MemberTrace({
-  task,
-  members,
-  activity,
-  openFiles,
-}: {
-  task: Dispatch;
-  members: Map<string, Dispatch>;
-  activity: MemberActivity[];
-  openFiles: (task: Dispatch) => void;
-}): ReactElement {
-  const dependencies = task.dependsOn || [];
-  const waitingForInput = dependencies.some(id => {
-    const source = members.get(id);
-    return !source || isPendingStatus(source.status);
-  });
-  const result = activity.find(item => item.kind === 'result');
-  const steps = activity.filter(item => item.kind !== 'result');
-  const status =
-    task.status === 'queued' && waitingForInput
-      ? '等待前置任务'
-      : task.status === 'interrupted'
-        ? '已中断'
-        : statuses[task.status] || task.status;
-
-  return (
-    <li className={styles.traceItem}>
-      <details>
-        <summary className={styles.traceSummary}>
-          <RightOutlined className={styles.chevron} />
-          <strong>{task.name}</strong>
-          <span className={styles.taskStatus} data-status={task.status}>
-            <TaskIcon status={task.status} />
-            {status}
-          </span>
-        </summary>
-        <div className={styles.traceBody}>
-          {dependencies.length > 0 && (
-            <div className={styles.dependency}>
-              <ApartmentOutlined /> {waitingForInput ? '依赖' : '结果来源'}{' '}
-              {dependencies.map(id => members.get(id)?.name || id).join('、')}
-            </div>
-          )}
-          {task.task && <p className={styles.assignment}>{task.task}</p>}
-          {task.reason && <p className={styles.muted}>{task.reason}</p>}
-          {steps.length > 0 && (
-            <ol className={styles.steps} aria-label="工具活动">
-              {steps.map((step, index) => (
-                <li key={index}>
-                  {step.kind === 'tool' ? (
-                    <>使用工具 {step.name && <code>{step.name}</code>}</>
-                  ) : step.kind === 'knowledge' ? (
-                    '检索知识库'
-                  ) : (
-                    '已达到工具活动显示上限'
-                  )}
-                </li>
-              ))}
-            </ol>
-          )}
-          {result?.kind === 'result' && (
-            <div className={styles.memberResult}>
-              <h4>成员结果</h4>
-              <MarkdownRender content={result.content} isSending={false} />
-            </div>
-          )}
-          {task.hasWorkspace && (
-            <Button
-              type="link"
-              size="small"
-              icon={<FolderOpenOutlined />}
-              onClick={() => openFiles(task)}
-            >
-              打开成员工作区
-            </Button>
-          )}
-        </div>
-      </details>
-    </li>
-  );
+interface TurnProps {
+  readonly run: Run;
+  readonly openFiles: (task: Dispatch) => void;
+  readonly onSummarize: (id: string) => void;
+  readonly summarizing: boolean;
 }
 
 function Turn({
@@ -150,12 +54,7 @@ function Turn({
   openFiles,
   onSummarize,
   summarizing,
-}: {
-  run: Run;
-  openFiles: (task: Dispatch) => void;
-  onSummarize: (id: string) => void;
-  summarizing: boolean;
-}): ReactElement {
+}: TurnProps): ReactElement {
   const members = new Map<string, Dispatch>();
   const activity = new Map<string, MemberActivity[]>();
   const routingMessages = new Map<string, RoutingMessage>();
@@ -181,10 +80,13 @@ function Turn({
       possiblySummarize ||= item.data.code === 'summary_failed';
     }
   }
+
   const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<number | null>(null);
   const active = run.status === 'running';
-  const pendingCount = [...members.values()].filter(task =>
-    isPendingStatus(task.status)
+  const taskList = [...members.values()];
+  const pendingCount = taskList.filter(task =>
+    isPendingTaskStatus(task.status)
   ).length;
   const progress =
     stage === 'replanning'
@@ -197,68 +99,108 @@ function Turn({
             ? '正在等待成员结果'
             : '正在分配任务';
 
+  useEffect(
+    () => () => {
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    },
+    []
+  );
+
+  const handleCopy = () => {
+    const ok = copy(run.answer);
+    setCopied(ok);
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    if (ok) {
+      copyTimer.current = window.setTimeout(() => {
+        copyTimer.current = null;
+        setCopied(false);
+      }, 1800);
+    }
+  };
+
   return (
     <article className={styles.turn}>
-      <div className={styles.question}>{run.question}</div>
+      <div className={styles.questionRow}>
+        <div className={styles.question}>{run.question}</div>
+      </div>
       <div className={styles.answer}>
-        {active && (
-          <p aria-live="polite" className={styles.progress}>
-            {progress}
-          </p>
+        {active && taskList.length === 0 && (
+          <div aria-live="polite" className={styles.routingBanner}>
+            <span
+              className={styles.pulseDot}
+              data-tone="running"
+              aria-hidden="true"
+            />
+            <span>{progress}</span>
+          </div>
         )}
-        {members.size > 0 && (
-          <section className={styles.trace} aria-label="成员执行">
-            <h3>
-              <ApartmentOutlined /> 成员执行
-            </h3>
-            <ol className={styles.traceList}>
-              {[...members.values()].map(task => (
-                <MemberTrace
-                  key={task.taskId}
-                  task={task}
-                  members={members}
-                  activity={activity.get(task.taskId) || []}
-                  openFiles={openFiles}
-                />
-              ))}
-            </ol>
-          </section>
+
+        {taskList.length > 0 && (
+          <MemberExecutionPanel
+            tasks={taskList}
+            members={members}
+            activityMap={activity}
+            active={active}
+            progressText={progress}
+            openFiles={openFiles}
+          />
         )}
+
         <SuperAgentAnswers
           messages={[...routingMessages.values()]}
           answer={run.answer}
           isSending={active}
         />
+
         {!active && run.status !== 'completed' && (
-          <p role="status" className={styles.progress}>
-            {statuses[run.status]}
+          <p role="status" className={styles.runTerminalNote}>
+            {RUN_STATUS_LABELS[run.status] || run.status}
           </p>
         )}
+
         {[...errors].map(detail => (
           <Alert type="warning" showIcon message={detail} key={detail} />
         ))}
-        {!active && run.answer && (
-          <Button
-            type="text"
-            size="small"
-            icon={<CopyOutlined />}
-            onClick={() => setCopied(copy(run.answer))}
-          >
-            {copied ? '已复制' : '复制答复'}
-          </Button>
-        )}
-        {!active && possiblySummarize && (
-          <Button
-            size="small"
-            loading={summarizing}
-            onClick={() => onSummarize(run.id)}
-          >
-            重新汇总
-          </Button>
+
+        {!active && (run.answer || possiblySummarize) && (
+          <div className={styles.turnActions}>
+            {run.answer && (
+              <Button
+                type="text"
+                size="small"
+                icon={copied ? <CheckOutlined /> : <CopyOutlined />}
+                onClick={handleCopy}
+              >
+                {copied ? '已复制' : '复制答复'}
+              </Button>
+            )}
+            {possiblySummarize && (
+              <Button
+                size="small"
+                loading={summarizing}
+                onClick={() => onSummarize(run.id)}
+              >
+                重新汇总
+              </Button>
+            )}
+          </div>
         )}
       </div>
     </article>
   );
+}
+
+export interface SuperConversationProps {
+  readonly id: number;
+  readonly kind: AgentKind;
+  readonly ready: boolean;
+  readonly disabledReason: string;
+  readonly agentName?: string;
+  readonly agentDescription?: string;
+  readonly memberCount?: number;
+  readonly catalogPath?: string;
+  readonly configPath?: string;
+  readonly publishPath?: string;
 }
 
 export default function SuperConversation({
@@ -266,14 +208,16 @@ export default function SuperConversation({
   kind,
   ready,
   disabledReason,
-}: {
-  id: number;
-  kind: AgentKind;
-  ready: boolean;
-  disabledReason: string;
-}): ReactElement {
+  agentName,
+  agentDescription,
+  memberCount = 0,
+  catalogPath,
+  configPath,
+  publishPath,
+}: SuperConversationProps): ReactElement {
   const debug = kind === 'debug';
   const [sessions, setSessions] = useState<AgentSession[]>([]);
+  const [sessionFilter, setSessionFilter] = useState('');
   const [session, setSession] = useState<string | null>(null);
   const [runs, setRuns] = useState<Run[]>([]);
   const [draft, setDraft] = useState('');
@@ -375,6 +319,7 @@ export default function SuperConversation({
   const createSession = async () => {
     const created = await createSuperAgentSession(id, kind);
     if (mounted.current) {
+      setSessionFilter('');
       setSessions(previous => [created, ...previous]);
       sessionRef.current = created.id;
       setSession(created.id);
@@ -581,9 +526,30 @@ export default function SuperConversation({
     busy ||
     starting ||
     Boolean(summarizing);
-  const historyList = sessions.length ? (
+
+  const normalizedFilter = sessionFilter.trim().toLowerCase();
+  const visibleSessions = normalizedFilter
+    ? sessions.filter(row => row.title.toLowerCase().includes(normalizedFilter))
+    : sessions;
+
+  const historySearchInput = (
+    <div className={styles.historySearchWrap}>
+      <Input
+        size="small"
+        allowClear
+        prefix={<SearchOutlined />}
+        aria-label="搜索会话历史"
+        placeholder="搜索会话..."
+        value={sessionFilter}
+        onChange={event => setSessionFilter(event.target.value)}
+        className={styles.historySearch}
+      />
+    </div>
+  );
+
+  const historyList = visibleSessions.length ? (
     <ul className={styles.historyList}>
-      {sessions.map(row => (
+      {visibleSessions.map(row => (
         <li key={row.id} data-current={row.id === session || undefined}>
           <button
             type="button"
@@ -597,12 +563,13 @@ export default function SuperConversation({
               setHistoryOpen(false);
             }}
           >
-            <MessageOutlined />
-            <span>{row.title}</span>
+            <MessageOutlined className={styles.sessionIcon} />
+            <span className={styles.sessionTitle}>{row.title}</span>
           </button>
           <Button
             type="text"
             size="small"
+            className={styles.sessionDelete}
             icon={<DeleteOutlined />}
             aria-label={'删除会话 ' + row.title}
             disabled={busy}
@@ -612,7 +579,16 @@ export default function SuperConversation({
       ))}
     </ul>
   ) : (
-    <p className={styles.historyEmpty}>还没有会话</p>
+    <div className={styles.historyEmptyWrap}>
+      <p className={styles.historyEmpty}>
+        {normalizedFilter ? '没有匹配的会话' : '还没有会话'}
+      </p>
+      {normalizedFilter && (
+        <Button type="link" size="small" onClick={() => setSessionFilter('')}>
+          清空搜索
+        </Button>
+      )}
+    </div>
   );
 
   return (
@@ -623,43 +599,131 @@ export default function SuperConversation({
     >
       {!debug && (
         <aside className={styles.historyRail} aria-label="会话历史">
-          <div className={styles.historyHeader}>
-            <h2>会话历史</h2>
-            <Button
-              type="text"
-              icon={<PlusOutlined />}
-              aria-label="新建会话"
-              title="新建会话"
-              disabled={busy || reading}
-              loading={starting}
-              onClick={() => void newChat()}
-            />
+          <div className={styles.historyRailTop}>
+            {catalogPath && (
+              <Link to={catalogPath} className={styles.railBackLink}>
+                <ArrowLeftOutlined />
+                <span>Super Agent 列表</span>
+              </Link>
+            )}
+            <div className={styles.historyHeader}>
+              <h2>会话历史</h2>
+              <button
+                type="button"
+                className={styles.circleAction}
+                aria-label="新建会话"
+                title="新建会话"
+                disabled={busy || reading || starting}
+                onClick={() => void newChat()}
+              >
+                <PlusOutlined />
+              </button>
+            </div>
+            {historySearchInput}
           </div>
           {historyList}
         </aside>
       )}
+
       <div className={styles.chatPane}>
-        <header className={styles.conversationHeader}>
-          <h2>{debug ? '调试' : '对话'}</h2>
-          <div className={styles.compactHistory}>
-            <Button
-              ref={historyButton}
-              icon={<HistoryOutlined />}
-              aria-label="历史"
-              onClick={() => setHistoryOpen(true)}
-            >
-              历史
-            </Button>
-            <Button
-              icon={<PlusOutlined />}
-              disabled={busy || reading}
-              loading={starting}
-              onClick={() => void newChat()}
-            >
-              新建会话
-            </Button>
-          </div>
-        </header>
+        {debug ? (
+          <header className={styles.conversationHeader}>
+            <div className={styles.debugHeaderTitle}>
+              <h2>调试</h2>
+              <span
+                className={`${styles.debugReadyPill} ${
+                  ready ? styles.statusReady : styles.statusDraft
+                }`}
+              >
+                <span className={styles.statusDot} aria-hidden="true" />
+                {ready ? '就绪' : '待配置'}
+              </span>
+            </div>
+            <div className={styles.compactHistory}>
+              <Button
+                ref={historyButton}
+                size="small"
+                icon={<HistoryOutlined />}
+                aria-label="历史"
+                onClick={() => setHistoryOpen(true)}
+              >
+                历史
+              </Button>
+              <Button
+                size="small"
+                icon={<PlusOutlined />}
+                disabled={busy || reading}
+                loading={starting}
+                onClick={() => void newChat()}
+              >
+                新建会话
+              </Button>
+            </div>
+          </header>
+        ) : (
+          <header className={styles.floatingChatBar}>
+            <div className={styles.floatingBarLeft}>
+              <div className={styles.compactHistory}>
+                {catalogPath && (
+                  <Link
+                    to={catalogPath}
+                    className={styles.pillLink}
+                    aria-label="返回 Super Agent 列表"
+                  >
+                    <ArrowLeftOutlined />
+                  </Link>
+                )}
+                <Button
+                  ref={historyButton}
+                  size="small"
+                  className={styles.roundButton}
+                  icon={<HistoryOutlined />}
+                  aria-label="历史"
+                  onClick={() => setHistoryOpen(true)}
+                >
+                  历史
+                </Button>
+                <Button
+                  size="small"
+                  className={styles.roundButton}
+                  icon={<PlusOutlined />}
+                  disabled={busy || reading}
+                  loading={starting}
+                  onClick={() => void newChat()}
+                >
+                  新建
+                </Button>
+              </div>
+            </div>
+
+            <div className={styles.identityPill}>
+              <SuperAgentIcon size="sm" variant="badge" />
+              <h1 className={styles.identityPillName}>
+                {agentName || 'Super Agent'}
+              </h1>
+              {memberCount > 0 && (
+                <span className={styles.identityPillMeta}>
+                  {memberCount} 个成员
+                </span>
+              )}
+            </div>
+
+            <div className={styles.floatingBarRight}>
+              {configPath && (
+                <Link to={configPath} className={styles.pillLink}>
+                  <SettingOutlined />
+                  <span>查看配置</span>
+                </Link>
+              )}
+              {publishPath && (
+                <Link to={publishPath} className={styles.pillLink}>
+                  <span>发布</span>
+                </Link>
+              )}
+            </div>
+          </header>
+        )}
+
         <div
           className={styles.transcript}
           ref={scroll}
@@ -692,14 +756,23 @@ export default function SuperConversation({
             </div>
           )}
           {!reading && !readError && runs.length === 0 && (
-            <Empty
-              image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description={
-                debug
-                  ? '发送测试消息，查看任务分配和成员执行过程'
-                  : '发送消息开始对话'
-              }
-            />
+            <div className={styles.welcomeState}>
+              <SuperAgentIcon size="lg" variant="badge" />
+              <h3>
+                {debug ? '开始路由与成员调试' : agentName || 'Super Agent 对话'}
+              </h3>
+              <p>
+                {debug
+                  ? '发送一条测试消息，实时观察路由拆解、成员并行/串行执行轨迹与汇总结果。'
+                  : agentDescription ||
+                    '描述你的目标任务，我将按分工自动调度对应成员 Agent 协同完成并汇总答复。'}
+              </p>
+              {memberCount > 0 && (
+                <span className={styles.welcomeChip}>
+                  已配置 {memberCount} 个协同成员 Agent
+                </span>
+              )}
+            </div>
           )}
           {runs.map(run => (
             <Turn
@@ -711,56 +784,97 @@ export default function SuperConversation({
             />
           ))}
         </div>
-        <footer className={styles.composer}>
-          {actionError && <Alert type="error" showIcon message={actionError} />}
-          {!ready && <p className={styles.progress}>{disabledReason}</p>}
-          <Input.TextArea
-            aria-label={debug ? '测试消息' : '消息'}
-            placeholder={debug ? '输入一条测试消息' : '输入消息'}
-            autoSize={{ minRows: 2, maxRows: 5 }}
-            maxLength={32000}
-            value={draft}
-            onChange={event => setDraft(event.target.value)}
-            onKeyDown={event => {
-              if (
-                event.key === 'Enter' &&
-                !event.shiftKey &&
-                !event.nativeEvent.isComposing &&
-                event.nativeEvent.keyCode !== 229
-              ) {
-                event.preventDefault();
-                void send();
-              }
-            }}
-          />
-          <div className={styles.composerActions}>
-            {busy ? (
-              <>
-                {!sending && session && (
-                  <Button onClick={() => void readMessages(session)}>
-                    刷新进度
-                  </Button>
-                )}
-                <Button
-                  disabled={!activeRun}
-                  loading={stopping}
-                  onClick={() => void stop()}
-                >
-                  停止
-                </Button>
-              </>
-            ) : (
-              <Button
-                type="primary"
-                disabled={sendDisabled || !draft.trim()}
-                onClick={() => void send()}
-              >
-                发送
-              </Button>
+
+        <footer className={styles.composerWrap}>
+          <div className={styles.composerInner}>
+            {actionError && (
+              <Alert
+                className={styles.composerAlert}
+                type="error"
+                showIcon
+                message={actionError}
+              />
             )}
+            {!ready && (
+              <p className={styles.readinessBanner}>{disabledReason}</p>
+            )}
+            <div
+              className={styles.composerCapsule}
+              data-disabled={!ready || undefined}
+            >
+              <Input.TextArea
+                className={styles.composerInput}
+                variant="borderless"
+                aria-label={debug ? '测试消息' : '消息'}
+                placeholder={
+                  debug
+                    ? '输入一条测试消息，按 Enter 发送...'
+                    : `向 ${agentName || 'Super Agent'} 发送任务...`
+                }
+                autoSize={{ minRows: 1, maxRows: 6 }}
+                maxLength={32000}
+                value={draft}
+                onChange={event => setDraft(event.target.value)}
+                onKeyDown={event => {
+                  if (
+                    event.key === 'Enter' &&
+                    !event.shiftKey &&
+                    !event.nativeEvent.isComposing &&
+                    event.nativeEvent.keyCode !== 229
+                  ) {
+                    event.preventDefault();
+                    void send();
+                  }
+                }}
+              />
+              <div className={styles.composerBottomBar}>
+                <span className={styles.composerHint}>
+                  Enter 发送 · Shift + Enter 换行
+                </span>
+                <div className={styles.composerActions}>
+                  {busy ? (
+                    <>
+                      {!sending && session && (
+                        <Button
+                          size="small"
+                          className={styles.roundButton}
+                          icon={<ReloadOutlined />}
+                          onClick={() => void readMessages(session)}
+                        >
+                          刷新进度
+                        </Button>
+                      )}
+                      <Button
+                        danger
+                        size="small"
+                        className={styles.stopButton}
+                        icon={<StopOutlined />}
+                        disabled={!activeRun}
+                        loading={stopping}
+                        onClick={() => void stop()}
+                      >
+                        停止
+                      </Button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className={styles.sendCircleButton}
+                      aria-label="发送"
+                      title="发送"
+                      disabled={sendDisabled || !draft.trim()}
+                      onClick={() => void send()}
+                    >
+                      <ArrowUpOutlined />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
           </div>
         </footer>
       </div>
+
       <Drawer
         title={debug ? '调试历史' : '对话历史'}
         open={historyOpen}
@@ -769,8 +883,12 @@ export default function SuperConversation({
           if (!open) historyButton.current?.focus();
         }}
       >
-        {historyList}
+        <div className={styles.drawerHistoryBody}>
+          {historySearchInput}
+          {historyList}
+        </div>
       </Drawer>
+
       <Drawer
         title={fileMember ? fileMember.name + ' 的沙箱文件' : '沙箱文件'}
         open={!!fileMember}
@@ -791,6 +909,7 @@ export default function SuperConversation({
           </>
         )}
       </Drawer>
+
       <Modal
         title="删除会话"
         open={!!remove}

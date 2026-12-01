@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img">
+  <title>Super Agent 头像</title>
+  <defs>
+    <linearGradient id="super-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#EEF4FF"/>
+      <stop offset="100%" stop-color="#DCE8FF"/>
+    </linearGradient>
+    <linearGradient id="super-core" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4F6EF7"/>
+      <stop offset="100%" stop-color="#2752E3"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" fill="url(#super-bg)"/>
+  <g fill="none" stroke="#2752E3" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M24.5 26.2L18.2 20.8M39.5 26.2l6.3-5.4M32 41.2v7.2"/>
+    <circle cx="32" cy="31" r="10.2" fill="#C9DBFF"/>
+    <path d="M32 25.5l1.45 4.05 4.05 1.45-4.05 1.45L32 36.5l-1.45-4.05-4.05-1.45 4.05-1.45z" fill="url(#super-core)" stroke="none"/>
+    <circle cx="15" cy="18" r="5.2" fill="#FFFFFF"/>
+    <circle cx="49" cy="18" r="5.2" fill="#FFFFFF"/>
+    <circle cx="32" cy="52" r="5.2" fill="#FFFFFF"/>
+  </g>
+</svg>

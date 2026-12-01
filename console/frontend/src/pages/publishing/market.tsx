@@ -17,6 +17,7 @@ import {
 } from '@/pages/agents/categories';
 import botIcon from '@/assets/imgs/avatars/agent-chat-avatar.svg';
 import workflowIcon from '@/assets/imgs/avatars/agent-workflow-avatar.svg';
+import superAgentIcon from '@/assets/imgs/avatars/super-agent-avatar.svg';
 import styles from '@/pages/agents/catalog.module.scss';
 interface Item {
   botId: number;
@@ -42,7 +43,11 @@ function MarketCard({
 }: MarketCardProps): ReactElement {
   const superAgent = item.resourceKind === 'super-agent' || item.version === 5;
   const isWorkflow = !superAgent && item.version !== 1;
-  const fallback = isWorkflow ? workflowIcon : botIcon;
+  const fallback = superAgent
+    ? superAgentIcon
+    : isWorkflow
+      ? workflowIcon
+      : botIcon;
   return (
     <article className={styles.card}>
       <div className={styles.cardTop}>

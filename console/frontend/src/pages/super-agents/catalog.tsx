@@ -1,11 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Empty, Input, Modal, Pagination, Spin } from 'antd';
-import {
-  ApartmentOutlined,
-  PlusOutlined,
-  ReloadOutlined,
-} from '@ant-design/icons';
+import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { Link, useNavigate } from 'react-router-dom';
+import SuperAgentIcon from '@/components/super-agent-icon';
 import useSpaceStore from '@/store/space-store';
 import {
   createSuperAgent,
@@ -192,10 +189,10 @@ function Catalog() {
               ).length;
               return (
                 <article className={styles.card} key={row.id}>
-                  <header className={styles.cardTop}>
-                    <span className={workspace.catalogIcon} aria-hidden="true">
-                      <ApartmentOutlined />
-                    </span>
+                  <header
+                    className={`${styles.cardTop} ${workspace.catalogCardTop}`}
+                  >
+                    <SuperAgentIcon size="md" variant="badge" />
                     <div className={styles.details}>
                       <h2>
                         <Link
@@ -214,11 +211,23 @@ function Catalog() {
                     {row.description || '尚未填写用途。'}
                   </p>
                   <div className={styles.resources}>
-                    <span className={styles.resourceChip}>
+                    <span
+                      className={`${workspace.statusChip} ${
+                        row.ready
+                          ? workspace.statusReady
+                          : workspace.statusDraft
+                      }`}
+                    >
+                      <span
+                        className={workspace.statusDot}
+                        aria-hidden="true"
+                      />
                       {row.ready ? '可对话' : '待配置'}
                     </span>
                     {unavailable > 0 && (
-                      <span className={styles.resourceChip}>
+                      <span
+                        className={`${workspace.statusChip} ${workspace.statusWarn}`}
+                      >
                         {unavailable} 个成员不可用
                       </span>
                     )}

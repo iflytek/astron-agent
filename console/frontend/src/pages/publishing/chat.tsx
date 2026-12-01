@@ -11,6 +11,7 @@ import {
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { v4 as uuid } from 'uuid';
 import agentAvatar from '@/assets/imgs/avatars/agent-chat-avatar.svg';
+import superAgentAvatar from '@/assets/imgs/avatars/super-agent-avatar.svg';
 import AgentComposer from '@/pages/agents/composer';
 import { errorText } from '@/pages/agents/errors';
 import { statusText } from '@/pages/agents/run-state';
@@ -150,6 +151,7 @@ function PublishedConversation({
 }) {
   const workflow = detail.kind === 'workflow';
   const superAgent = detail.kind === 'super-agent';
+  const botAvatar = superAgent ? superAgentAvatar : agentAvatar;
   const emptyParams = () =>
     detail.inputs.map(({ allowedFileType, ...input }) => {
       const fileType =
@@ -720,7 +722,7 @@ function PublishedConversation({
       >
         <div className="agent-chat-identity">
           {!workflow && (
-            <img src={agentAvatar} alt="" className="agent-chat-avatar" />
+            <img src={botAvatar} alt="" className="agent-chat-avatar" />
           )}
           <h2 title={detail.name}>{detail.name}</h2>
         </div>
@@ -795,7 +797,7 @@ function PublishedConversation({
                     : 'agent-conversation-welcome'
                 }
               >
-                {!workflow && <img src={agentAvatar} alt="" />}
+                {!workflow && <img src={botAvatar} alt="" />}
                 <strong>{detail.name}</strong>
                 {(detail.prologue || detail.description) && (
                   <MarkdownRender
@@ -826,7 +828,7 @@ function PublishedConversation({
                   {!workflow && (
                     <img
                       className="agent-message-avatar"
-                      src={agentAvatar}
+                      src={botAvatar}
                       alt=""
                     />
                   )}
