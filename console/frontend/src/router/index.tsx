@@ -216,14 +216,6 @@ const routes = [
         ),
       },
       {
-        path: '/space/super-agents/:id/:mode',
-        element: (
-          <Suspense fallback={<Loading />}>
-            <SuperAgentWorkspace />
-          </Suspense>
-        ),
-      },
-      {
         path: '/space/agent',
         element: (
           <Suspense fallback={<Loading />}>
@@ -232,6 +224,14 @@ const routes = [
         ),
       },
     ],
+  },
+  {
+    path: '/space/super-agents/:id/:mode',
+    element: (
+      <Suspense fallback={<Loading />}>
+        <SuperAgentWorkspace />
+      </Suspense>
+    ),
   },
   { path: '/space/bot/:id/chat', element: <AgentWorkspace mode="chat" /> },
   { path: '/space/config/base', element: <AgentWorkspace /> },

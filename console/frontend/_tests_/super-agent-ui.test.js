@@ -358,6 +358,33 @@ test('SandboxFileBrowser wraps long file paths inside a div so names never overl
   assert.ok(modifiedWidth && Number(modifiedWidth[1]) >= 192);
 });
 
+test('Super Agent config and chat routes render full-screen outside global sidebar layout', () => {
+  const routerSource = readFileSync(
+    path.join(sourceRoot, 'router/index.tsx'),
+    'utf8'
+  );
+  const agentListIndex = routerSource.indexOf("path: '/space/agent'");
+  const agentChatIndex = routerSource.indexOf("path: '/space/bot/:id/chat'");
+  const superWorkspaceIndex = routerSource.indexOf(
+    "path: '/space/super-agents/:id/:mode'"
+  );
+  assert.ok(agentListIndex >= 0 && agentChatIndex > agentListIndex);
+  assert.ok(
+    superWorkspaceIndex > agentListIndex &&
+      superWorkspaceIndex < agentChatIndex,
+    'SuperAgentWorkspace route should sit at top level beside AgentWorkspace'
+  );
+  const betweenLayoutAndSuper = routerSource.slice(
+    agentListIndex,
+    superWorkspaceIndex
+  );
+  assert.match(
+    betweenLayoutAndSuper,
+    /\],\s*\},/,
+    'Layout children array must close before /space/super-agents/:id/:mode'
+  );
+});
+
 test('Super Agent config and composer omit cluttered redundant helper copy', () => {
   const configSource = readFileSync(
     path.join(sourceRoot, 'pages/super-agents/components/config-panel.tsx'),

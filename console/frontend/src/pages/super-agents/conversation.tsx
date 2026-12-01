@@ -1,20 +1,19 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { Alert, Button, Drawer, Input, Modal, Skeleton } from 'antd';
 import {
-  ArrowLeftOutlined,
   ArrowUpOutlined,
   CheckOutlined,
   CopyOutlined,
   DeleteOutlined,
   HistoryOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
   MessageOutlined,
   PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
-  SettingOutlined,
   StopOutlined,
 } from '@ant-design/icons';
-import { Link } from 'react-router-dom';
 import { v4 as uuid } from 'uuid';
 import copy from 'copy-to-clipboard';
 import SandboxFileBrowser from '@/components/sandbox-file-browser';
@@ -198,9 +197,6 @@ export interface SuperConversationProps {
   readonly agentName?: string;
   readonly agentDescription?: string;
   readonly memberCount?: number;
-  readonly catalogPath?: string;
-  readonly configPath?: string;
-  readonly publishPath?: string;
 }
 
 export default function SuperConversation({
@@ -211,13 +207,11 @@ export default function SuperConversation({
   agentName,
   agentDescription,
   memberCount = 0,
-  catalogPath,
-  configPath,
-  publishPath,
 }: SuperConversationProps): ReactElement {
   const debug = kind === 'debug';
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [sessionFilter, setSessionFilter] = useState('');
+  const [railOpen, setRailOpen] = useState(true);
   const [session, setSession] = useState<string | null>(null);
   const [runs, setRuns] = useState<Run[]>([]);
   const [draft, setDraft] = useState('');
@@ -595,17 +589,12 @@ export default function SuperConversation({
     <section
       className={styles.conversation}
       data-mode={kind}
-      aria-label={debug ? '调试' : '对话'}
+      data-rail={!debug && railOpen ? 'open' : 'closed'}
+      aria-label={debug ? '调试与预览' : '对话'}
     >
-      {!debug && (
+      {!debug && railOpen && (
         <aside className={styles.historyRail} aria-label="会话历史">
           <div className={styles.historyRailTop}>
-            {catalogPath && (
-              <Link to={catalogPath} className={styles.railBackLink}>
-                <ArrowLeftOutlined />
-                <span>Super Agent 列表</span>
-              </Link>
-            )}
             <div className={styles.historyHeader}>
               <h2>会话历史</h2>
               <button
@@ -626,103 +615,62 @@ export default function SuperConversation({
       )}
 
       <div className={styles.chatPane}>
-        {debug ? (
-          <header className={styles.conversationHeader}>
-            <div className={styles.debugHeaderTitle}>
-              <h2>调试</h2>
-              <span
-                className={`${styles.debugReadyPill} ${
-                  ready ? styles.statusReady : styles.statusDraft
-                }`}
-              >
-                <span className={styles.statusDot} aria-hidden="true" />
-                {ready ? '就绪' : '待配置'}
-              </span>
-            </div>
-            <div className={styles.compactHistory}>
+        <header className={styles.paneToolbar}>
+          <div className={styles.paneIdentity}>
+            {!debug && (
               <Button
-                ref={historyButton}
+                type="text"
                 size="small"
-                icon={<HistoryOutlined />}
-                aria-label="历史"
-                onClick={() => setHistoryOpen(true)}
-              >
-                历史
-              </Button>
-              <Button
-                size="small"
-                icon={<PlusOutlined />}
-                disabled={busy || reading}
-                loading={starting}
-                onClick={() => void newChat()}
-              >
-                新建会话
-              </Button>
-            </div>
-          </header>
-        ) : (
-          <header className={styles.floatingChatBar}>
-            <div className={styles.floatingBarLeft}>
-              <div className={styles.compactHistory}>
-                {catalogPath && (
-                  <Link
-                    to={catalogPath}
-                    className={styles.pillLink}
-                    aria-label="返回 Super Agent 列表"
-                  >
-                    <ArrowLeftOutlined />
-                  </Link>
+                className={styles.railToggleBtn}
+                icon={railOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
+                aria-label={railOpen ? '收起会话列表' : '展开会话列表'}
+                title={railOpen ? '收起会话列表' : '展开会话列表'}
+                aria-expanded={railOpen}
+                onClick={() => setRailOpen(open => !open)}
+              />
+            )}
+            <SuperAgentIcon size="sm" variant={debug ? 'plain' : 'badge'} />
+            {debug ? (
+              <h2>调试与预览</h2>
+            ) : (
+              <>
+                <h1 className={styles.paneTitle}>
+                  {agentName || 'Super Agent'}
+                </h1>
+                {memberCount > 0 && (
+                  <span className={styles.paneMetaPill}>
+                    {memberCount} 个成员
+                  </span>
                 )}
-                <Button
-                  ref={historyButton}
-                  size="small"
-                  className={styles.roundButton}
-                  icon={<HistoryOutlined />}
-                  aria-label="历史"
-                  onClick={() => setHistoryOpen(true)}
-                >
-                  历史
-                </Button>
-                <Button
-                  size="small"
-                  className={styles.roundButton}
-                  icon={<PlusOutlined />}
-                  disabled={busy || reading}
-                  loading={starting}
-                  onClick={() => void newChat()}
-                >
-                  新建
-                </Button>
-              </div>
-            </div>
-
-            <div className={styles.identityPill}>
-              <SuperAgentIcon size="sm" variant="badge" />
-              <h1 className={styles.identityPillName}>
-                {agentName || 'Super Agent'}
-              </h1>
-              {memberCount > 0 && (
-                <span className={styles.identityPillMeta}>
-                  {memberCount} 个成员
-                </span>
-              )}
-            </div>
-
-            <div className={styles.floatingBarRight}>
-              {configPath && (
-                <Link to={configPath} className={styles.pillLink}>
-                  <SettingOutlined />
-                  <span>查看配置</span>
-                </Link>
-              )}
-              {publishPath && (
-                <Link to={publishPath} className={styles.pillLink}>
-                  <span>发布</span>
-                </Link>
-              )}
-            </div>
-          </header>
-        )}
+              </>
+            )}
+          </div>
+          <div className={styles.paneToolbarActions}>
+            <Button
+              ref={historyButton}
+              type="text"
+              size="small"
+              className={
+                !debug && railOpen ? styles.mobileHistoryBtn : styles.toolbarBtn
+              }
+              icon={<HistoryOutlined />}
+              aria-label="历史"
+              title={debug ? '调试历史' : '对话历史'}
+              onClick={() => setHistoryOpen(true)}
+            />
+            <Button
+              type="text"
+              size="small"
+              className={styles.toolbarBtn}
+              icon={<PlusOutlined />}
+              disabled={busy || reading}
+              loading={starting}
+              onClick={() => void newChat()}
+            >
+              新对话
+            </Button>
+          </div>
+        </header>
 
         <div
           className={styles.transcript}
@@ -759,17 +707,14 @@ export default function SuperConversation({
             <div className={styles.welcomeState}>
               <SuperAgentIcon size="lg" variant="badge" />
               <h3>
-                {debug ? '开始路由与成员调试' : agentName || 'Super Agent 对话'}
-              </h3>
-              <p>
                 {debug
-                  ? '发送一条测试消息，实时观察路由拆解、成员并行/串行执行轨迹与汇总结果。'
-                  : agentDescription ||
-                    '描述你的目标任务，我将按分工自动调度对应成员 Agent 协同完成并汇总答复。'}
-              </p>
+                  ? '开始调试你的 Super Agent'
+                  : `开始与 ${agentName || 'Super Agent'} 对话`}
+              </h3>
+              {!debug && agentDescription && <p>{agentDescription}</p>}
               {memberCount > 0 && (
                 <span className={styles.welcomeChip}>
-                  已配置 {memberCount} 个协同成员 Agent
+                  已配置 {memberCount} 个成员 Agent
                 </span>
               )}
             </div>

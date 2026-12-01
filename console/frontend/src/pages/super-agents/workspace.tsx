@@ -2,9 +2,8 @@ import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { Alert, Button, Modal, Spin } from 'antd';
 import {
   ArrowLeftOutlined,
-  CloudUploadOutlined,
+  CheckOutlined,
   MessageOutlined,
-  SaveOutlined,
 } from '@ant-design/icons';
 import { Link, useBlocker, useParams } from 'react-router-dom';
 import SuperAgentIcon from '@/components/super-agent-icon';
@@ -257,95 +256,102 @@ function Workspace({ id, chat }: WorkspaceProps): ReactElement {
     );
   if (loadError || !saved || !draft)
     return (
-      <main className={styles.workPage}>
-        <Link to={catalog} className={styles.back}>
-          <ArrowLeftOutlined /> 返回 Super Agent 列表
-        </Link>
-        <Alert
-          type="error"
-          showIcon
-          message="无法读取 Super Agent"
-          description={loadError}
-          action={<Button onClick={() => void load()}>重试</Button>}
-        />
+      <main className={`${styles.studioPage} ${styles.superScope}`}>
+        <header className={styles.chatTopBar}>
+          <Link to={catalog} className={styles.topBackLink}>
+            <ArrowLeftOutlined /> Super Agent 列表
+          </Link>
+        </header>
+        <div className={styles.errorStateWrap}>
+          <Alert
+            type="error"
+            showIcon
+            message="无法读取 Super Agent"
+            description={loadError}
+            action={<Button onClick={() => void load()}>重试</Button>}
+          />
+        </div>
       </main>
     );
 
   if (chat) {
     return (
-      <main className={`${styles.chatShellPage} ${styles.superScope}`}>
-        <SuperConversation
-          id={id}
-          kind="chat"
-          ready={saved.ready}
-          disabledReason={readiness(saved)}
-          agentName={saved.name}
-          agentDescription={saved.description}
-          memberCount={saved.members.length}
-          catalogPath={catalog}
-          configPath={`${catalog}/${id}/config`}
-          publishPath={
-            saved.canPublish
-              ? `/management/release?superAgent=${id}`
-              : undefined
-          }
-        />
+      <main className={`${styles.chatPage} ${styles.superScope}`}>
+        <header className={styles.chatTopBar}>
+          <Link to={catalog} className={styles.topBackLink}>
+            <ArrowLeftOutlined /> Super Agent 列表
+          </Link>
+          <div className={styles.topActions}>
+            <Link
+              to={`${catalog}/${id}/config`}
+              className={styles.topActionBtn}
+            >
+              编辑 Super Agent
+            </Link>
+            {saved.canPublish && (
+              <Link
+                to={'/management/release?superAgent=' + id}
+                className={styles.topPrimaryBtn}
+              >
+                发布
+              </Link>
+            )}
+          </div>
+        </header>
+        <section className={styles.chatSurface} aria-label="Super Agent 对话">
+          <SuperConversation
+            id={id}
+            kind="chat"
+            ready={saved.ready}
+            disabledReason={readiness(saved)}
+            agentName={saved.name}
+            agentDescription={saved.description}
+            memberCount={saved.members.length}
+          />
+        </section>
       </main>
     );
   }
 
   return (
-    <main className={`${styles.workPage} ${styles.superScope}`}>
-      <header className={styles.workspaceHeader}>
-        <div className={styles.workspaceIdentity}>
-          <Link to={catalog} className={styles.back}>
-            <ArrowLeftOutlined /> Super Agent 列表
+    <main className={`${styles.studioPage} ${styles.superScope}`}>
+      <header className={styles.studioTopBar}>
+        <div className={styles.studioIdentity}>
+          <Link
+            to={catalog}
+            className={styles.backIconLink}
+            aria-label="返回 Super Agent 列表"
+            title="返回 Super Agent 列表"
+          >
+            <ArrowLeftOutlined />
           </Link>
-          <div className={styles.titleRow}>
-            <SuperAgentIcon size="sm" variant="badge" />
-            <h1>{saved.name}</h1>
-            <span
-              className={`${styles.statusChip} ${
-                saved.ready ? styles.statusReady : styles.statusDraft
-              }`}
-            >
-              <span className={styles.statusDot} aria-hidden="true" />
-              {saved.ready ? '可对话' : '待配置'}
-            </span>
-          </div>
-        </div>
-        <div className={styles.controls}>
+          <SuperAgentIcon size="sm" variant="badge" />
+          <h1 title={saved.name}>{saved.name}</h1>
           <span
             role="status"
-            className={`${styles.saveBadge} ${
-              dirty ? styles.saveDirty : styles.saveClean
-            }`}
+            className={`${styles.syncLabel} ${dirty ? styles.syncDirty : ''}`}
           >
-            {dirty ? '有未保存更改' : '已保存'}
+            {dirty ? (
+              '有未保存更改'
+            ) : (
+              <>
+                <CheckOutlined /> 已保存
+              </>
+            )}
           </span>
-          <Link to={`${catalog}/${id}/chat`} className={styles.headerLink}>
+        </div>
+        <div className={styles.topActions}>
+          <Link to={`${catalog}/${id}/chat`} className={styles.topActionBtn}>
             <MessageOutlined />
             <span>打开对话</span>
           </Link>
           {saved.canPublish && (
             <Link
               to={'/management/release?superAgent=' + id}
-              className={styles.headerLink}
+              className={styles.topPrimaryBtn}
             >
-              <CloudUploadOutlined />
-              <span>发布</span>
+              发布
             </Link>
-          )}
-          {saved.canEdit && (
-            <Button
-              type="primary"
-              icon={<SaveOutlined />}
-              disabled={!dirty}
-              loading={saving}
-              onClick={() => void save()}
-            >
-              保存
-            </Button>
           )}
         </div>
       </header>
@@ -353,30 +359,31 @@ function Workspace({ id, chat }: WorkspaceProps): ReactElement {
       {saved.canEdit && (
         <div className={styles.mobileTabs} role="group" aria-label="配置工作区">
           <Button
-            type={view === 'config' ? 'primary' : 'default'}
+            type={view === 'config' ? 'primary' : 'text'}
             aria-pressed={view === 'config'}
             onClick={() => setView('config')}
           >
             配置
           </Button>
           <Button
-            type={view === 'debug' ? 'primary' : 'default'}
+            type={view === 'debug' ? 'primary' : 'text'}
             aria-pressed={view === 'debug'}
             onClick={() => setView('debug')}
           >
-            调试
+            调试与预览
           </Button>
         </div>
       )}
 
       <div
-        className={styles.workspaceGrid}
+        className={styles.studioWorkspace}
         data-view={saved.canEdit ? view : 'config'}
         data-readonly={!saved.canEdit || undefined}
       >
         <ConfigPanel
           saved={saved}
           draft={draft}
+          dirty={dirty}
           models={models}
           latest={latest}
           saveError={saveError}
@@ -398,30 +405,27 @@ function Workspace({ id, chat }: WorkspaceProps): ReactElement {
             setLatest(null);
             setSaveError('');
           }}
+          onSave={() => void save()}
         />
 
         {saved.canEdit && (
-          <div className={styles.debug}>
+          <section className={styles.debugPane} aria-label="调试与预览">
             {dirty && (
-              <Alert
-                type="info"
-                showIcon
-                message="调试使用上一次保存的配置"
-                action={
-                  <Button
-                    size="small"
-                    type="primary"
-                    onClick={() =>
-                      void save().then(ok => {
-                        if (ok) setView('debug');
-                      })
-                    }
-                    loading={saving}
-                  >
-                    保存并调试
-                  </Button>
-                }
-              />
+              <div className={styles.draftHintBar} role="status">
+                <span>调试使用上一次保存的配置</span>
+                <Button
+                  size="small"
+                  type="primary"
+                  onClick={() =>
+                    void save().then(ok => {
+                      if (ok) setView('debug');
+                    })
+                  }
+                  loading={saving}
+                >
+                  保存并调试
+                </Button>
+              </div>
             )}
             <SuperConversation
               id={id}
@@ -432,7 +436,7 @@ function Workspace({ id, chat }: WorkspaceProps): ReactElement {
               agentDescription={saved.description}
               memberCount={saved.members.length}
             />
-          </div>
+          </section>
         )}
       </div>
 
@@ -512,7 +516,18 @@ export default function SuperAgentWorkspace(): ReactElement {
   const { spaceId, enterpriseId } = useSpaceStore();
   const agentId = Number(id);
   if (!Number.isSafeInteger(agentId) || agentId <= 0)
-    return <Alert type="error" message="Super Agent 不存在" />;
+    return (
+      <main className={`${styles.studioPage} ${styles.superScope}`}>
+        <header className={styles.chatTopBar}>
+          <Link to={catalog} className={styles.topBackLink}>
+            <ArrowLeftOutlined /> Super Agent 列表
+          </Link>
+        </header>
+        <div className={styles.errorStateWrap}>
+          <Alert type="error" showIcon message="Super Agent 不存在" />
+        </div>
+      </main>
+    );
   return (
     <Workspace
       key={[enterpriseId, spaceId, agentId, mode].join('/')}
