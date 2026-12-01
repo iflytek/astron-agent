@@ -395,13 +395,15 @@ async def cancellation_requested(run_id):
     return await sync_to_async(AgentRun.objects.filter(pk=run_id, cancel_requested=True).exists)()
 
 
-async def upstream(payload, *, direct_completion=False):
+async def upstream(payload, *, direct_completion=False, read_timeout=120):
     key = settings.WORKFLOW_INTERNAL_API_KEY
     if not key:
         raise RuntimeError("Agent内部身份未配置")
     endpoint = "llm" if direct_completion else "custom"
     url = settings.AGENT_URL.rstrip("/") + f"/agent/v1/{endpoint}/chat/completions"
-    async with httpx.AsyncClient(timeout=httpx.Timeout(120, connect=10)) as client:
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(120, connect=10, read=read_timeout)
+    ) as client:
         async with client.stream(
             "POST",
             url,
@@ -422,7 +424,7 @@ async def upstream(payload, *, direct_completion=False):
                 yield "\n".join(parts)
 
 
-async def stream_run(run, payload, agent, scope, *, use_memory=True):
+async def stream_run(run, payload, agent, scope, *, use_memory=True, timeout_seconds=None):
     from . import memory
 
     status = "interrupted"
@@ -433,7 +435,9 @@ async def stream_run(run, payload, agent, scope, *, use_memory=True):
     replaced_answer_length = 0
     loop = asyncio.get_running_loop()
     last_saved = last_sent = loop.time()
-    deadline = loop.time() + settings.AGENT_TIMEOUT_SECONDS
+    deadline = loop.time() + (
+        settings.AGENT_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
+    )
     try:
         yield sse("run", {"id": run.pk, "sessionId": run.session_id, "question": run.question})
         memories = (
@@ -445,7 +449,11 @@ async def stream_run(run, payload, agent, scope, *, use_memory=True):
             )
             payload["instruction"]["reasoning"] += preferences
             payload["instruction"]["answer"] += preferences
-        stream = upstream(payload)
+        stream = (
+            upstream(payload)
+            if timeout_seconds is None
+            else upstream(payload, read_timeout=timeout_seconds)
+        )
         while True:
             if await cancellation_requested(run.pk):
                 status, error_code = "cancelled", "cancelled"

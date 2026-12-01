@@ -78,6 +78,60 @@ class SuperDefinitionTests(TestCase):
         )
         self.assertEqual(response.status_code, 200, response.content)
 
+    @override_settings(AGENT_TIMEOUT_SECONDS=420)
+    def test_timeout_configuration_preserves_omitted_values_and_allows_reset(self):
+        current = self.client.get(self.path).json()["data"]
+        self.assertIsNone(current["timeoutSeconds"])
+        self.assertEqual(current["timeoutDefaults"]["runSeconds"], 420)
+        self.assertEqual(current["timeoutDefaults"]["memberSeconds"], 120)
+        update = {
+            "revision": self.super_agent["revision"],
+            "timeoutSeconds": 7200,
+            "members": [
+                {"agentId": self.member.pk, "responsibility": "查找资料", "timeoutSeconds": 3600}
+            ],
+        }
+        response = self.write("put", self.path, update)
+        self.assertEqual(response.status_code, 200, response.content)
+        saved = response.json()["data"]
+        self.assertEqual(saved["timeoutSeconds"], 7200)
+        self.assertEqual(saved["members"][0]["timeoutSeconds"], 3600)
+
+        legacy_member = {"agentId": self.member.pk, "responsibility": "整理资料"}
+        response = self.write(
+            "put", self.path, {"revision": saved["revision"], "members": [legacy_member]}
+        )
+        saved = response.json()["data"]
+        self.assertEqual(saved["timeoutSeconds"], 7200)
+        self.assertEqual(saved["members"][0]["timeoutSeconds"], 3600)
+        response = self.write(
+            "put",
+            self.path,
+            {
+                "revision": saved["revision"],
+                "timeoutSeconds": None,
+                "members": [{**legacy_member, "timeoutSeconds": None}],
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        saved = self.client.get(self.path).json()["data"]
+        self.assertIsNone(saved["timeoutSeconds"])
+        self.assertIsNone(saved["members"][0]["timeoutSeconds"])
+
+    def test_timeout_configuration_rejects_invalid_values_without_saving(self):
+        for value in (0, -1, True, 12.5, "60"):
+            for field in ("run", "member"):
+                with self.subTest(value=value, field=field):
+                    if field == "run":
+                        change = {"timeoutSeconds": value}
+                    else:
+                        change = {"members": [{"agentId": self.member.pk, "timeoutSeconds": value}]}
+                    response = self.write(
+                        "put", self.path, {"revision": self.super_agent["revision"], **change}
+                    )
+                    self.assertEqual(response.status_code, 400, response.content)
+        self.assertEqual(self.client.get(self.path).json()["data"], self.super_agent)
+
     def test_candidate_and_model_queries_preserve_scope_and_types(self):
         Agent.objects.create(uid=self.other.pk, bot_name="其他人", model_id=self.model.pk)
         Agent.objects.create(uid=self.user.pk, bot_name="工作流", version=3)

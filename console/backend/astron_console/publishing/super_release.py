@@ -55,12 +55,14 @@ def authorized_member(scope, frozen, allowed):
 
 
 def draft(agent):
+    config = config_for(agent)
     return {
         "botName": agent.bot_name or "",
         "botDesc": agent.bot_desc or "",
         "avatar": agent.avatar or "",
         "modelId": agent.model_id,
-        "members": config_for(agent).get("members", []),
+        "members": config.get("members", []),
+        "timeoutSeconds": config.get("timeoutSeconds"),
     }
 
 

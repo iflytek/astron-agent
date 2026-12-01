@@ -6,6 +6,7 @@ import json
 import logging
 import re
 from contextlib import aclosing, suppress
+from datetime import datetime, timedelta
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
@@ -28,14 +29,18 @@ from .copywriting import completion
 from .definitions import READ, WRITE, definition, get_scoped_agent
 from .models import Agent
 from .resource_resolution import resolve_resources, snapshot_references
-from .super_definitions import config_for, get_scoped_super_agent, get_super_agent
+from .super_definitions import (
+    DEFAULT_MEMBER_TIMEOUT_SECONDS,
+    config_for,
+    get_scoped_super_agent,
+    get_super_agent,
+)
 from .super_routing import MAX_DECISIONS, MAX_TASKS, ROUTING_RULES, parse_decision
 
 log = logging.getLogger(__name__)
 MAX_PARALLEL = 3
 MAX_RESULT = 24000
 MAX_TOOL_EVENTS = 60
-MEMBER_TIMEOUT = 120
 KINDS = ("chat", "debug")
 SUMMARY_RULES = (
     "Summarize the completed member results for the user in their language. "
@@ -45,6 +50,15 @@ SUMMARY_RULES = (
     "did not complete or reports no confirmed write, describe the file as unconfirmed. "
     "Describe unfinished or unavailable work explicitly. Do not invent results or initiate work."
 )
+
+
+def deadline_after(now, seconds):
+    latest = datetime.max.replace(tzinfo=now.tzinfo)
+    available = latest - now
+    # Persistable clocks end in year 9999. Clamp before converting very large JSON integers.
+    if seconds > available.days * 86400 + available.seconds:
+        return latest
+    return now + timedelta(seconds=seconds)
 
 
 def owned_session(request, agent_id, session_id):
@@ -285,7 +299,7 @@ async def no_tools(model, scope, run, prompt, user_data, *, max_length):
 
 
 @transaction.atomic
-def prepare_member(parent, scope, member, task, inputs):
+def prepare_member(parent, scope, member, task, inputs, deadline):
     if (
         not AgentRun.objects.select_for_update()
         .filter(pk=parent.pk, status="running", cancel_requested=False)
@@ -318,7 +332,9 @@ def prepare_member(parent, scope, member, task, inputs):
         caller = parent.session.uid
     elif runtime["sandbox"].get("provider") == "docker":
         dependencies["superAgentMemberWorkspace"] = True
-    context = register_agent_root(run, selected, scope, config, execution_snapshots=dependencies)
+    context = register_agent_root(
+        run, selected, scope, config, execution_snapshots=dependencies, deadline=deadline
+    )
     prompt = chat.prompt_for(config)
     content = task["task"]
     if inputs:
@@ -349,11 +365,13 @@ def prepare_member(parent, scope, member, task, inputs):
     return run, payload, selected
 
 
-async def consume_member(child, payload, selected, scope, task_id, events, *, show_activity):
+async def consume_member(
+    child, payload, selected, scope, task_id, events, *, timeout, show_activity
+):
     seen = 0
     tool_count = 0
     async with aclosing(
-        chat.stream_run(child, payload, selected, scope, use_memory=False)
+        chat.stream_run(child, payload, selected, scope, use_memory=False, timeout_seconds=timeout)
     ) as stream:
         async for _ in stream:
             if not show_activity:
@@ -377,14 +395,22 @@ async def consume_member(child, payload, selected, scope, task_id, events, *, sh
                 await events.put(("memberActivity", data))
 
 
-async def dispatch(parent, scope, member, task, inputs, events):
+async def dispatch(parent, scope, member, task, inputs, events, *, turn_deadline):
     if not member["available"]:
         return "unavailable", ""
     try:
         if await chat.cancellation_requested(parent.pk):
             return "cancelled", ""
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        timeout = min(
+            member.get("timeoutSeconds") or DEFAULT_MEMBER_TIMEOUT_SECONDS, turn_deadline - started
+        )
+        if timeout <= 0:
+            return "timeout", ""
+        deadline = deadline_after(timezone.now(), timeout)
         preparation = asyncio.create_task(
-            sync_to_async(prepare_member)(parent, scope, member, task, inputs)
+            sync_to_async(prepare_member)(parent, scope, member, task, inputs, deadline)
         )
         try:
             child, payload, selected = await asyncio.shield(preparation)
@@ -410,11 +436,12 @@ async def dispatch(parent, scope, member, task, inputs, events):
                 scope,
                 task["taskId"],
                 events,
+                timeout=timeout,
                 show_activity=show_activity,
             )
         )
         try:
-            async with asyncio.timeout(MEMBER_TIMEOUT):
+            async with asyncio.timeout_at(started + timeout):
                 await asyncio.shield(work)
         except (TimeoutError, asyncio.CancelledError, GeneratorExit):
             await sync_to_async(AgentRun.objects.filter(pk=child.pk, status="running").update)(
@@ -594,7 +621,7 @@ async def decide(model, scope, run, members, request, tasks, active, queued, res
             request = {**request, "validationError": str(exc)}
 
 
-async def orchestrate(run, scope, model, members, history, events):
+async def orchestrate(run, scope, model, members, history, events, *, deadline):
     catalog = [
         {key: member[key] for key in ("agentId", "name", "responsibility", "available")}
         for member in members.values()
@@ -632,7 +659,9 @@ async def orchestrate(run, scope, model, members, history, events):
         finished.put_nowait((task_id, result))
 
     async def execute_task(task, inputs):
-        status, answer = await dispatch(run, scope, members[task["agentId"]], task, inputs, events)
+        status, answer = await dispatch(
+            run, scope, members[task["agentId"]], task, inputs, events, turn_deadline=deadline
+        )
         await report(task, status, answer)
 
     async with asyncio.TaskGroup() as group:
@@ -759,7 +788,11 @@ async def resume_summary(run, scope, config, results, note):
 
 async def stream_turn(run, scope, agent, config, history, *, saved_results=None, saved_note=""):
     status, error_code = "interrupted", "disconnected"
-    deadline = asyncio.get_running_loop().time() + settings.AGENT_TIMEOUT_SECONDS
+    timeout = config.get("timeoutSeconds") or settings.AGENT_TIMEOUT_SECONDS
+    now = timezone.now()
+    deadline = (
+        asyncio.get_running_loop().time() + (deadline_after(now, timeout) - now).total_seconds()
+    )
     events = asyncio.Queue()
     try:
         yield chat.sse("run", {"id": run.pk, "sessionId": run.session_id, "question": run.question})
@@ -770,7 +803,7 @@ async def stream_turn(run, scope, agent, config, history, *, saved_results=None,
             model, members = await sync_to_async(runtime_for)(agent, scope, config)
             if not any(member["available"] for member in members.values()):
                 raise ValidationError("暂无可执行的成员 Agent")
-            work = orchestrate(run, scope, model, members, history, events)
+            work = orchestrate(run, scope, model, members, history, events, deadline=deadline)
         else:
             yield event(run, "stage", {"stage": "summarizing"})
             work = resume_summary(run, scope, config, saved_results, saved_note)

@@ -2,6 +2,7 @@
 
 import logging
 
+from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.http import Http404
@@ -27,6 +28,7 @@ from .resource_resolution import resolve_resources, scoped, select
 
 SUPER_AGENT_VERSION = 5
 MAX_MEMBERS = 20
+DEFAULT_MEMBER_TIMEOUT_SECONDS = 120
 MODEL_READ = "ModelController_list_POST"
 logger = logging.getLogger(__name__)
 
@@ -110,7 +112,11 @@ def current_member(scope, reference):
             "available": False,
             "unavailableReason": "Agent 已删除或当前空间无权访问",
         }
-    return {**member, "responsibility": reference["responsibility"]}
+    return {
+        **member,
+        "responsibility": reference["responsibility"],
+        "timeoutSeconds": reference.get("timeoutSeconds"),
+    }
 
 
 def agent_data(agent, scope):
@@ -129,6 +135,11 @@ def agent_data(agent, scope):
         "modelId": agent.model_id,
         "modelUnavailableReason": model_reason,
         "members": members,
+        "timeoutSeconds": state.config.get("timeoutSeconds") if state else None,
+        "timeoutDefaults": {
+            "runSeconds": settings.AGENT_TIMEOUT_SECONDS,
+            "memberSeconds": DEFAULT_MEMBER_TIMEOUT_SECONDS,
+        },
         "revision": state.revision if state else 1,
         "ready": ready,
         "canEdit": can_edit,
@@ -141,18 +152,28 @@ def agent_data(agent, scope):
     }
 
 
+def configured_timeout(value, label):
+    if value is not None and (type(value) is not int or value < 1):
+        raise ValidationError(f"{label}须为正整数")
+    return value
+
+
 def configured_members(scope, values, previous):
     if not isinstance(values, list) or len(values) > MAX_MEMBERS:
         raise ValidationError(f"最多可以配置 {MAX_MEMBERS} 个成员 Agent")
-    previous_ids = {member["agentId"] for member in previous}
+    previous_by_id = {member["agentId"]: member for member in previous}
     members = {}
     for value in values:
-        if not isinstance(value, dict) or set(value) - {"agentId", "responsibility"}:
+        if not isinstance(value, dict) or set(value) - {
+            "agentId",
+            "responsibility",
+            "timeoutSeconds",
+        }:
             raise ValidationError("成员 Agent 格式无效")
         member_id = identifier(value.get("agentId"), required=True)
         if member_id in members:
             raise ValidationError("同一个成员 Agent 只能添加一次")
-        if member_id not in previous_ids:
+        if member_id not in previous_by_id:
             try:
                 agent = get_scoped_agent(scope, member_id)
             except Http404:
@@ -163,11 +184,17 @@ def configured_members(scope, values, previous):
             "agentId": member_id,
             "responsibility": text(value, "responsibility", limit=2000),
         }
+        timeout = configured_timeout(
+            value.get("timeoutSeconds", previous_by_id.get(member_id, {}).get("timeoutSeconds")),
+            "成员执行时限",
+        )
+        if timeout is not None:
+            members[member_id]["timeoutSeconds"] = timeout
     return list(members.values())
 
 
 def save_config(agent, scope, payload, state, *, creating=False):
-    if set(payload) - {"name", "description", "modelId", "members", "revision"}:
+    if set(payload) - {"name", "description", "modelId", "members", "revision", "timeoutSeconds"}:
         raise ValidationError("包含不支持的 Super Agent 配置字段")
     if not creating:
         revision = identifier(payload.get("revision"), required=True)
@@ -188,6 +215,12 @@ def save_config(agent, scope, payload, state, *, creating=False):
     if "members" in payload:
         members = configured_members(scope, payload["members"], state.config.get("members", []))
         state.config = {**state.config, "members": members}
+    if "timeoutSeconds" in payload:
+        timeout = configured_timeout(payload["timeoutSeconds"], "整轮执行时限")
+        if timeout is None:
+            state.config.pop("timeoutSeconds", None)
+        else:
+            state.config["timeoutSeconds"] = timeout
     agent.update_time = timezone.now()
     agent.save(update_fields=["bot_name", "bot_desc", "model_id", "update_time"])
     state.save(update_fields=["config", "revision"])

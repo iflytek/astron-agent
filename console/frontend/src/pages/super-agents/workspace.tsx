@@ -32,8 +32,9 @@ const catalog = '/space/super-agents';
 const candidatePageSize = 20;
 
 function getDraft(agent: SuperAgent): Draft {
-  const { name, description, modelId, members, revision } = agent;
-  return { name, description, modelId, members, revision };
+  const { name, description, modelId, members, revision, timeoutSeconds } =
+    agent;
+  return { name, description, modelId, members, revision, timeoutSeconds };
 }
 
 function comparable(value: Draft) {
@@ -41,7 +42,12 @@ function comparable(value: Draft) {
     value.name,
     value.description,
     value.modelId,
-    value.members.map(member => [member.agentId, member.responsibility]),
+    value.timeoutSeconds,
+    value.members.map(member => [
+      member.agentId,
+      member.responsibility,
+      member.timeoutSeconds,
+    ]),
   ]);
 }
 
@@ -55,11 +61,21 @@ function reapplyEdits(
   for (const member of original.members) {
     const edit = local.members.find(row => row.agentId === member.agentId);
     if (!edit) byId.delete(member.agentId);
-    else if (edit.responsibility !== member.responsibility) {
+    else if (
+      edit.responsibility !== member.responsibility ||
+      edit.timeoutSeconds !== member.timeoutSeconds
+    ) {
       const current = byId.get(member.agentId) || edit;
       byId.set(member.agentId, {
         ...current,
-        responsibility: edit.responsibility,
+        responsibility:
+          edit.responsibility === member.responsibility
+            ? current.responsibility
+            : edit.responsibility,
+        timeoutSeconds:
+          edit.timeoutSeconds === member.timeoutSeconds
+            ? current.timeoutSeconds
+            : edit.timeoutSeconds,
       });
     }
   }
@@ -75,8 +91,58 @@ function reapplyEdits(
         ? next.description
         : local.description,
     modelId: original.modelId === local.modelId ? next.modelId : local.modelId,
+    timeoutSeconds:
+      original.timeoutSeconds === local.timeoutSeconds
+        ? next.timeoutSeconds
+        : local.timeoutSeconds,
     members: [...byId.values()],
   };
+}
+
+function validTimeout(value: number | null): boolean {
+  return value === null || (Number.isInteger(value) && value >= 1);
+}
+
+function TimeoutField({
+  label,
+  accessibleLabel,
+  value,
+  defaultValue,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  accessibleLabel?: string;
+  value: number | null;
+  defaultValue: number;
+  disabled: boolean;
+  onChange: (value: number | null) => void;
+}) {
+  const invalid = !validTimeout(value);
+  return (
+    <label className={styles.field}>
+      {label}（秒）
+      <Input
+        type="number"
+        min={1}
+        step={1}
+        aria-label={accessibleLabel ? accessibleLabel + '（秒）' : undefined}
+        aria-invalid={invalid}
+        status={invalid ? 'error' : undefined}
+        placeholder={`默认 ${defaultValue} 秒`}
+        value={value ?? ''}
+        disabled={disabled}
+        onChange={event =>
+          onChange(
+            event.target.value === '' ? null : event.target.valueAsNumber
+          )
+        }
+      />
+      <small className={styles.muted}>
+        {invalid ? '请输入正整数' : `留空使用默认值 ${defaultValue} 秒`}
+      </small>
+    </label>
+  );
 }
 
 function readiness(agent: SuperAgent) {
@@ -360,6 +426,17 @@ function Workspace({ id, chat }: { id: number; chat: boolean }) {
       setView('config');
       return false;
     }
+    const invalidMember = draft.members.find(
+      member => !validTimeout(member.timeoutSeconds)
+    );
+    if (!validTimeout(draft.timeoutSeconds) || invalidMember) {
+      const label = invalidMember
+        ? invalidMember.name + ' 执行时限'
+        : '整轮执行时限';
+      setSaveError(`${label}须为正整数`);
+      setView('config');
+      return false;
+    }
     savePending.current = true;
     setSaving(true);
     setSaveError('');
@@ -519,11 +596,20 @@ function Workspace({ id, chat }: { id: number; chat: boolean }) {
                         {models.find(model => model.id === latest.modelId)
                           ?.name || '未配置'}
                       </p>
+                      <p>
+                        整轮执行时限 ·{' '}
+                        {latest.timeoutSeconds ??
+                          latest.timeoutDefaults.runSeconds}{' '}
+                        秒
+                      </p>
                       <ul>
                         {latest.members.map(member => (
                           <li key={member.agentId}>
                             {member.name} ·{' '}
-                            {member.responsibility || '未填写分工'}
+                            {member.responsibility || '未填写分工'} ·{' '}
+                            {member.timeoutSeconds ??
+                              latest.timeoutDefaults.memberSeconds}{' '}
+                            秒
                           </li>
                         ))}
                       </ul>
@@ -606,6 +692,16 @@ function Workspace({ id, chat }: { id: number; chat: boolean }) {
                     }
                   />
                 )}
+                <TimeoutField
+                  label="整轮执行时限"
+                  value={draft.timeoutSeconds}
+                  defaultValue={saved.timeoutDefaults.runSeconds}
+                  disabled={!saved.canEdit || saving}
+                  onChange={timeoutSeconds => update({ timeoutSeconds })}
+                />
+                <p className={styles.muted}>
+                  整轮时限包含路由和排队。成员从启动时计时，最多使用整轮剩余时间。
+                </p>
               </div>
               <div className={styles.membersHeader}>
                 <h2>成员 Agent</h2>
@@ -677,6 +773,22 @@ function Workspace({ id, chat }: { id: number; chat: boolean }) {
                           }}
                         />
                       </label>
+                      <TimeoutField
+                        label="成员执行时限"
+                        accessibleLabel={member.name + ' 执行时限'}
+                        value={member.timeoutSeconds}
+                        defaultValue={saved.timeoutDefaults.memberSeconds}
+                        disabled={!saved.canEdit || saving}
+                        onChange={timeoutSeconds =>
+                          update({
+                            members: draft.members.map(item =>
+                              item.agentId === member.agentId
+                                ? { ...item, timeoutSeconds }
+                                : item
+                            ),
+                          })
+                        }
+                      />
                     </li>
                   ))}
                 </ul>
@@ -734,6 +846,7 @@ function Workspace({ id, chat }: { id: number; chat: boolean }) {
                       .map(candidate => ({
                         ...candidate,
                         responsibility: candidate.description.slice(0, 500),
+                        timeoutSeconds: null,
                       })),
                   ],
                 })

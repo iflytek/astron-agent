@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from asgiref.sync import async_to_sync
 from django.test import TransactionTestCase, override_settings
+from django.utils import timezone
 
 from astron_console.accounts.models import User, UserProfile
 from astron_console.agents import conversations, super_conversations
@@ -14,6 +15,7 @@ from astron_console.publishing import public_runtime, services
 from astron_console.publishing.models import Publication
 from astron_console.resources.models import Model
 from astron_console.spaces.permissions import ResourceScope
+from astron_console.workflows.runtime_models import ExecutionContext
 
 from .test_conversations import urlpatterns as agent_urls
 
@@ -92,7 +94,7 @@ class SuperConversationTests(TransactionTestCase):
         yield json.dumps({"code": 0, "choices": [{"delta": {}, "finish_reason": "stop"}]})
         yield "[DONE]"
 
-    async def completion(self, payload, *, direct_completion=False):
+    async def completion(self, payload, *, direct_completion=False, read_timeout=120):
         self.upstream_calls.append((payload, direct_completion))
         if not direct_completion:
             result = payload["instruction"]["answer"]
@@ -143,6 +145,62 @@ class SuperConversationTests(TransactionTestCase):
         )
         self.assertNotIn("secret", json.dumps(self.session.agentrun_set.first().definition))
 
+    @override_settings(AGENT_TIMEOUT_SECONDS=5)
+    def test_configured_budget_reaches_member_stream_and_execution_context(self):
+        state = AgentState.objects.get(agent_id=self.manager.pk)
+        state.config["timeoutSeconds"] = 3600
+        state.config["members"][0]["timeoutSeconds"] = 7200
+        state.save(update_fields=["config"])
+
+        async def upstream(payload, *, direct_completion=False, read_timeout=120):
+            if not direct_completion:
+                self.assertGreater(read_timeout, 3590)
+                self.assertLessEqual(read_timeout, 3600)
+                root = await ExecutionContext.objects.aget(pk=payload["meta_data"]["run_id"])
+                remaining = (root.deadline - timezone.now()).total_seconds()
+                self.assertGreater(remaining, 3590)
+                self.assertLessEqual(remaining, 3600)
+            async for chunk in self.completion(payload, direct_completion=direct_completion):
+                yield chunk
+
+        with patch.object(conversations, "upstream", side_effect=upstream):
+            self.assertIn("Initial instruction", self.turn("long-budget"))
+
+    def test_member_timeout_goes_back_to_router(self):
+        state = AgentState.objects.get(agent_id=self.manager.pk)
+        state.config["timeoutSeconds"] = 10
+        state.config["members"][0]["timeoutSeconds"] = 1
+        state.save(update_fields=["config"])
+        timed_out = []
+
+        async def upstream(payload, *, direct_completion=False, read_timeout=120):
+            if not direct_completion:
+                await asyncio.Event().wait()
+            request = json.loads(payload["messages"][1]["content"])
+            if not request["results"]:
+                value = self.plan(self.worker.pk)
+            else:
+                timed_out.extend(result["status"] for result in request["results"])
+                value = self.decision("finish", message="The member timed out.")
+            async for chunk in self.output(value):
+                yield chunk
+
+        with patch.object(conversations, "upstream", side_effect=upstream):
+            self.assertIn("The member timed out.", self.turn("member-timeout"))
+        self.assertEqual(timed_out, ["timeout"])
+
+    def test_very_large_timeouts_do_not_overflow_execution_deadlines(self):
+        state = AgentState.objects.get(agent_id=self.manager.pk)
+        state.config["timeoutSeconds"] = 10**400
+        state.config["members"][0]["timeoutSeconds"] = 10**400
+        state.save(update_fields=["config"])
+
+        with patch.object(conversations, "upstream", side_effect=self.completion) as upstream:
+            self.assertIn("Initial instruction", self.turn("large-timeout"))
+        root = ExecutionContext.objects.get(agent_id=self.worker.pk)
+        self.assertEqual(root.deadline.year, 9999)
+        self.assertGreater(upstream.call_args_list[1].kwargs["read_timeout"], 86400)
+
     def test_unknown_route_member_starts_no_child(self):
         with (
             patch.object(self, "plan", return_value=self.plan(self.manager.pk)),
@@ -191,7 +249,7 @@ class SuperConversationTests(TransactionTestCase):
         writer = self.add_member("Writer")
         actions = []
 
-        async def upstream(payload, *, direct_completion=False):
+        async def upstream(payload, *, direct_completion=False, read_timeout=120):
             if direct_completion:
                 request = json.loads(payload["messages"][1]["content"])
                 ids = request["newResultIds"]
@@ -269,7 +327,7 @@ class SuperConversationTests(TransactionTestCase):
         writer = self.add_member("Writer")
         routed_results = []
 
-        async def upstream(payload, *, direct_completion=False):
+        async def upstream(payload, *, direct_completion=False, read_timeout=120):
             if direct_completion:
                 request = json.loads(payload["messages"][1]["content"])
                 routed_results.append([row["status"] for row in request["results"]])
@@ -315,7 +373,7 @@ class SuperConversationTests(TransactionTestCase):
         release = asyncio.Event()
         slow_started = asyncio.Event()
 
-        async def upstream(payload, *, direct_completion=False):
+        async def upstream(payload, *, direct_completion=False, read_timeout=120):
             if direct_completion:
                 request = json.loads(payload["messages"][1]["content"])
                 ids = request["newResultIds"]
@@ -430,7 +488,7 @@ class SuperConversationTests(TransactionTestCase):
         third_released = asyncio.Event()
         started = []
 
-        async def member(_run, _scope, _member, task, _inputs, _events):
+        async def member(_run, _scope, _member, task, _inputs, _events, *, turn_deadline):
             task_id = task["taskId"]
             started.append(task_id)
             if task_id == "second":
@@ -476,7 +534,7 @@ class SuperConversationTests(TransactionTestCase):
     def test_whole_turn_timeout_returns_and_saves_partial_result(self):
         slow = self.add_member("Slow")
 
-        async def member(_run, _scope, _member, task, _inputs, _events):
+        async def member(_run, _scope, _member, task, _inputs, _events, *, turn_deadline):
             if task["taskId"] == "slow":
                 await asyncio.Event().wait()
             return "completed", "Saved fast result"
@@ -504,7 +562,7 @@ class SuperConversationTests(TransactionTestCase):
         cancel = asyncio.Event()
         model_stopped = asyncio.Event()
 
-        async def upstream(payload, *, direct_completion=False):
+        async def upstream(payload, *, direct_completion=False, read_timeout=120):
             if not direct_completion:
                 answer = "Research complete"
             elif json.loads(payload["messages"][1]["content"])["results"]:

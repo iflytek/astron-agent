@@ -13,6 +13,7 @@ export interface Candidate {
 
 export interface Member extends Candidate {
   responsibility: string;
+  timeoutSeconds: number | null;
 }
 
 export interface SuperAgent {
@@ -22,6 +23,11 @@ export interface SuperAgent {
   modelId: number | null;
   modelUnavailableReason?: string;
   members: Member[];
+  timeoutSeconds: number | null;
+  timeoutDefaults: {
+    runSeconds: number;
+    memberSeconds: number;
+  };
   revision: number;
   ready: boolean;
   canEdit: boolean;
@@ -34,6 +40,7 @@ export interface Draft {
   description: string;
   modelId: number | null;
   members: Member[];
+  timeoutSeconds: number | null;
   revision: number;
 }
 
@@ -113,10 +120,13 @@ export const createSuperAgent = (name: string, description: string) =>
 export const saveSuperAgent = (id: number, draft: Draft) =>
   http.put<unknown, SuperAgent>(item(id), {
     ...draft,
-    members: draft.members.map(({ agentId, responsibility }) => ({
-      agentId,
-      responsibility,
-    })),
+    members: draft.members.map(
+      ({ agentId, responsibility, timeoutSeconds }) => ({
+        agentId,
+        responsibility,
+        timeoutSeconds,
+      })
+    ),
   });
 
 export const deleteSuperAgent = (id: number) => http.delete(item(id));

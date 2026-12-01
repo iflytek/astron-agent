@@ -122,7 +122,7 @@ def freeze_dependencies(
     return snapshots
 
 
-def register_agent_root(run, agent, scope, config, *, execution_snapshots=None):
+def register_agent_root(run, agent, scope, config, *, execution_snapshots=None, deadline=None):
     snapshots = freeze_dependencies(scope, agent_config=config, previous=execution_snapshots)
     context = ExecutionContext.objects.create(
         id=run.pk,
@@ -132,7 +132,7 @@ def register_agent_root(run, agent, scope, config, *, execution_snapshots=None):
         agent_id=agent.pk,
         snapshots=snapshots,
         call_chain=[f"agent:{agent.pk}"],
-        deadline=timezone.now() + timedelta(seconds=settings.AGENT_TIMEOUT_SECONDS),
+        deadline=deadline or timezone.now() + timedelta(seconds=settings.AGENT_TIMEOUT_SECONDS),
     )
     return {"run_id": run.pk, "root_id": context.pk}
 

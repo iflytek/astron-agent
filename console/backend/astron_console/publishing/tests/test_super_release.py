@@ -50,6 +50,20 @@ class SuperReleaseTests(TestCase):
             uid=self.owner.pk, name=name, url="https://example.com", api_key="credential"
         )
 
+    def test_publication_uses_saved_timeout_snapshot(self):
+        state = AgentState.objects.get(agent_id=self.bot.pk)
+        state.config["timeoutSeconds"] = 1200
+        state.config["members"][0]["timeoutSeconds"] = 750
+        state.save(update_fields=["config"])
+        candidate = services.create_candidate(self.scope, self.bot.pk)
+        state.config.pop("timeoutSeconds")
+        state.config["members"][0].pop("timeoutSeconds")
+        state.save(update_fields=["config"])
+        candidate.refresh_from_db()
+        self.assertEqual(candidate.definition["timeoutSeconds"], 1200)
+        self.assertEqual(candidate.definition["members"][0]["timeoutSeconds"], 750)
+        self.assertIsNone(super_release.snapshot(self.scope, self.bot)["timeoutSeconds"])
+
     def test_browser_and_wechat_release_reject_stale_draft_revision(self):
         url = f"/publish/bots/{self.bot.pk}"
         details = self.client.get(url).json()["data"]
