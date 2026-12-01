@@ -358,14 +358,19 @@ header.catalogCardTop {
   color: var(--studio-ink);
 }
 
-.softInput {
-  border-color: transparent;
+.studioPage .softInput:global(.ant-input),
+.studioPage .softInput:global(.ant-input-outlined) {
+  padding: 8px 12px !important;
   border-radius: 8px;
-  background: var(--studio-soft);
+  background: var(--studio-soft) !important;
 
-  &:hover,
-  &:focus {
-    background: #fff;
+  &:not(:global(.ant-input-status-error)) {
+    border-color: #e6e9f0;
+  }
+
+  &:not(:global(.ant-input-disabled)):hover,
+  &:not(:global(.ant-input-disabled)):focus {
+    background: #fff !important;
   }
 }
 
@@ -373,7 +378,7 @@ header.catalogCardTop {
   width: 100%;
 
   :global(.ant-select-selector) {
-    border-color: transparent !important;
+    border-color: #e6e9f0 !important;
     border-radius: 8px !important;
     background: var(--studio-soft) !important;
   }
