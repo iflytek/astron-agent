@@ -22,7 +22,7 @@ from astron_console.spaces.permissions import (
 )
 
 from .conversation_models import AgentRun
-from .definitions import CREATE, DELETE, LIST, READ, WRITE, definition, get_scoped_agent
+from .definitions import CREATE, DELETE, LIST, READ, WRITE, get_scoped_agent, resolve_version
 from .models import Agent, AgentState
 from .resource_resolution import resolve_resources, scoped, select
 
@@ -86,7 +86,8 @@ def model_unavailability(scope, model_id):
 def member_data(agent, scope):
     reason = ""
     try:
-        resolve_resources(scope, definition(agent), runtime=False, check_ready=True)
+        current = resolve_version(scope, agent.pk)["definition"]
+        resolve_resources(scope, current, runtime=False, check_ready=True)
     except ValidationError as exc:
         reason = exc.messages[0]
     except (PermissionDenied, Http404):
@@ -141,6 +142,8 @@ def agent_data(agent, scope):
             "memberSeconds": DEFAULT_MEMBER_TIMEOUT_SECONDS,
         },
         "revision": state.revision if state else 1,
+        "currentVersionId": state.current_version_id if state else None,
+        "chatReady": bool(state and state.current_version_id is not None),
         "ready": ready,
         "canEdit": can_edit,
         "canDelete": can(scope, DELETE),

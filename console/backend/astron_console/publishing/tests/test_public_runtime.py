@@ -2,7 +2,7 @@ import json
 from unittest.mock import patch
 
 from asgiref.sync import async_to_sync
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.test import TestCase, override_settings
 from django.urls import include, path
 
@@ -13,7 +13,7 @@ from astron_console.publishing.models import App, Publication, PublicRunGrant, S
 from astron_console.publishing.runtime_authorization import check_grant, memory_scope
 from astron_console.resources.models import Model, SandboxConfig
 from astron_console.spaces.permissions import ResourceScope
-from astron_console.workflows.models import ExecutionContext
+from astron_console.workflows.models import ExecutionContext, Workflow, WorkflowVersion
 
 urlpatterns = [
     path("", include("astron_console.publishing.urls")),
@@ -50,6 +50,13 @@ class PublicExecutionTests(TestCase):
             self.publication, self.viewer.pk, {"message": "hello"}, **kwargs
         )
 
+    def save_workflow_version(self, workflow, graph, version_name):
+        saved = WorkflowVersion.objects.create(
+            flow_id=workflow.flow_id, data=json.dumps(graph), version_num=version_name
+        )
+        services.select_workflow_current(self.scope, workflow, saved.pk)
+        return saved
+
     def test_old_public_snapshot_has_context_and_no_personality_without_rewriting(self):
         from astron_console.agents.models import AgentVersion
         from astron_console.publishing.models import PublicationCandidate
@@ -85,8 +92,7 @@ class PublicExecutionTests(TestCase):
         self.assertEqual(self.publication.candidate.definition, stored)
 
     @patch("astron_console.publishing.services.validate_graph")
-    def test_publication_pins_agent_and_nested_workflow_before_first_run(self, validate):
-        from astron_console.workflows.models import Workflow
+    def test_published_workflow_uses_current_dependencies_at_run_start(self, validate):
         from astron_console.workflows.protocol import starter_graph
 
         child_graph = starter_graph()
@@ -112,23 +118,41 @@ class PublicExecutionTests(TestCase):
             data=json.dumps(graph),
         )
         bot = services.bind_workflow(self.scope, workflow.pk)
+        with self.assertRaisesMessage(ValidationError, "工作流尚无当前版本"):
+            services.submit(self.scope, bot.pk, "MARKET")
+        old_child = self.save_workflow_version(child, child_graph, "original")
         result = services.submit(self.scope, bot.pk, "MARKET")
         publication = Publication.objects.get(pk=result["publicationId"])
         old_version = self.publication.candidate.version_id
-        self.bot.prompt = "unrelated later publication"
+        first, first_grant, _ = public_runtime.prepare_public(
+            publication, self.viewer.pk, {"inputs": {}}
+        )
+        self.bot.prompt = "new current configuration"
         self.bot.save()
-        services.submit(self.scope, self.bot.pk, "MARKET")
+        current_agent = services.submit(self.scope, self.bot.pk, "MARKET")
+        current_graph = starter_graph()
+        current_child = self.save_workflow_version(child, current_graph, "current")
         child.data = json.dumps(starter_graph())
-        child.save()
+        child.save(update_fields=["data"])
         services.validate_candidate(publication.candidate)
         run, grant, _ = public_runtime.prepare_public(publication, self.viewer.pk, {"inputs": {}})
-        self.assertEqual(run.resolved_agents["agent::fixed"]["versionId"], old_version)
+        self.assertEqual(first.resolved_agents["agent::fixed"]["versionId"], old_version)
+        self.assertEqual(
+            run.resolved_agents["agent::fixed"]["versionId"], current_agent["versionId"]
+        )
+        original = ExecutionContext.objects.get(pk=first_grant.root_id).snapshots
+        self.assertEqual(
+            original["workflows"][child.flow_id],
+            {"graph": child_graph, "version_id": old_child.pk},
+        )
         snapshots = ExecutionContext.objects.get(pk=grant.root_id).snapshots
-        self.assertEqual(snapshots["workflows"][child.flow_id]["graph"], child_graph)
+        self.assertEqual(
+            snapshots["workflows"][child.flow_id],
+            {"graph": current_graph, "version_id": current_child.pk},
+        )
 
-    def test_published_agent_pins_workflow_tools_and_legacy_candidates_remain_readable(self):
+    def test_published_agent_uses_current_workflow_tools_even_for_legacy_candidate(self):
         from astron_console.publishing.models import PublicationCandidate
-        from astron_console.workflows.models import Workflow
         from astron_console.workflows.protocol import starter_graph
 
         graph = starter_graph()
@@ -139,17 +163,23 @@ class PublicExecutionTests(TestCase):
             name="tool",
             data=json.dumps(graph),
         )
+        self.save_workflow_version(child, graph, "original")
         self.bot.workflows = json.dumps([child.flow_id])
         self.bot.save()
         result = services.submit(self.scope, self.bot.pk, "MARKET")
         publication = Publication.objects.get(pk=result["publicationId"])
+        current_graph = starter_graph()
+        current_child = self.save_workflow_version(child, current_graph, "current")
         child.data = json.dumps(starter_graph())
-        child.save()
+        child.save(update_fields=["data"])
         _, grant, _ = public_runtime.prepare_public(
             publication, self.viewer.pk, {"message": "hello"}
         )
         snapshots = ExecutionContext.objects.get(pk=grant.root_id).snapshots
-        self.assertEqual(snapshots["workflows"][child.flow_id]["graph"], graph)
+        self.assertEqual(
+            snapshots["workflows"][child.flow_id],
+            {"graph": current_graph, "version_id": current_child.pk},
+        )
         # Old persisted candidates cannot be given a fabricated historical snapshot.
         definition = dict(publication.candidate.definition)
         definition.pop("executionSnapshots")
@@ -164,7 +194,7 @@ class PublicExecutionTests(TestCase):
             ExecutionContext.objects.get(pk=legacy_grant.root_id).snapshots["workflows"][
                 child.flow_id
             ]["graph"],
-            json.loads(child.data),
+            current_graph,
         )
 
     def test_caller_identity_is_separate_and_owner_memory_unavailable(self):
@@ -429,6 +459,7 @@ class PublicExecutionTests(TestCase):
         publication = Publication.objects.create(
             bot_id=bot.pk, candidate=candidate, channel="API", target_id=app.app_id
         )
+        channel = Publication.objects.create(bot_id=bot.pk, candidate=candidate, channel="API")
         run, grant, _ = public_runtime.prepare_public(
             publication, "api:consumer", {"inputs": {}}, kind="api", app_id=app.app_id
         )
@@ -450,6 +481,12 @@ class PublicExecutionTests(TestCase):
         run.refresh_from_db()
         self.assertEqual(run.status, "paused")
         with patch("astron_console.publishing.tenant.authenticate", return_value=app):
+            Publication.objects.filter(pk=channel.pk).update(active=False)
+            response = self.client.post(
+                "/workflow/v1/stop", payload, content_type="application/json"
+            )
+            self.assertEqual(response.status_code, 403)
+            Publication.objects.filter(pk=channel.pk).update(active=True)
             response = self.client.post(
                 "/workflow/v1/stop", payload, content_type="application/json"
             )

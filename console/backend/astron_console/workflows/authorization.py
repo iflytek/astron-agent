@@ -10,7 +10,7 @@ from astron_console.spaces.permissions import (
     space_membership,
 )
 
-from .models import Workflow
+from .models import Workflow, WorkflowVersion
 
 READ = "WorkflowController_detail_GET"
 EXECUTE = "WorkflowController_build_POST"
@@ -46,3 +46,12 @@ def get_workflow(scope, id_or_flow_id, permission=READ):
         scope, owner_uid=row.uid, space_id=row.space_id, permission_key=permission
     )
     return row
+
+
+def current_workflow_version(workflow):
+    version = WorkflowVersion.objects.filter(
+        pk=workflow.current_version_id, flow_id=workflow.flow_id, deleted=1, is_deleted=0
+    ).first()
+    if version is None:
+        raise ValidationError("工作流尚无当前版本，请先保存版本")
+    return version

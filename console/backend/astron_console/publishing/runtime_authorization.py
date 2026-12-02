@@ -9,6 +9,7 @@ from astron_console.agents.definitions import get_scoped_agent
 from astron_console.spaces.permissions import space_membership
 from astron_console.workflows.authorization import active_scope
 
+from .api_access import callable_grants
 from .models import App, PublicRunGrant, ShareRecord
 from .services import require_publication
 
@@ -36,6 +37,7 @@ def check_grant(grant):
     if grant.app_id and (
         publication.channel != "API"
         or publication.target_id != grant.app_id
+        or not callable_grants().filter(pk=publication.pk).exists()
         or not App.objects.filter(app_id=grant.app_id, is_delete=0).exists()
     ):
         raise PermissionDenied

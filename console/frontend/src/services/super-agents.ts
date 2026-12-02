@@ -29,7 +29,9 @@ export interface SuperAgent {
     memberSeconds: number;
   };
   revision: number;
+  currentVersionId?: number | null;
   ready: boolean;
+  chatReady?: boolean;
   canEdit: boolean;
   canDelete: boolean;
   canPublish: boolean;

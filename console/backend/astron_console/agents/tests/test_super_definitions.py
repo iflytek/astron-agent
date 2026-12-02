@@ -6,7 +6,8 @@ from django.urls import path
 from astron_console.accounts.models import User, UserProfile
 from astron_console.agents import super_definitions
 from astron_console.agents.conversation_models import AgentRun, AgentSession
-from astron_console.agents.models import Agent, AgentState
+from astron_console.agents.definitions import definition
+from astron_console.agents.models import Agent, AgentState, AgentVersion
 from astron_console.knowledge.models import Document, Repo
 from astron_console.publishing.models import Approval, Publication, PublicationCandidate
 from astron_console.resources.models import McpConfig, Model, Tool
@@ -32,10 +33,21 @@ class SuperDefinitionTests(TestCase):
         self.member = Agent.objects.create(
             uid=self.user.pk, bot_name="知识助理", model_id=self.model.pk
         )
+        self.save_member_version()
         response = self.write("post", "/super-agents", {"name": "总助理"})
         self.assertEqual(response.status_code, 200, response.content)
         self.super_agent = response.json()["data"]
         self.path = f"/super-agents/{self.super_agent['id']}"
+
+    def save_member_version(self):
+        version = AgentVersion.objects.create(
+            agent_id=self.member.pk,
+            definition=definition(self.member),
+            created_by=self.user.pk,
+        )
+        AgentState.objects.update_or_create(
+            agent_id=self.member.pk, defaults={"current_version_id": version.pk}
+        )
 
     def write(self, method, path, data):
         return getattr(self.client, method)(path, data, content_type="application/json")
@@ -174,7 +186,7 @@ class SuperDefinitionTests(TestCase):
         mcp = McpConfig.objects.create(uid=self.user.pk)
         repo = Repo.objects.create(user_id=self.user.pk, core_repo_id="search")
         Document.objects.create(repo_id=repo.pk, enabled=1, uuid="")
-        state = AgentState.objects.create(agent_id=self.member.pk)
+        state = AgentState.objects.get(agent_id=self.member.pk)
 
         for tools, config, expected_reason in [
             ([tool.pk], {}, "工具缺少已同步版本"),
@@ -186,6 +198,7 @@ class SuperDefinitionTests(TestCase):
                 self.member.save(update_fields=["tools"])
                 state.config = config
                 state.save(update_fields=["config"])
+                self.save_member_version()
                 row = self.client.get("/super-agents/candidates").json()["data"]["records"][0]
                 self.assertFalse(row["available"])
                 self.assertEqual(row["unavailableReason"], expected_reason)

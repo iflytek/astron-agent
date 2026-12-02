@@ -26,6 +26,7 @@ urlpatterns = [
     path("publish/bots/<int:bot_id>", views.bot_endpoint),
     path("publish/bots/<int:bot_id>/prepare", views.prepare),
     path("publish/bots/<int:bot_id>/release", views.publish),
+    path("publish/bots/<int:bot_id>/api-applications", views.api_applications),
     path(
         "publish/bots/<int:bot_id>/summary", lambda r, bot_id: views.analytics(r, bot_id, "summary")
     ),

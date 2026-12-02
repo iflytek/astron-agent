@@ -6,6 +6,7 @@ import {
   MessageOutlined,
 } from '@ant-design/icons';
 import { Link, useBlocker, useParams } from 'react-router-dom';
+import EditorPublishMenu from '@/components/publishing/editor-publish-menu';
 import SuperAgentIcon from '@/components/super-agent-icon';
 import useSpaceStore from '@/store/space-store';
 import { errorText } from '@/pages/agents/errors';
@@ -274,6 +275,24 @@ function Workspace({ id, chat }: WorkspaceProps): ReactElement {
       </main>
     );
 
+  const publishMenu = saved.canPublish && (
+    <EditorPublishMenu
+      target={{ kind: 'super-agent', id }}
+      name={saved.name}
+      className={styles.topPrimaryBtn}
+      expectedRevision={saved.revision}
+      disabled={dirty || saving}
+      disabledReason={dirty ? '请先保存 Super Agent 配置。' : undefined}
+      onPublished={currentVersionId =>
+        setSaved(previous =>
+          previous
+            ? { ...previous, currentVersionId, chatReady: true }
+            : previous
+        )
+      }
+    />
+  );
+
   if (chat) {
     return (
       <main className={`${styles.chatPage} ${styles.superScope}`}>
@@ -288,22 +307,24 @@ function Workspace({ id, chat }: WorkspaceProps): ReactElement {
             >
               编辑 Super Agent
             </Link>
-            {saved.canPublish && (
-              <Link
-                to={'/management/release?superAgent=' + id}
-                className={styles.topPrimaryBtn}
-              >
-                发布
-              </Link>
+            {saved.currentVersionId != null && (
+              <span className={styles.syncLabel}>
+                当前版本 #{saved.currentVersionId}
+              </span>
             )}
+            {publishMenu}
           </div>
         </header>
         <section className={styles.chatSurface} aria-label="Super Agent 对话">
           <SuperConversation
             id={id}
             kind="chat"
-            ready={saved.ready}
-            disabledReason={readiness(saved)}
+            ready={saved.chatReady ?? saved.ready}
+            disabledReason={
+              saved.currentVersionId == null
+                ? '请先发布 Super Agent，然后发起对话。'
+                : '当前版本暂不可用，请检查成员与路由模型。'
+            }
             agentName={saved.name}
             agentDescription={saved.description}
             memberCount={saved.members.length}
@@ -345,14 +366,12 @@ function Workspace({ id, chat }: WorkspaceProps): ReactElement {
             <MessageOutlined />
             <span>打开对话</span>
           </Link>
-          {saved.canPublish && (
-            <Link
-              to={'/management/release?superAgent=' + id}
-              className={styles.topPrimaryBtn}
-            >
-              发布
-            </Link>
+          {saved.currentVersionId != null && (
+            <span className={styles.syncLabel}>
+              当前版本 #{saved.currentVersionId}
+            </span>
           )}
+          {publishMenu}
         </div>
       </header>
 

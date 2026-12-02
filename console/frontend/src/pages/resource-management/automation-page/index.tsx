@@ -35,7 +35,6 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { getFlowInputsInfo, listFlows } from '@/services/flow';
-import { getVersionList } from '@/services/common';
 import {
   createAutomationTask,
   deleteAutomationTask,
@@ -89,7 +88,6 @@ const STATUS_META: Record<
 interface AutomationFormValues {
   taskName?: string;
   flowId?: string;
-  version?: string;
   scheduleType?: string;
   cronExpression?: string;
   timezone?: string;
@@ -162,9 +160,6 @@ const AutomationPage: FC = () => {
   const [runs, setRuns] = useState<WorkflowAutomationRun[]>([]);
   const [workflows, setWorkflows] = useState<
     Pick<WorkflowListItem, 'name' | 'flowId'>[]
-  >([]);
-  const [versionOptions, setVersionOptions] = useState<
-    Array<{ value: string; label: string }>
   >([]);
   const [inputSchemas, setInputSchemas] = useState<WorkflowInputSchema[]>([]);
   const [loading, setLoading] = useState(true);
@@ -251,6 +246,7 @@ const AutomationPage: FC = () => {
         current: 1,
         pageSize: 100,
         search: keyword,
+        status: 1,
       });
       if (request !== workflowRequest.current) return;
       setWorkflows(
@@ -271,24 +267,14 @@ const AutomationPage: FC = () => {
   const loadWorkflowInputs = useCallback(
     async (
       flowId: string,
-      inputParams: Record<string, any> = {},
-      version?: string
+      inputParams: Record<string, any> = {}
     ): Promise<void> => {
       const request = ++configRequest.current;
       setConfigLoading(true);
       setConfigError('');
       try {
-        const [raw, versions] = await Promise.all([
-          getFlowInputsInfo(flowId, version),
-          getVersionList({ flowId, current: 1, size: 100 }),
-        ]);
+        const raw = await getFlowInputsInfo(flowId);
         if (request !== configRequest.current) return;
-        setVersionOptions(
-          versions.records.map(version => ({
-            value: version.versionNum,
-            label: `${version.name} (${version.versionNum})`,
-          }))
-        );
         const schemas = normalizeInputsPayload(raw);
         setInputSchemas(schemas);
         form.setFieldsValue({
@@ -298,7 +284,9 @@ const AutomationPage: FC = () => {
         setInputMode(schemas.length > 0 ? 'form' : 'json');
       } catch {
         if (request === configRequest.current)
-          setConfigError('无法读取工作流版本和输入配置，请重试。');
+          setConfigError(
+            '无法读取当前版本的输入配置。请确认工作流已保存版本后重试。'
+          );
       } finally {
         if (request === configRequest.current) setConfigLoading(false);
       }
@@ -348,7 +336,6 @@ const AutomationPage: FC = () => {
     setConfigLoading(false);
     setConfigError('');
     setFormError('');
-    setVersionOptions([]);
     setSelectedTask(null);
     setInputSchemas([]);
     setPreviewTimes([]);
@@ -379,7 +366,6 @@ const AutomationPage: FC = () => {
     form.setFieldsValue({
       taskName: record.taskName,
       flowId: record.flowId,
-      version: record.version,
       scheduleType: record.scheduleType || 'CUSTOM',
       cronExpression: record.cronExpression,
       timezone: record.timezone || DEFAULT_TIMEZONE,
@@ -387,7 +373,7 @@ const AutomationPage: FC = () => {
       inputParamsJson: JSON.stringify(inputParams, null, 2),
     });
     setDrawerOpen(true);
-    void loadWorkflowInputs(record.flowId, inputParams, record.version);
+    void loadWorkflowInputs(record.flowId, inputParams);
   };
 
   const retryWorkflowInputs = (): void => {
@@ -396,8 +382,7 @@ const AutomationPage: FC = () => {
     try {
       void loadWorkflowInputs(
         flowId,
-        parseJsonObject(form.getFieldValue('inputParamsJson')),
-        form.getFieldValue('version')
+        parseJsonObject(form.getFieldValue('inputParamsJson'))
       );
     } catch {
       setFormError('输入参数必须是合法 JSON 对象，请检查后重试。');
@@ -408,9 +393,7 @@ const AutomationPage: FC = () => {
     form.setFieldsValue({
       inputParamsJson: '{}',
       inputValues: {},
-      version: undefined,
     });
-    setVersionOptions([]);
     void loadWorkflowInputs(flowId);
   };
 
@@ -473,7 +456,6 @@ const AutomationPage: FC = () => {
     return {
       taskName: values.taskName || '',
       flowId: values.flowId || '',
-      version: values.version || undefined,
       scheduleType: values.scheduleType || 'CUSTOM',
       cronExpression: values.cronExpression || '',
       timezone: values.timezone || DEFAULT_TIMEZONE,
@@ -1050,6 +1032,7 @@ const AutomationPage: FC = () => {
             <Form.Item
               name="flowId"
               label="工作流"
+              extra="每次任务启动时使用工作流的当前版本。"
               rules={[{ required: true, message: '请选择工作流' }]}
             >
               <Select
@@ -1060,22 +1043,6 @@ const AutomationPage: FC = () => {
                 filterOption={false}
                 onSearch={fetchWorkflows}
                 onChange={handleWorkflowChange}
-              />
-            </Form.Item>
-            <Form.Item
-              name="version"
-              label="固定工作流版本"
-              rules={[{ required: true, message: '请选择已保存版本' }]}
-            >
-              <Select
-                loading={configLoading}
-                disabled={configLoading || submitting}
-                options={versionOptions}
-                placeholder="请先在画布保存版本"
-                onChange={(version: string) => {
-                  const flowId = form.getFieldValue('flowId');
-                  if (flowId) void loadWorkflowInputs(flowId, {}, version);
-                }}
               />
             </Form.Item>
           </div>

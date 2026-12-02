@@ -59,6 +59,7 @@ class DefinitionTests(TransactionTestCase):
         response = self.write("post", f"/agents/{self.agent.pk}/versions", {})
         self.assertEqual(response.status_code, 200, response.content)
         version_id = response.json()["data"]["id"]
+        self.assertEqual(response.json()["data"]["currentVersionId"], version_id)
         response = self.write(
             "put", f"/agents/{self.agent.pk}/published-version", {"versionId": version_id}
         )
@@ -67,6 +68,13 @@ class DefinitionTests(TransactionTestCase):
         self.assertEqual(response.status_code, 200, response.content)
         resolved = resolve_version(ResourceScope(self.user.pk, None, None), self.agent.pk)
         self.assertEqual(resolved["definition"]["botName"], "old")
+        newer = self.write("post", f"/agents/{self.agent.pk}/versions", {}).json()["data"]
+        self.assertNotEqual(newer["currentVersionId"], version_id)
+        selected = self.write(
+            "put", f"/agents/{self.agent.pk}/current-version", {"versionId": version_id}
+        )
+        self.assertEqual(selected.status_code, 200, selected.content)
+        self.assertEqual(selected.json()["data"]["currentVersionId"], version_id)
         row = AgentVersion.objects.get(pk=version_id)
         row.definition = {}
         with self.assertRaises(ValidationError):

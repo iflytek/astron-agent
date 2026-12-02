@@ -26,8 +26,8 @@ from astron_console.workflows.execution_context import (
 from . import conversations as chat
 from .conversation_models import AgentRun, AgentSession
 from .copywriting import completion
-from .definitions import READ, WRITE, definition, get_scoped_agent
-from .models import Agent
+from .definitions import READ, WRITE, get_scoped_agent, resolve_version
+from .models import AgentState, AgentVersion
 from .resource_resolution import resolve_resources, snapshot_references
 from .super_definitions import (
     DEFAULT_MEMBER_TIMEOUT_SECONDS,
@@ -191,32 +191,21 @@ def stop(request, agent_id, run_id):
     return {"id": run.pk, "status": run.status, "cancelRequested": bool(changed)}
 
 
-@transaction.atomic
-def member_definition(scope, member_id, *, adopt_legacy_mcp):
-    if not Agent.objects.select_for_update().filter(pk=member_id, is_delete=0).exists():
-        raise Http404
-    member = get_scoped_agent(scope, member_id)
-    return member.bot_name, snapshot_references(
-        scope, definition(member), adopt_legacy_mcp=adopt_legacy_mcp
-    )
-
-
-def runtime_for(agent, scope, config):
-    model = resolve_resources(scope, {"modelId": config.get("modelId", agent.model_id)})[
-        "model_config"
-    ]
+def snapshot_members(scope, config):
     members = {}
     for entry in config.get("members", []):
         member_id = entry["agentId"]
         row = {**entry, "name": "成员 Agent", "available": False}
-        members[member_id] = row
+        members[str(member_id)] = row
         if not entry["responsibility"]:
             continue
         try:
-            name, frozen = member_definition(
-                scope, member_id, adopt_legacy_mcp="memberAccess" not in config
+            member = get_scoped_agent(scope, member_id)
+            row["name"] = member.bot_name or row["name"]
+            selected = resolve_version(scope, member_id)
+            frozen = snapshot_references(
+                scope, selected["definition"], adopt_legacy_mcp="memberAccess" not in config
             )
-            row["name"] = name or row["name"]
             if "memberAccess" in config:
                 from astron_console.publishing.super_release import authorized_member
 
@@ -227,8 +216,21 @@ def runtime_for(agent, scope, config):
             resolve_resources(scope, frozen)
         except (PermissionDenied, Http404, ValidationError):
             continue
-        row.update(available=True, definition=frozen, dependencies=dependencies)
-    return model, members
+        row.update(
+            available=True,
+            versionId=selected["versionId"],
+            definition=frozen,
+            dependencies=dependencies,
+        )
+    return members
+
+
+def runtime_for(agent, scope, config):
+    model = resolve_resources(scope, {"modelId": config.get("modelId", agent.model_id)})[
+        "model_config"
+    ]
+    members = config["memberSnapshots"]
+    return model, {int(member_id): member for member_id, member in members.items()}
 
 
 @transaction.atomic
@@ -251,9 +253,24 @@ def prepare(request, agent_id, session_id):
         return existing, None
     if session.active_run_id:
         raise ValidationError("当前会话仍在生成，请先停止")
-    config = {**config_for(agent), "modelId": agent.model_id}
+    version_id = None
+    if session.kind == "debug":
+        config = {**config_for(agent), "modelId": agent.model_id}
+    else:
+        version_id = (
+            AgentState.objects.filter(agent_id=agent.pk)
+            .values_list("current_version_id", flat=True)
+            .first()
+        )
+        version = AgentVersion.objects.filter(agent_id=agent.pk, pk=version_id).first()
+        if version is None:
+            raise ValidationError("请先发布 Super Agent")
+        config = version.definition
+    config = {**config, "memberSnapshots": snapshot_members(scope, config)}
     history = history_for(session)
-    run = AgentRun.objects.create(pk=run_id, session=session, question=question, definition=config)
+    run = AgentRun.objects.create(
+        pk=run_id, session=session, question=question, definition=config, version_id=version_id
+    )
     if session.title == "新会话":
         session.title = question[:80]
     session.active_run_id = run.pk
@@ -322,6 +339,7 @@ def prepare_member(parent, scope, member, task, inputs, deadline):
     run = AgentRun.objects.create(
         session=session,
         question=task["task"],
+        version_id=member["versionId"],
         definition={**config, "superRunId": parent.pk, "superTaskId": task["taskId"]},
     )
     dependencies = {**member["dependencies"], "superAgentParentId": parent.pk}

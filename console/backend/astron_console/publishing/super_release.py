@@ -3,7 +3,7 @@
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import Http404
 
-from astron_console.agents.definitions import definition, get_scoped_agent
+from astron_console.agents.definitions import get_scoped_agent, resolve_version
 from astron_console.agents.resource_resolution import refs, snapshot_references
 from astron_console.agents.super_definitions import config_for, model_unavailability
 from astron_console.workflows.authorization import EXECUTE, get_workflow
@@ -41,13 +41,11 @@ def authorized_member(scope, frozen, allowed):
         isinstance(approved.get(key), dict) for key in ("agents", "workflows")
     ):
         raise PermissionDenied("成员的发布依赖已失效")
-    dependencies = freeze_dependencies(
-        scope, agent_config=frozen, previous=approved, reachable_only=True
-    )
+    dependencies = freeze_dependencies(scope, agent_config=frozen, reachable_only=True)
     if any(
-        approved[kind].get(identity) != fixed
+        identity not in approved[kind]
         for kind, entries in dependencies.items()
-        for identity, fixed in entries.items()
+        for identity in entries
     ):
         raise PermissionDenied("成员使用了发布时未授权的执行依赖")
     check_workflows(scope, dependencies)
@@ -67,9 +65,11 @@ def draft(agent):
 
 
 def member_definition(scope, agent_id, *, adopt_legacy_mcp=False):
-    member = get_scoped_agent(scope, agent_id)
     return snapshot_references(
-        scope, definition(member), adopt_legacy_mcp=adopt_legacy_mcp, check_ready=True
+        scope,
+        resolve_version(scope, agent_id)["definition"],
+        adopt_legacy_mcp=adopt_legacy_mcp,
+        check_ready=True,
     )
 
 
@@ -85,13 +85,20 @@ def snapshot(scope, agent):
         if not member["responsibility"]:
             raise ValidationError(f"请填写成员 Agent {agent_id} 的分工")
         try:
-            frozen = member_definition(scope, agent_id, adopt_legacy_mcp=True)
+            selected = resolve_version(scope, agent_id)
+            frozen = snapshot_references(
+                scope, selected["definition"], adopt_legacy_mcp=True, check_ready=True
+            )
             dependencies = freeze_dependencies(scope, agent_config=frozen)
             check_workflows(scope, dependencies)
         except (Http404, PermissionDenied, ValidationError) as exc:
             reason = exc.messages[0] if isinstance(exc, ValidationError) else "成员或资源不可用"
             raise ValidationError(f"成员 Agent {agent_id} 无法发布（{reason}）") from exc
-        access[str(agent_id)] = {"refs": approved_refs(frozen), "dependencies": dependencies}
+        access[str(agent_id)] = {
+            "refs": approved_refs(frozen),
+            "dependencies": dependencies,
+            "versionId": selected["versionId"],
+        }
     return {**config, "memberAccess": access}
 
 
@@ -120,9 +127,17 @@ def member_status(scope, config):
     return result
 
 
-def validate_members(scope, config):
+def validate_members(scope, config, *, verify_versions=False):
     for member in member_status(scope, config):
         if not member["available"]:
             raise ValidationError(
                 f"成员 {member['name']} 无法发布（{member['unavailableReason']}）"
             )
+
+    if verify_versions:
+        for reference in config["members"]:
+            member_id = reference["agentId"]
+            selected = resolve_version(scope, member_id)
+            approved = config["memberAccess"][str(member_id)]
+            if "versionId" in approved and selected["versionId"] != approved["versionId"]:
+                raise ValidationError(f"成员 Agent {member_id} 的版本已变更，请重新提交")

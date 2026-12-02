@@ -32,6 +32,14 @@ const STATUS_COLORS: Record<string, string> = {
   EXECUTE_FAILED: 'volcano',
 };
 
+const approvalTypes: Record<string, string> = {
+  CURRENT: '切换当前版本',
+  MARKET: '市场',
+  API: 'API',
+  WECHAT: '微信',
+  INTERNAL: '内部调用',
+};
+
 const PAGE_SIZE_OPTIONS = [10, 20, 50];
 
 const formatTime = (value?: string): string => {
@@ -207,6 +215,7 @@ const ApprovalList: React.FC<ApprovalListProps> = ({ spaceId, spaceType }) => {
       dataIndex: 'publishType',
       title: t('releaseManagement.platform'),
       width: 130,
+      render: (value: string) => approvalTypes[value] || value,
     },
     {
       dataIndex: 'approvalStatus',
@@ -399,7 +408,9 @@ const ApprovalList: React.FC<ApprovalListProps> = ({ spaceId, spaceType }) => {
               <span>{t('releaseManagement.agentId')}</span>
               <strong>{detail.resourceId}</strong>
               <span>{t('releaseManagement.platform')}</span>
-              <strong>{detail.publishType}</strong>
+              <strong>
+                {approvalTypes[detail.publishType] || detail.publishType}
+              </strong>
               <span>{t('releaseManagement.status')}</span>
               <strong>
                 {t(`releaseManagement.approvalStatus.${detail.approvalStatus}`)}

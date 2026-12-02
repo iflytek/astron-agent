@@ -18,6 +18,7 @@ import useFlowsManager from '@/components/workflow/store/use-flows-manager';
 import { useFlowCommon } from '@/components/workflow/hooks/use-flow-common';
 import { downloadFileWithHeaders } from '@/utils/http';
 import http from '@/utils/http';
+import { errorText } from '@/pages/agents/errors';
 import { getFixedUrl } from '@/components/workflow/utils';
 import EditorPublishMenu from '@/components/publishing/editor-publish-menu';
 
@@ -59,16 +60,23 @@ export default function WorkflowActions(): ReactElement {
     setSaving(true);
     try {
       await flushCurrentFlow();
-      await http.post('/workflow/version', {
-        flowId: currentFlow.flowId,
-        name: name.trim(),
-      });
+      const result = await http.post<unknown, { approvalRequired?: boolean }>(
+        '/workflow/version',
+        {
+          flowId: currentFlow.flowId,
+          name: name.trim(),
+        }
+      );
       setOpen(false);
       setName('');
-      message.success('版本已保存');
+      message.success(
+        result.approvalRequired
+          ? '版本已保存并提交审批'
+          : '版本已保存并设为当前版本'
+      );
       setVersionManagement(true);
-    } catch {
-      message.error('版本保存失败，请检查提示后重试');
+    } catch (reason) {
+      message.error(errorText(reason));
     } finally {
       setSaving(false);
     }

@@ -144,6 +144,7 @@ def agent_data(agent, scope):
         "spaceId": agent.space_id,
         "favorite": AgentFavorite.objects.filter(uid=scope.uid, bot_id=agent.pk).exists(),
         "publishedVersionId": state.published_version_id if state else None,
+        "currentVersionId": state.current_version_id if state else None,
         "revision": state.revision if state else 1,
         "createTime": agent.create_time,
         "updateTime": agent.update_time,
@@ -297,6 +298,12 @@ def collection(request):
             query = query.filter(
                 pk__in=AgentFavorite.objects.filter(uid=scope.uid).values("bot_id")
             )
+        if request.GET.get("referenceable") == "true":
+            query = query.filter(
+                pk__in=AgentState.objects.filter(current_version_id__isnull=False).values(
+                    "agent_id"
+                )
+            )
         return page(
             query.order_by("-update_time", "-id"), request.GET, lambda a: agent_data(a, scope)
         )
@@ -364,37 +371,41 @@ def snapshot_definition(agent, scope):
 @transaction.atomic
 def versions(request, agent_id):
     agent, scope = get_agent(request, agent_id, WRITE if request.method == "POST" else READ)
-    agent = Agent.objects.select_for_update().get(pk=agent.pk)
     if request.method == "GET":
         return [
             version_data(row)
             for row in AgentVersion.objects.filter(agent_id=agent.pk).order_by("-id")
         ]
+    from astron_console.publishing.services import select_current
+    from astron_console.workflows.execution_context import freeze_dependencies
+
+    agent = Agent.objects.select_for_update().get(pk=agent.pk)
     config = snapshot_definition(agent, scope)
     validate_resources(scope, config)
+    freeze_dependencies(scope, agent_config=config)
     row = AgentVersion.objects.create(agent_id=agent.pk, definition=config, created_by=scope.uid)
     logger.info(
         "Agent snapshot created agent_id=%s version_id=%s uid=%s", agent.pk, row.pk, scope.uid
     )
-    return version_data(row)
+    return {**version_data(row), **select_current(scope, agent.pk, row.pk)}
 
 
 @api_endpoint(["PUT"])
 @transaction.atomic
-def published(request, agent_id):
-    from astron_console.publishing.services import submit
+def current_version(request, agent_id):
+    from astron_console.publishing.services import select_current
 
     _, scope = get_agent(request, agent_id, WRITE)
-    return submit(scope, agent_id, "INTERNAL", version_id=request.payload.get("versionId"))
+    return select_current(scope, agent_id, number(request.payload.get("versionId")))
 
 
 def resolve_version(scope, agent_id, version_id=None):
     agent = get_scoped_agent(scope, agent_id)
     if version_id is None:
         state = AgentState.objects.filter(agent_id=agent.pk).first()
-        version_id = state.published_version_id if state else None
+        version_id = state.current_version_id if state else None
     if version_id is None:
-        raise ValidationError("Agent尚无已发布版本")
+        raise ValidationError("Agent 尚无当前版本，请先保存版本")
     row = AgentVersion.objects.filter(pk=number(version_id), agent_id=agent.pk).first()
     if row is None:
         raise Http404

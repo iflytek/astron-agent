@@ -17,7 +17,7 @@ from astron_console.http import api_endpoint
 from astron_console.resources.common import number, page, parsed, scope_for, serialize, text
 from astron_console.spaces.permissions import require_resource_access, scope_queryset
 
-from .authorization import EXECUTE, active_scope, get_workflow
+from .authorization import EXECUTE, active_scope, current_workflow_version, get_workflow
 from .management_views import get_version
 from .models import AutomationRun, AutomationTask, WorkflowRun
 
@@ -70,7 +70,7 @@ def task_access(scope, task_id, permission=READ):
 
 def apply(task, payload, scope):
     workflow = get_workflow(scope, payload.get("flowId"), EXECUTE)
-    version = get_version(workflow, payload.get("version"))
+    version = current_workflow_version(workflow)
     params = parsed(payload.get("inputParams"))
     if not isinstance(params, dict):
         raise ValidationError("自动化输入必须为JSON对象")
@@ -142,7 +142,7 @@ def enable(request, task_id):
     task = AutomationTask.objects.select_for_update().get(pk=task.pk)
     if enabled:
         workflow = get_workflow(scope, task.flow_id, EXECUTE)
-        get_version(workflow, task.version)
+        current_workflow_version(workflow)
         task.next_fire_time = next_fire(task.cron_expression, task.timezone)
     task.enabled = enabled
     task.save(update_fields=["enabled", "next_fire_time"])
@@ -195,7 +195,6 @@ def enqueue(task, kind, fire):
         status=status,
         error_message=error,
         request_params=task.input_params,
-        version=task.version,
     )
     if kind == "SCHEDULE":
         # Skip missed slots instead of replaying a burst of side effects after a restart.
@@ -212,7 +211,7 @@ def run_now(request, task_id):
     scope = scope_for(request, "WorkflowAutomationController_runNow_POST")
     task = task_access(scope, task_id, "WorkflowAutomationController_runNow_POST")
     workflow = get_workflow(scope, task.flow_id, EXECUTE)
-    get_version(workflow, task.version)
+    current_workflow_version(workflow)
     task = AutomationTask.objects.select_for_update().get(pk=task.pk)
     return serialize(enqueue(task, "MANUAL", timezone.now()))
 
@@ -277,7 +276,11 @@ def execute_claim(record_id):
             raise ValidationError("任务已删除")
         scope = active_scope(record.uid, record.space_id)
         workflow = get_workflow(scope, record.flow_id, EXECUTE)
-        version = get_version(workflow, record.version)
+        version = (
+            get_version(workflow, record.version)
+            if record.version
+            else current_workflow_version(workflow)
+        )
         execution = prepare_run(
             scope,
             workflow,
@@ -287,7 +290,8 @@ def execute_claim(record_id):
             kind="automation",
         )
         record.execution_id = execution.pk
-        record.save(update_fields=["execution_id"])
+        record.version = version.version_num
+        record.save(update_fields=["execution_id", "version"])
 
         async def consume():
             async for _ in stream_run(execution):

@@ -213,6 +213,7 @@ def auth_url(request):
 @upstream_errors
 def auth_callback(request):
     from astron_console.agents.models import Agent
+    from astron_console.publishing.current_versions import lock_workflows
     from astron_console.publishing.models import Publication, PublicationCandidate
     from astron_console.publishing.public_runtime import wechat_workflow_input
     from astron_console.publishing.services import (
@@ -268,6 +269,14 @@ def auth_callback(request):
                 .filter(pk__in=former_bot_ids | {candidate.bot_id})
                 .order_by("pk")
             )
+            workflow_ids = set(
+                former_publications.filter(candidate__resource_kind="workflow").values_list(
+                    "candidate__resource_id", flat=True
+                )
+            )
+            if candidate.resource_kind == "workflow":
+                workflow_ids.add(candidate.resource_id)
+            lock_workflows(workflow_ids)
             publication = _activate(candidate, "WECHAT", target_id=auth.appid)
             WebhookEvent.objects.filter(
                 publication_id__in=former_publications.values("pk"),
@@ -307,6 +316,7 @@ def auth_callback(request):
 @transaction.atomic
 def revoke(appid):
     from astron_console.agents.models import Agent
+    from astron_console.publishing.current_versions import lock_workflows
     from astron_console.publishing.models import Publication
     from astron_console.publishing.services import refresh_release_state
 
@@ -314,18 +324,22 @@ def revoke(appid):
     # must use the same order, including a callback completing during reauthorization.
     WechatAuthorization.objects.select_for_update().filter(appid=appid).first()
     bindings = list(WechatBinding.objects.filter(appid=appid, status=1))
-    bot_ids = set(
-        Publication.objects.filter(channel="WECHAT", target_id=appid).values_list(
-            "bot_id", flat=True
-        )
-    )
+    publications = Publication.objects.filter(channel="WECHAT", target_id=appid)
+    bot_ids = set(publications.values_list("bot_id", flat=True))
     # Publication activation/offline share the Agent lock, including remote revocation.
     bots = list(Agent.objects.select_for_update().filter(pk__in=bot_ids).order_by("pk"))
+    lock_workflows(
+        list(
+            publications.filter(candidate__resource_kind="workflow").values_list(
+                "candidate__resource_id", flat=True
+            )
+        )
+    )
     WechatBinding.objects.filter(appid=appid).update(status=2, update_time=timezone.now())
     WechatAuthorization.objects.filter(appid=appid).update(
         status="revoked", updated_at=timezone.now()
     )
-    Publication.objects.filter(channel="WECHAT", target_id=appid).update(active=False)
+    publications.update(active=False)
     WebhookEvent.objects.filter(appid=appid, status__in=["queued", "running"]).update(
         status="failed", error="微信发布已撤销", updated_at=timezone.now()
     )

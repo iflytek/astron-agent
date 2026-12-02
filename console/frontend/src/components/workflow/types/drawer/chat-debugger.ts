@@ -167,6 +167,7 @@ export interface WorkflowChatParams {
   inputs: Record<string, unknown>;
   chatId: string;
   regen?: boolean;
+  debug?: boolean;
   version?: string;
   promptDebugger?: boolean;
 }

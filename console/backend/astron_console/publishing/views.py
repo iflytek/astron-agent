@@ -29,7 +29,8 @@ from astron_console.workflows.management_views import LIST as WORKFLOW_LIST
 from astron_console.workflows.models import Workflow, WorkflowRun, WorkflowVersion
 from astron_console.workflows.protocol import schema as workflow_schema
 
-from . import services, super_release, tenant
+from . import api_access, services, super_release, tenant
+from .current_versions import activate_approval, current_version_id
 from .models import (
     App,
     Approval,
@@ -123,7 +124,9 @@ def publication_data(row, *, details):
 
 def bot_data(bot, scope, *, details=False, draft_state=None):
     publications = list(
-        Publication.objects.filter(bot_id=bot.pk, active=True).select_related("candidate")
+        Publication.objects.filter(bot_id=bot.pk, active=True)
+        .exclude(channel="API", target_id__gt="")
+        .select_related("candidate")
     )
     legacy = LegacyMarket.objects.filter(bot_id=bot.pk, is_delete=0).first()
     from .models import LegacyPublicationIssue
@@ -142,6 +145,12 @@ def bot_data(bot, scope, *, details=False, draft_state=None):
             ),
             scope,
         ).first()
+        if workflow is not None and not any(row.channel == "API" for row in publications):
+            channel = (
+                api_access.for_bot(api_access.channels(), bot).select_related("candidate").first()
+            )
+            if channel is not None:
+                publications.append(channel)
     approvals = Approval.objects.filter(
         resource_id=str(bot.pk), space_id=bot.space_id, deleted=0, approval_status="PENDING"
     )
@@ -162,6 +171,7 @@ def bot_data(bot, scope, *, details=False, draft_state=None):
         "version": bot.version,
         "botType": bot.bot_type,
         "botStatus": 1 if publications else 0,
+        "currentVersionId": workflow.current_version_id if workflow else current_version_id(bot),
         "publishChannels": [row.channel for row in publications],
         "publications": [publication_data(row, details=details) for row in publications],
         "pendingApprovals": list(approvals.values("id", "publish_type", "target_id")),
@@ -256,6 +266,7 @@ def bots(request, bot_id=None):
                 "resourceKind": "workflow",
                 "resourceId": workflow.flow_id,
                 "workflowId": workflow.pk,
+                "currentVersionId": workflow.current_version_id,
                 "avatar": workflow.avatar_icon or "",
                 "publications": [],
                 "pendingApprovals": [],
@@ -290,13 +301,15 @@ def publish(request, bot_id):
         return services.offline(scope, bot_id, channel, options.get("appId", ""))
     if action != "PUBLISH":
         raise ValidationError("发布操作无效")
+    if channel == "API" and options.get("appId"):
+        return api_access.change(scope, bot_id, text(options, "appId", required=True), "GRANT")
     try:
         return services.submit(
             scope,
             bot_id,
             channel,
             target_id=options.get("appId", ""),
-            version_id=options.get("versionId"),
+            version_id=None if channel in {"MARKET", "API"} else options.get("versionId"),
             reason=options.get("reason", ""),
             expected_revision=options.get("expectedRevision"),
         )
@@ -358,6 +371,7 @@ def create_app(request):
     return {"appId": row.app_id, "appName": row.app_name}
 
 
+@never_cache
 @api_endpoint(["GET"])
 def apps(request):
     # This dedicated owner-only key management endpoint intentionally exposes keys.
@@ -369,12 +383,25 @@ def apps(request):
 
 @api_endpoint(["POST"])
 def create_api(request):
-    return services.submit(
+    return api_access.change(
         resolve_scope(request),
         request.payload.get("botId"),
-        "API",
-        target_id=text(request.payload, "appId", required=True),
-        version_id=request.payload.get("versionId"),
+        text(request.payload, "appId", required=True, limit=255),
+        "GRANT",
+    )
+
+
+@never_cache
+@api_endpoint(["GET", "POST"])
+def api_applications(request, bot_id):
+    scope = resolve_scope(request)
+    if request.method == "GET":
+        return api_access.applications(scope, bot_id)
+    return api_access.change(
+        scope,
+        bot_id,
+        text(request.payload, "appId", required=True, limit=255),
+        text(request.payload, "action", required=True, limit=16),
     )
 
 
@@ -441,28 +468,25 @@ def api_request_example(candidate):
 def api_info(request):
     bot = services.get_bot(resolve_scope(request), request.GET.get("botId"))
     app_id = text(request.GET, "appId", required="appId" in request.GET, limit=255)
+    metadata_only = request.GET.get("metadataOnly") == "true"
+    publication = api_access.for_bot(api_access.channels(), bot).select_related("candidate").first()
+    if publication is None:
+        return None
     apps = App.objects.filter(uid=request.user.pk, is_delete=0)
     if app_id:
         apps = apps.filter(app_id=app_id)
     # Retained app rows and Console publications can use different MySQL collations.
     # Compare the publication targets with bound values instead of legacy columns.
     allowed_targets = list(apps.values_list("app_id", flat=True))
-    publication = (
-        Publication.objects.filter(
-            bot_id=bot.pk,
-            channel="API",
-            active=True,
-            candidate__created_by=str(request.user.pk),
-            target_id__in=allowed_targets,
-        )
-        .select_related("candidate")
+    target_id = (
+        api_access.for_bot(api_access.grants(), bot)
+        .filter(target_id__in=allowed_targets)
         .order_by("-id")
+        .values_list("target_id", flat=True)
         .first()
     )
-    if publication is None:
-        return None
-    app = apps.filter(app_id=publication.target_id).first()
-    if app is None:
+    app = apps.filter(app_id=target_id).first() if target_id else None
+    if app is None and (app_id or not metadata_only):
         return None
     candidate = publication.candidate
     example, inputs = api_request_example(candidate)
@@ -470,11 +494,10 @@ def api_info(request):
     return {
         "botId": bot.pk,
         "botName": candidate.definition.get("botName", bot.bot_name),
-        "appName": app.app_name,
-        "appId": app.app_id,
+        **({"appName": app.app_name, "appId": app.app_id} if app else {}),
         **(
             {"appKey": app.app_key, "appSecret": app.app_secret}
-            if request.GET.get("metadataOnly") != "true"
+            if app and not metadata_only
             else {}
         ),
         "serviceUrl": f"{public_origin(request)}/{api_kind}/v1/chat/completions",
@@ -579,7 +602,7 @@ def _decide(request, approval_id, action, checked_candidate_id, comment):
             # Lock publication resource after the approval, so two decisions cannot race.
             if row.candidate_id != checked_candidate_id:
                 raise ValidationError("审批内容已变化，请重新审核")
-            services._activate(row.candidate, row.publish_type, row.target_id)
+            activate_approval(row)
             status = "APPROVED"
             row.executed_time = timezone.now()
         row.reviewer_uid = scope.uid
@@ -868,14 +891,12 @@ def workflow_publish(request):
     scope = resolve_scope(request)
     payload = request.payload
     bot = services.bind_workflow(scope, payload.get("flowId") or payload.get("workflowId"))
-    return services.submit(
-        scope,
-        bot.pk,
-        payload.get("publishType", "MARKET"),
-        target_id=payload.get("appId", ""),
-        version_id=payload.get("versionId"),
-        reason=payload.get("reason", ""),
-    )
+    channel = text(payload, "publishType").upper() or "MARKET"
+    if channel == "API" and payload.get("appId"):
+        return api_access.change(scope, bot.pk, text(payload, "appId", required=True), "GRANT")
+    if channel == "WECHAT":
+        raise ValidationError("请先完成微信授权绑定")
+    return services.submit(scope, bot.pk, channel, reason=payload.get("reason", ""))
 
 
 @api_endpoint(["POST"])
@@ -930,9 +951,17 @@ def workflow_io(request):
     if not App.objects.filter(uid=request.user.pk, app_id=app_id, is_delete=0).exists():
         raise PermissionDenied
     records = []
-    for publication in Publication.objects.filter(
-        channel="API", target_id=app_id, active=True, candidate__resource_kind="workflow"
-    ).select_related("candidate"):
+    visited = set()
+    for publication in (
+        api_access.callable_grants()
+        .filter(target_id=app_id, candidate__resource_kind="workflow")
+        .select_related("candidate")
+        .order_by("-update_time", "-id")
+    ):
+        flow_id = publication.candidate.resource_id
+        if flow_id in visited:
+            continue
+        visited.add(flow_id)
         graph = publication.candidate.definition["graph"]
         inputs, outputs = [], []
         for node in graph.get("nodes", []):
@@ -942,7 +971,7 @@ def workflow_io(request):
                 outputs = node["data"].get("inputs", [])
         records.append(
             {
-                "flowId": publication.candidate.resource_id,
+                "flowId": flow_id,
                 "botId": publication.bot_id,
                 "inputs": inputs,
                 "outputs": outputs,

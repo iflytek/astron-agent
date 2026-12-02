@@ -20,7 +20,11 @@ from astron_console.knowledge.models import Artifact
 from astron_console.resources.common import text, upstream_errors
 from astron_console.spaces.permissions import resolve_scope
 from astron_console.workflows.authorization import EXECUTE, get_workflow
-from astron_console.workflows.execution_context import cancel_root, register_agent_root
+from astron_console.workflows.execution_context import (
+    cancel_root,
+    freeze_dependencies,
+    register_agent_root,
+)
 from astron_console.workflows.lifecycle import (
     claim_run,
     conversation_messages,
@@ -123,6 +127,21 @@ def new_grant(
     )
 
 
+def current_dependencies(scope, definition, *, workflow=None):
+    approved = definition.get("executionSnapshots")
+    current = freeze_dependencies(
+        scope,
+        workflow=workflow,
+        graph=definition.get("graph") if workflow is not None else None,
+        agent_config=definition if workflow is None else None,
+    )
+    if approved is not None and any(
+        not current[kind].keys() <= approved[kind].keys() for kind in current
+    ):
+        raise PermissionDenied("当前版本包含未经发布授权的依赖，请重新发布")
+    return current
+
+
 @transaction.atomic
 def prepare_public(
     publication, caller, values, *, kind="console", app_id="", caller_space_id=None, share_id=None
@@ -170,7 +189,9 @@ def prepare_public(
             graph=candidate.definition["graph"],
             version_id=candidate.version_id,
             kind="published",
-            execution_snapshots=candidate.definition.get("executionSnapshots"),
+            execution_snapshots=current_dependencies(
+                scope, candidate.definition, workflow=workflow
+            ),
             published_history=history,
         )
         grant = new_grant(
@@ -277,6 +298,8 @@ def prepare_public(
     history = (
         super_conversations.history_for(session) if is_super else conversations.history_for(session)
     )
+    if is_super:
+        config = {**config, "memberSnapshots": super_conversations.snapshot_members(scope, config)}
     run = AgentRun.objects.create(
         **run_key,
         session=session,
@@ -304,7 +327,7 @@ def prepare_public(
     if runtime["sandbox"].get("provider") == "docker":
         runtime["sandbox"] = {"enabled": False}
     context = register_agent_root(
-        run, agent, scope, config, execution_snapshots=config.get("executionSnapshots")
+        run, agent, scope, config, execution_snapshots=current_dependencies(scope, config)
     )
     grant = new_grant(
         publication,

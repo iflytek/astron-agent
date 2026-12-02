@@ -106,8 +106,16 @@ Compose 的 `internal-credentials-init` 在 Console 启动前初始化两个沙�
 平台账号管理仅向管理员开放：沿用 `ADMIN_UID` 指定的原 UID，也接受 Django 超级用户；不会将首个注册用户自动设为管理员。平台账号保留 `config_info` 内原 JSON 配置以及 core 服务的读取契约；更新时定向失效共享文本缓存。Python 不依赖 Java 序列化缓存。空间配额可通过 `SPACE_LIMIT_{FREE|PRO|TEAM|ENTERPRISE}_{SPACE_COUNT|USER_COUNT}` 覆盖，默认值与旧 Console 相同。
 
 
+## 当前版本与发布渠道
+
+Agent 和工作流保存版本后，可在版本历史选择当前版本。工作流引用、Super Agent 成员、自动化和已启用渠道的新运行都读取当前版本。团队普通成员保存或选择会影响公开调用的版本时，审批通过后才切换。调试可使用草稿，已开始的运行及恢复使用运行快照。
+
+市场、API 和微信公众号可独立启用。发布会从已保存编辑配置创建新版本，待发布审批或公众号授权成功后生效。微信公众号从发布菜单直接绑定，无需先上架市场。工作流须提供一个文本输入才能绑定公众号。各已启用渠道共享当前版本，下架关闭对应入口。
+
+升级时，已发布资源以最近生效的发布作为初始当前版本。迁移保留既有 API 应用授权、历史版本和运行记录。
+
 ## 公开 API 运行控制
 
-应用凭据通过网关进入 Django Console，由 Console 校验应用绑定的发布版本后调用 core；不把浏览器或外部客户端直接代理到 core 控制接口。Agent 使用 `/agent/v1/chat/completions`，工作流使用 `/workflow/v1/chat/completions`。
+应用凭据通过网关进入 Django Console。Console 在验证凭据、资源授权和 API 渠道后，按资源的当前版本调用 core。应用可使用同一组凭据调用多个已授权资源。Agent 使用 `/agent/v1/chat/completions`，工作流使用 `/workflow/v1/chat/completions`。
 
 两类 API 运行均可用相同 `Authorization: Bearer API_KEY:API_SECRET` 向 `POST /workflow/v1/stop` 发送 `{"runId":"运行标识"}`。响应 `data.cancelRequested` 表示取消请求已接收；以 `data.status` 和原 SSE 终态确认执行结果。暂停工作流可向 `POST /workflow/v1/resume` 发送 `{"runId":"运行标识","content":"用户回复"}`，恢复始终返回 SSE，延续原运行和原发布版本。两个控制接口都会重新验证应用、运行归属及当前发布权限，不接受其他应用或 Console 浏览器会话的运行。完整示例见[集成指南](../../docs/zh/guide/integration.md)。

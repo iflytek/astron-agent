@@ -41,7 +41,7 @@ import {
   getAgentResources,
   listAgentVersions,
   createAgentVersion,
-  publishAgentVersion,
+  selectAgentVersion,
   getAgentMemoryConfig,
   revealAgentMemoryCredential,
   saveAgentMemoryConfig,
@@ -763,7 +763,16 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
     try {
       const version = await createAgentVersion(id);
       setVersions(current => [version, ...current]);
-      void messageApi.success('版本快照已创建');
+      setAgent(current =>
+        current
+          ? { ...current, currentVersionId: version.currentVersionId }
+          : current
+      );
+      void messageApi.success(
+        version.approvalRequired
+          ? '版本已保存并提交审批'
+          : '版本已保存并设为当前版本'
+      );
     } catch (reason) {
       setError(errorText(reason));
     } finally {
@@ -968,6 +977,12 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
               }
               onSaveVersion={() => void saveVersion()}
               onPublishingChange={setBusy}
+              onPublished={currentVersionId => {
+                setAgent(current =>
+                  current ? { ...current, currentVersionId } : current
+                );
+                setVersionsRevision(value => value + 1);
+              }}
             />
           )}
         </div>
@@ -1280,8 +1295,10 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
             <section className="agents-panel agent-versions-page">
               <div className="agent-page-heading">
                 <div>
-                  <h2>版本快照</h2>
-                  <p>保存某一刻的配置，用于稳定引用和发布。</p>
+                  <h2>版本历史</h2>
+                  <p>
+                    引用和已发布渠道使用当前版本。已发布的团队资源可能需要审批。
+                  </p>
                 </div>
                 <Button
                   icon={<PlusOutlined />}
@@ -1293,7 +1310,7 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
                   }
                   onClick={() => void saveVersion()}
                 >
-                  创建快照
+                  保存版本
                 </Button>
               </div>
               {versionsError && (
@@ -1318,7 +1335,7 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
                     const definition = (version.definition ||
                       {}) as Partial<AgentDefinition>;
                     const current =
-                      Number(version.id) === agent.publishedVersionId;
+                      Number(version.id) === agent.currentVersionId;
                     const created = version.createTime
                       ? new Date(String(version.createTime))
                       : null;
@@ -1338,7 +1355,7 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
                             </strong>
                             {current && (
                               <span className="agent-version-current">
-                                工作流引用中
+                                当前版本
                               </span>
                             )}
                             <small>{date}</small>
@@ -1378,20 +1395,19 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
                             onClick={() => {
                               setBusy(true);
                               setError('');
-                              void publishAgentVersion(id, Number(version.id))
-                                .then(async result => {
+                              void selectAgentVersion(id, Number(version.id))
+                                .then(result => {
                                   void messageApi.success(
                                     result.approvalRequired
-                                      ? '已提交发布审批'
-                                      : `已将版本 ${version.id} 设为工作流引用版本`
+                                      ? '已提交版本切换审批'
+                                      : '当前版本已更新'
                                   );
-                                  const latest = await getAgent(id);
                                   setAgent(previous =>
                                     previous
                                       ? {
                                           ...previous,
-                                          publishedVersionId:
-                                            latest.publishedVersionId,
+                                          currentVersionId:
+                                            result.currentVersionId,
                                         }
                                       : previous
                                   );
@@ -1400,7 +1416,7 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
                                 .finally(() => setBusy(false));
                             }}
                           >
-                            {current ? '当前引用版本' : '用于工作流引用'}
+                            {current ? '当前版本' : '设为当前版本'}
                           </Button>
                         </div>
                       </details>
@@ -1411,8 +1427,8 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
                 !versionsError && (
                   <div className="agent-page-empty">
                     <HistoryOutlined />
-                    <h3>还没有版本快照</h3>
-                    <p>应用配置后，创建首个快照以保留当前版本。</p>
+                    <h3>还没有已保存的版本</h3>
+                    <p>保存第一个版本后，其他资源即可引用此 Agent。</p>
                   </div>
                 )
               )}

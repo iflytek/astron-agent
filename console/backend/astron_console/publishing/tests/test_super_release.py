@@ -6,12 +6,12 @@ from django.test import TestCase, override_settings
 from django.urls import include, path
 
 from astron_console.accounts.models import User, UserProfile
-from astron_console.agents.definitions import READ, WRITE
+from astron_console.agents.definitions import READ, WRITE, definition
 from astron_console.agents.models import Agent, AgentState, AgentVersion
 from astron_console.agents.super_definitions import SUPER_AGENT_VERSION
 from astron_console.channels.models import WechatAuthorization
 from astron_console.knowledge.models import Document, Repo
-from astron_console.publishing import services, super_release
+from astron_console.publishing import public_runtime, services, super_release
 from astron_console.publishing.models import App, Approval, Publication
 from astron_console.resources.models import Model
 from astron_console.spaces.models import Space, SpaceMember, SpacePermission
@@ -34,6 +34,7 @@ class SuperReleaseTests(TestCase):
         self.member = Agent.objects.create(
             uid=self.owner.pk, bot_name="Researcher", model_id=self.model.pk, prompt="first"
         )
+        self.save_member_version()
         self.bot = Agent.objects.create(
             uid=self.owner.pk,
             bot_name="Research router",
@@ -44,6 +45,21 @@ class SuperReleaseTests(TestCase):
             agent_id=self.bot.pk,
             config={"members": [{"agentId": self.member.pk, "responsibility": "Research"}]},
         )
+
+    def save_member_version(self):
+        version = AgentVersion.objects.create(
+            agent_id=self.member.pk,
+            definition=definition(self.member),
+            created_by=self.owner.pk,
+        )
+        AgentState.objects.update_or_create(
+            agent_id=self.member.pk, defaults={"current_version_id": version.pk}
+        )
+
+    def test_cannot_publish_with_unsaved_member(self):
+        AgentState.objects.filter(agent_id=self.member.pk).update(current_version_id=None)
+        with self.assertRaisesMessage(ValidationError, "尚无当前版本"):
+            services.submit(self.scope, self.bot.pk, "MARKET")
 
     def create_model(self, name="Test model"):
         return Model.objects.create(
@@ -117,7 +133,7 @@ class SuperReleaseTests(TestCase):
         services.submit(self.scope, self.bot.pk, "MARKET")
         services.submit(self.scope, self.bot.pk, "API", target_id="one")
         services.submit(self.scope, self.bot.pk, "API", target_id="two")
-        self.assertFalse(AgentVersion.objects.filter(agent_id=self.member.pk).exists())
+        self.assertEqual(AgentVersion.objects.filter(agent_id=self.member.pk).count(), 1)
         market = self.client.get("/bot/page", {"resourceKind": "super-agent"}).json()["data"]
         self.assertEqual(
             [(row["resourceKind"], row["version"]) for row in market["records"]],
@@ -147,6 +163,10 @@ class SuperReleaseTests(TestCase):
         allowed = publication.candidate.definition["memberAccess"][str(self.member.pk)]
         self.member.prompt = "latest ordinary agent prompt"
         self.member.save(update_fields=["prompt"])
+        self.assertEqual(
+            super_release.member_definition(self.scope, self.member.pk)["prompt"], "first"
+        )
+        self.save_member_version()
         frozen = super_release.member_definition(self.scope, self.member.pk)
         self.assertEqual(frozen["prompt"], self.member.prompt)
         self.assertEqual(
@@ -155,6 +175,7 @@ class SuperReleaseTests(TestCase):
         )
         self.member.model_id = self.create_model("unapproved").pk
         self.member.save(update_fields=["model_id"])
+        self.save_member_version()
         frozen = super_release.member_definition(self.scope, self.member.pk)
         with self.assertRaises(PermissionDenied):
             super_release.authorized_member(self.scope, frozen, allowed)
@@ -163,9 +184,24 @@ class SuperReleaseTests(TestCase):
         self.assertFalse(detail["publications"][0]["memberStatus"][0]["available"])
         self.assertNotIn("memberAccess", detail["publications"][0])
 
+    def test_public_run_pins_its_member_version_before_streaming(self):
+        services.submit(self.scope, self.bot.pk, "MARKET")
+        market = services.require_publication(bot_id=self.bot.pk)
+        run, _, _ = public_runtime.prepare_public(market, self.owner.pk, {"message": "run"})
+        first = run.definition["memberSnapshots"][str(self.member.pk)]
+        self.member.prompt = "another saved version"
+        self.member.save(update_fields=["prompt"])
+        self.save_member_version()
+        latest, _, _ = public_runtime.prepare_public(market, self.owner.pk, {"message": "run"})
+        second = latest.definition["memberSnapshots"][str(self.member.pk)]
+        self.assertEqual(first["definition"]["prompt"], "first")
+        self.assertEqual(second["definition"]["prompt"], self.member.prompt)
+        self.assertNotEqual(first["versionId"], second["versionId"])
+
     def test_publication_checks_members_searchable_knowledge(self):
         repo = Repo.objects.create(user_id=self.owner.pk, core_repo_id="knowledge")
-        AgentState.objects.create(agent_id=self.member.pk, config={"repoIds": [repo.pk]})
+        AgentState.objects.filter(agent_id=self.member.pk).update(config={"repoIds": [repo.pk]})
+        self.save_member_version()
         with self.assertRaisesMessage(ValidationError, "知识库没有可检索的已启用文档"):
             services.submit(self.scope, self.bot.pk, "MARKET")
         self.assertFalse(Publication.objects.exists())
@@ -193,18 +229,27 @@ class SuperReleaseTests(TestCase):
         Agent.objects.filter(pk__in=[self.member.pk, self.bot.pk]).update(space_id=space.pk)
         Model.objects.filter(pk=self.model.pk).update(space_id=space.pk)
         scope = ResourceScope(member.pk, space.pk, None)
-        result = services.submit(scope, self.bot.pk, "INTERNAL")
+        result = services.submit(scope, self.bot.pk, "MARKET")
         approval = Approval.objects.get(pk=result["approvalId"])
         self.assertFalse(Publication.objects.exists())
-        self.assertEqual(services.submit(scope, self.bot.pk, "INTERNAL"), result)
+        self.assertEqual(services.submit(scope, self.bot.pk, "MARKET"), result)
         self.bot.bot_name = "unsent change"
         self.bot.save(update_fields=["bot_name"])
         with self.assertRaisesMessage(ValidationError, "请撤回原申请后重新提交"):
-            services.submit(scope, self.bot.pk, "INTERNAL")
+            services.submit(scope, self.bot.pk, "MARKET")
+        original_version = AgentState.objects.get(agent_id=self.member.pk).current_version_id
         other_model = self.create_model("not approved")
         Model.objects.filter(pk=other_model.pk).update(space_id=space.pk)
         self.member.model_id = other_model.pk
         self.member.save(update_fields=["model_id"])
+        version = AgentVersion.objects.create(
+            agent_id=self.member.pk, definition=definition(self.member), created_by=member.pk
+        )
+        requested = services.select_current(scope, self.member.pk, version.pk)
+        self.assertTrue(requested["approvalRequired"])
+        self.assertEqual(requested["currentVersionId"], original_version)
+        # Simulate a version promoted by another authorized operation before review.
+        AgentState.objects.filter(agent_id=self.member.pk).update(current_version_id=version.pk)
         url = f"/publish/approvals/{approval.pk}/approve"
         headers = {"HTTP_SPACE_ID": str(space.pk)}
         response = self.client.post(url, {}, content_type="application/json", **headers)
@@ -212,10 +257,12 @@ class SuperReleaseTests(TestCase):
         self.assertFalse(Publication.objects.exists())
         self.member.model_id = self.model.pk
         self.member.save(update_fields=["model_id"])
+        AgentState.objects.filter(agent_id=self.member.pk).update(
+            current_version_id=original_version
+        )
         response = self.client.post(url, {}, content_type="application/json", **headers)
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(
             Publication.objects.get().candidate.definition["botName"], "Research router"
         )
-        with self.assertRaises(Http404):
-            services.require_publication(bot_id=self.bot.pk)
+        self.assertTrue(services.require_publication(bot_id=self.bot.pk).active)

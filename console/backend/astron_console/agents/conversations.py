@@ -15,6 +15,7 @@ from django.http import Http404, StreamingHttpResponse
 from django.utils import timezone
 
 from astron_console.http import api_endpoint
+from astron_console.resources.common import number
 
 from .conversation_models import AgentFile, AgentRun, AgentSession
 from .definitions import definition, get_agent, resolve_version
@@ -244,14 +245,23 @@ def prepare(request, agent_id, session_id):
         or (not target and len(question) > 32000)
     ):
         raise ValidationError("问题不能为空或超过32000字符")
-    version_id = values.get("versionId")
-    if session.kind == "debug" and version_id is not None:
+    requested_version = values.get("versionId")
+    if session.kind == "debug" and requested_version is not None:
         raise ValidationError("调试会话只使用当前草稿")
-    config = (
-        resolve_version(scope, agent.pk, version_id)["definition"]
-        if version_id
-        else definition(agent)
-    )
+    execution_snapshots = None
+    if target and target.definition:
+        from astron_console.workflows.models import ExecutionContext
+
+        config, version_id = target.definition, target.version_id
+        previous = ExecutionContext.objects.filter(pk=target.pk).first()
+        execution_snapshots = previous.snapshots if previous else None
+    elif session.kind == "debug":
+        config, version_id = definition(agent), None
+    else:
+        resolved = resolve_version(scope, agent.pk)
+        config, version_id = resolved["definition"], resolved["versionId"]
+    if requested_version is not None and number(requested_version) != version_id:
+        raise ValidationError("该运行使用的版本不可更改")
     runtime = resolve_resources(scope, config)
     frozen = snapshot_references(scope, config)
     ids = [f["id"] for f in target.files] if target else values.get("files", [])
@@ -323,7 +333,9 @@ def prepare(request, agent_id, session_id):
     }
     from astron_console.workflows.execution_context import register_agent_root
 
-    payload["meta_data"]["console_context"] = register_agent_root(run, agent, scope, frozen)
+    payload["meta_data"]["console_context"] = register_agent_root(
+        run, agent, scope, frozen, execution_snapshots=execution_snapshots
+    )
     return run, payload, agent, scope
 
 

@@ -26,10 +26,12 @@ export function ApiCallGuide({
   return (
     <section className={styles.guide} aria-label="API 调用方式">
       <Descriptions column={1} size="small">
-        <Descriptions.Item label="目标应用">
-          {info.appName} ({info.appId})
-        </Descriptions.Item>
-        <Descriptions.Item label="发布版本">
+        {info.appId && (
+          <Descriptions.Item label="授权应用">
+            {info.appName} ({info.appId})
+          </Descriptions.Item>
+        )}
+        <Descriptions.Item label="当前版本">
           #{info.versionId}
         </Descriptions.Item>
         <Descriptions.Item label="请求地址">
@@ -37,8 +39,8 @@ export function ApiCallGuide({
         </Descriptions.Item>
       </Descriptions>
       <p>
-        从<a href="/management/app">应用与密钥</a>复制目标应用的 API Key 和 API
-        Secret，替换命令中的占位符，然后在服务端运行。
+        从<a href="/management/app">应用与密钥</a>复制已授权应用的 API Key 和
+        API Secret，替换命令中的占位符，然后在服务端运行。
       </p>
       <div className={styles.example}>
         <Typography.Text
@@ -93,7 +95,7 @@ export function ApiCallGuide({
 
 export interface ApiCallTarget {
   botId: string | number;
-  appId: string;
+  appId?: string;
 }
 
 export function ApiCallDialog({
@@ -152,14 +154,19 @@ export function ApiCallDialog({
         />
       )}
       {!loading && !error && !info && (
-        <Alert
-          type="info"
-          showIcon
-          message="此应用没有可查看的已发布版本"
-          description="发布生效后，绑定应用的所有者可查看调用方式。"
-        />
+        <Alert type="info" showIcon message="API 尚未发布或当前无法查看" />
       )}
-      {info && <ApiCallGuide info={info} />}
+      {info && (
+        <>
+          <ApiCallGuide info={info} />
+          <Button
+            type="link"
+            href={`/management/release?bot=${botId}&channel=API`}
+          >
+            管理应用授权
+          </Button>
+        </>
+      )}
     </Modal>
   );
 }

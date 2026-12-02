@@ -51,7 +51,10 @@ export default function AppListPage(): ReactElement {
           </Button>
         </div>
       </header>
-      <p>应用密钥用于调用已绑定的 Agent 和工作流。请仅在服务端保存密钥。</p>
+      <p>
+        一组应用密钥可调用多个已授权的 Agent
+        和工作流。请在发布管理中为应用授权，并在服务端保存密钥。
+      </p>
       {error && (
         <Alert
           type="error"
@@ -80,7 +83,7 @@ export default function AppListPage(): ReactElement {
             ) : error ? (
               '应用未能加载，请重试。'
             ) : (
-              <Empty description="暂无应用，创建应用后即可绑定发布版本。" />
+              <Empty description="暂无应用。创建应用后，可在发布管理中为它授权。" />
             ),
           }}
           scroll={{ x: 1000 }}

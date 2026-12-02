@@ -12,7 +12,7 @@ from django.utils import timezone
 from astron_console.agents.definitions import resolve_version
 from astron_console.agents.resource_resolution import reference, refs
 
-from .authorization import EXECUTE, active_scope, get_workflow
+from .authorization import EXECUTE, active_scope, current_workflow_version, get_workflow
 from .models import ExecutionContext, WorkflowRun, WorkflowVersion
 
 MAX_DEPTH = 12
@@ -48,6 +48,18 @@ def require_agent_reference(node):
 
 def workflow_reference(value):
     return reference(value, "flowId", "flow_id", "workflowId")
+
+
+def validate_current_references(scope, graph):
+    """Reject selected resources that cannot be referenced by a new workflow."""
+    for node in graph_nodes(graph):
+        kind = node.get("id", "").split("::")[0]
+        params = (node.get("data") or {}).get("nodeParam") or {}
+        if kind == "agent" and params.get("agentId"):
+            resolve_version(scope, require_agent_reference(node))
+        elif kind == "flow" and params.get("flowId"):
+            workflow = get_workflow(scope, params["flowId"], EXECUTE)
+            current_workflow_version(workflow)
 
 
 def select_graph(workflow, version=None):
@@ -96,8 +108,15 @@ def freeze_dependencies(
             raise ValidationError("执行依赖超过100项")
         seen_flows.add(key)
         fixed = snapshots["workflows"].get(key)
-        current = fixed["graph"] if fixed else freeze_graph(scope, selected or row.data)
-        snapshots["workflows"].setdefault(key, {"graph": current, "version_id": None})
+        if fixed:
+            current = fixed["graph"]
+        elif selected is not None:
+            current = selected
+            snapshots["workflows"][key] = {"graph": current, "version_id": None}
+        else:
+            version = current_workflow_version(row)
+            current = freeze_graph(scope, version.data)
+            snapshots["workflows"][key] = {"graph": current, "version_id": version.pk}
         for node in graph_nodes(current):
             param = (node.get("data") or {}).get("nodeParam") or {}
             kind = node.get("id", "").split("::")[0]

@@ -9,7 +9,8 @@ from django.utils import timezone
 from astron_console.accounts.models import User, UserProfile
 from astron_console.agents import conversations, super_conversations
 from astron_console.agents.conversation_models import AgentRun, AgentSession
-from astron_console.agents.models import Agent, AgentState
+from astron_console.agents.definitions import definition
+from astron_console.agents.models import Agent, AgentState, AgentVersion
 from astron_console.agents.super_definitions import SUPER_AGENT_VERSION
 from astron_console.publishing import public_runtime, services
 from astron_console.publishing.models import Publication
@@ -46,8 +47,21 @@ class SuperConversationTests(TransactionTestCase):
             agent_id=self.manager.pk,
             config={"members": [{"agentId": self.worker.pk, "responsibility": "Research"}]},
         )
-        self.session = AgentSession.objects.create(agent_id=self.manager.pk, uid=self.user.pk)
+        self.save_member_version(self.worker)
+        self.session = AgentSession.objects.create(
+            agent_id=self.manager.pk, uid=self.user.pk, kind="debug"
+        )
         self.upstream_calls = []
+
+    def save_member_version(self, member):
+        version = AgentVersion.objects.create(
+            agent_id=member.pk,
+            definition=definition(member),
+            created_by=self.user.pk,
+        )
+        AgentState.objects.update_or_create(
+            agent_id=member.pk, defaults={"current_version_id": version.pk}
+        )
 
     def endpoint(self):
         return f"/super-agents/{self.manager.pk}/sessions/{self.session.pk}/stream"
@@ -118,6 +132,7 @@ class SuperConversationTests(TransactionTestCase):
         state = AgentState.objects.get(agent_id=self.manager.pk)
         state.config["members"].append({"agentId": member.pk, "responsibility": name})
         state.save(update_fields=["config"])
+        self.save_member_version(member)
         return member
 
     def test_latest_configuration_no_router_tools_and_duplicate_request(self):
@@ -126,6 +141,7 @@ class SuperConversationTests(TransactionTestCase):
             self.assertIn("Initial instruction", first)
             self.worker.prompt = "Latest saved instruction"
             self.worker.save(update_fields=["prompt"])
+            self.save_member_version(self.worker)
             self.assertIn("Latest saved instruction", self.turn("second"))
             self.assertIn("Initial instruction", self.turn("first"))
             self.assertEqual(upstream.call_count, 6)
@@ -437,6 +453,7 @@ class SuperConversationTests(TransactionTestCase):
         publication = Publication.objects.get(pk=result["publicationId"])
         self.worker.prompt = "Latest channel reply"
         self.worker.save(update_fields=["prompt"])
+        self.save_member_version(self.worker)
         prepared = public_runtime.prepare_public(publication, self.user.pk, {"message": "Research"})
 
         async def events():

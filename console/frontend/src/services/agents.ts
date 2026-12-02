@@ -25,7 +25,7 @@ export interface AgentDefinition {
   readonly legacyDatasetIds?: string[];
   maxLoopCount: number;
   revision?: number;
-  publishedVersionId?: number | null;
+  currentVersionId?: number | null;
   readonly configuredMcpCount?: number;
   promptType?: number;
   promptSections?: Array<{ key: string; value: string }>;
@@ -133,6 +133,7 @@ export const listAgents = (params?: {
   category?: number | string | null;
   page?: number;
   pageSize?: number;
+  referenceable?: boolean;
 }) =>
   http.get<unknown, { records: AgentDefinition[]; total: number }>('/agents', {
     params: {
@@ -141,6 +142,7 @@ export const listAgents = (params?: {
       favorite: params?.favorite || undefined,
       page: params?.page,
       pageSize: params?.pageSize,
+      referenceable: params?.referenceable || undefined,
     },
   });
 
@@ -165,7 +167,13 @@ export const listAgentVersions = (id: number | string) =>
   http.get<unknown, Array<Record<string, unknown>>>(`/agents/${id}/versions`);
 
 export const createAgentVersion = (id: number | string) =>
-  http.post<unknown, Record<string, unknown>>(`/agents/${id}/versions`);
+  http.post<
+    unknown,
+    Record<string, unknown> & {
+      currentVersionId?: number | null;
+      approvalRequired?: boolean;
+    }
+  >(`/agents/${id}/versions`);
 
 export const getAgentResources = (id: number | string) =>
   http.get<unknown, AgentResourceOptions>(`/agents/${id}/resources`);
@@ -340,8 +348,8 @@ export const streamAgentRun = async (
   );
 };
 
-export const publishAgentVersion = (id: number | string, versionId: number) =>
-  http.put<unknown, { approvalRequired?: boolean }>(
-    `/agents/${id}/published-version`,
-    { versionId }
-  );
+export const selectAgentVersion = (id: number | string, versionId: number) =>
+  http.put<
+    unknown,
+    { approvalRequired?: boolean; currentVersionId?: number | null }
+  >(`/agents/${id}/current-version`, { versionId });
