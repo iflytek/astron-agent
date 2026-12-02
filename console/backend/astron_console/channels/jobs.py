@@ -12,7 +12,7 @@ from django.utils import timezone
 from astron_console.resources.common import UpstreamError
 
 from . import clients, wechat
-from .models import VoiceTask, WebhookEvent, WechatAuthorization, WechatBinding, WechatChat
+from .models import VoiceTask, WebhookEvent, WechatAuthorization, WechatChat
 
 log = logging.getLogger(__name__)
 
@@ -35,23 +35,16 @@ def claim():
 def require_channel(row):
     from astron_console.publishing.public_runtime import frozen_channel_publication
 
+    if not WebhookEvent.objects.filter(pk=row.pk, status="running").exists():
+        raise PermissionDenied
     if row.candidate_id is None:
         raise ValidationError("消息缺少可验证的接收时发布快照")
     publication = frozen_channel_publication(row.publication_id, row.candidate_id)
-    if (
-        publication.channel != "WECHAT"
-        or publication.target_id != row.appid
-        or not WechatAuthorization.objects.filter(
-            appid=row.appid,
-            publication_id=publication.pk,
-        )
+    wechat.require_active_binding(publication, row.appid)
+    if not (
+        WechatAuthorization.objects.filter(appid=row.appid, publication_id=publication.pk)
         .exclude(status="revoked")
         .exists()
-        or not WechatBinding.objects.filter(
-            appid=row.appid,
-            bot_id=publication.bot_id,
-            status=1,
-        ).exists()
     ):
         raise PermissionDenied
 
@@ -59,6 +52,7 @@ def require_channel(row):
 def perform(row):
     from astron_console.publishing.public_runtime import execute_channel
 
+    processing_status = "running"
     try:
         require_channel(row)
         subject = f"wechat:{row.appid}:{row.payload['openid']}"
@@ -69,6 +63,7 @@ def perform(row):
                 row.payload["text"],
                 subject,
                 candidate_id=row.candidate_id,
+                request_id=row.pk,
             )
         )
         WechatChat.objects.create(
@@ -80,12 +75,15 @@ def perform(row):
             sid=row.pk,
         )
         require_channel(row)
+        token = wechat.authorizer_token(row.appid)
+        require_channel(row)
         # A timeout after this state is ambiguous. Never automatically resend a
         # customer-service message or rerun tools on worker restart.
-        row.status = "sending"
-        row.updated_at = timezone.now()
-        row.save(update_fields=["status", "updated_at"])
-        token = wechat.authorizer_token(row.appid)
+        if not WebhookEvent.objects.filter(pk=row.pk, status=processing_status).update(
+            status="sending", updated_at=timezone.now()
+        ):
+            return
+        processing_status = "sending"
         # WeChat text payloads have a 2048-byte limit; preserve full answer in history.
         text = answer.encode()[:2000].decode(errors="ignore")
         clients.send_customer_message(token, row.payload["openid"], text)
@@ -98,11 +96,12 @@ def perform(row):
             else "渠道授权或输入已失效"
         )
     except Exception as exc:
-        row.error = "渠道投递结果待核验" if row.status == "sending" else "渠道执行失败"
-        row.status = "unknown" if row.status == "sending" else "failed"
+        row.error = "渠道投递结果待核验" if processing_status == "sending" else "渠道执行失败"
+        row.status = "unknown" if processing_status == "sending" else "failed"
         log.warning("Channel job failed event=%s type=%s", row.pk, type(exc).__name__)
-    row.updated_at = timezone.now()
-    row.save(update_fields=["status", "error", "updated_at"])
+    WebhookEvent.objects.filter(pk=row.pk, status=processing_status).update(
+        status=row.status, error=row.error, updated_at=timezone.now()
+    )
 
 
 def reap_abandoned():

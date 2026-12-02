@@ -5,6 +5,7 @@ import importlib
 import json
 from datetime import timedelta
 from io import BytesIO
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
@@ -277,19 +278,31 @@ class ChannelTests(TestCase):
         auth, pub = self.bind()
         market = services.activate(pub.candidate, "MARKET")
         self.push(self.text_message())
+        event = jobs.claim()
+        self.push(self.text_message(msgid="456"))
         wechat.revoke(auth.appid)
         pub.refresh_from_db()
         self.assertFalse(pub.active)
-        self.assertEqual(self.push(self.text_message(msgid="456")).status_code, 403)
+        self.assertEqual(self.push(self.text_message(msgid="789")).status_code, 403)
         self.assertTrue(Publication.objects.get(pk=market.pk).active)
         self.assertIsNotNone(AgentState.objects.get(agent_id=self.bot.pk).published_version_id)
-        event = jobs.claim()
+        # Reauthorization can reactivate the same publication ID.
+        renewed = services.activate(pub.candidate, "WECHAT", target_id=auth.appid)
+        self.assertEqual(renewed.pk, pub.pk)
+        auth.refresh_from_db()
+        auth.status = "bound"
+        auth.save(update_fields=["status"])
+        WechatBinding.objects.create(
+            appid=auth.appid, bot_id=self.bot.pk, uid=self.owner.pk, status=1
+        )
         with patch(
             "astron_console.publishing.public_runtime.execute_channel", new_callable=AsyncMock
         ) as execute:
             jobs.perform(event)
             execute.assert_not_called()
         self.assertEqual(WebhookEvent.objects.get(pk=event.pk).status, "failed")
+        self.assertEqual(WebhookEvent.objects.filter(status="failed").count(), 2)
+        self.assertIsNone(jobs.claim())
 
     def test_revoke_restores_remaining_channel_version_pointer(self):
         auth, publication = self.bind()
@@ -306,6 +319,21 @@ class ChannelTests(TestCase):
             AgentState.objects.get(agent_id=self.bot.pk).published_version_id,
             market.candidate.version_id,
         )
+
+    def test_revoke_from_publish_panel_matches_the_selected_bot(self):
+        auth, publication = self.bind()
+        other_bot = Agent.objects.create(
+            uid=self.owner.pk, bot_name="other", model_id=self.model.pk
+        )
+        for bot_id, expected_status in ((other_bot.pk, 400), (self.bot.pk, 200)):
+            response = self.client.delete(
+                "/api/wx/binding",
+                {"appid": auth.appid, "botId": bot_id},
+                content_type="application/json",
+            )
+            self.assertEqual(response.status_code, expected_status, response.content)
+            publication.refresh_from_db()
+            self.assertEqual(publication.active, bot_id == other_bot.pk)
 
     def test_job_subject_and_unknown_send_are_not_replayed(self):
         self.bind()
@@ -326,8 +354,28 @@ class ChannelTests(TestCase):
             ("wechat:wxaccount:openid", "hello", "wechat:wxaccount:openid"),
         )
         self.assertEqual(WebhookEvent.objects.get(pk=event.pk).status, "unknown")
-        self.assertEqual(execute.call_args.kwargs, {"candidate_id": event.candidate_id})
+        self.assertEqual(
+            execute.call_args.kwargs, {"candidate_id": event.candidate_id, "request_id": event.pk}
+        )
         self.assertIsNone(jobs.claim())
+
+    def test_token_failure_before_sending_is_a_failed_delivery(self):
+        self.bind()
+        self.push(self.text_message())
+        event = jobs.claim()
+        with (
+            patch(
+                "astron_console.publishing.public_runtime.execute_channel",
+                new_callable=AsyncMock,
+                return_value="answer",
+            ),
+            patch.object(wechat, "authorizer_token", side_effect=UpstreamError("timeout")),
+            patch.object(clients, "send_customer_message") as send,
+        ):
+            jobs.perform(event)
+        send.assert_not_called()
+        event.refresh_from_db()
+        self.assertEqual(event.status, "failed")
 
     def test_queued_message_uses_receipt_candidate_after_republication(self):
         auth, publication = self.bind()
@@ -359,7 +407,9 @@ class ChannelTests(TestCase):
             patch.object(clients, "send_customer_message"),
         ):
             jobs.perform(event)
-        self.assertEqual(execute.call_args.kwargs, {"candidate_id": received_candidate})
+        self.assertEqual(
+            execute.call_args.kwargs, {"candidate_id": received_candidate, "request_id": event.pk}
+        )
         self.assertEqual(WebhookEvent.objects.get(pk=event.pk).status, "done")
 
     def test_unpinned_old_event_and_changed_authorization_cannot_run(self):
@@ -431,6 +481,62 @@ class ChannelTests(TestCase):
         self.assertEqual(pub.candidate_id, old_candidate)
         self.assertTrue(pub.active)
         self.assertEqual(WechatAuthorization.objects.get(pk=auth.pk).status, "unknown")
+
+    def test_incompatible_workflow_is_rejected_before_requesting_authorization(self):
+        start = {"id": "node-start::start", "data": {"outputs": []}}
+        candidate = SimpleNamespace(
+            resource_kind="workflow", definition={"graph": {"nodes": [start]}}
+        )
+        with (
+            patch.object(services, "create_candidate", return_value=candidate),
+            patch.object(wechat, "access_token") as token,
+        ):
+            response = self.write("/api/wx/auth-url", {"botId": self.bot.pk, "appid": "wxaccount"})
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertEqual(response.json()["message"], "微信工作流需要一个文本输入")
+        token.assert_not_called()
+        self.assertFalse(WechatAuthorization.objects.exists())
+
+    def test_rebinding_refreshes_the_previous_bots_published_version(self):
+        auth, previous = self.bind()
+        self.push(self.text_message())
+        self.bot.prompt = "market version"
+        self.bot.save()
+        market = services.activate(services.create_candidate(self.scope, self.bot.pk), "MARKET")
+        services.activate(previous.candidate, "WECHAT", target_id=auth.appid)
+        self.assertEqual(
+            AgentState.objects.get(agent_id=self.bot.pk).published_version_id,
+            previous.candidate.version_id,
+        )
+        new_bot = Agent.objects.create(
+            uid=self.owner.pk, bot_name="new application", model_id=self.model.pk
+        )
+        auth.candidate_id = services.create_candidate(self.scope, new_bot.pk).pk
+        auth.status = "pending"
+        auth.save()
+        with (
+            patch.object(wechat, "access_token", return_value="component"),
+            patch.object(
+                clients,
+                "query_authorizer",
+                return_value={
+                    "authorizer_appid": auth.appid,
+                    "authorizer_access_token": "access",
+                    "authorizer_refresh_token": "refresh",
+                },
+            ),
+            patch.object(clients, "authorizer_identity", return_value=auth.receiver_id),
+        ):
+            response = self.write("/api/wx/authCallback", {"state": auth.state, "authCode": "code"})
+        self.assertEqual(response.status_code, 200, response.content)
+        previous.refresh_from_db()
+        self.assertFalse(previous.active)
+        self.assertEqual(
+            AgentState.objects.get(agent_id=self.bot.pk).published_version_id,
+            market.candidate.version_id,
+        )
+        self.assertEqual(WechatBinding.objects.get(appid=auth.appid, status=1).bot_id, new_bot.pk)
+        self.assertEqual(WebhookEvent.objects.get().status, "failed")
 
     def test_authorization_success_encrypted_credentials_and_single_use_state(self):
         auth, pub = self.bind()

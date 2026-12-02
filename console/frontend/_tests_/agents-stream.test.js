@@ -281,12 +281,18 @@ function runEventsHarness() {
   const { RunEvents } = load('pages/agents/conversation.tsx', {
     react: React,
     'react/jsx-runtime': jsxRuntime,
+    '@/components/markdown-render': ({ content }) =>
+      React.createElement('p', null, content),
     '@ant-design/icons': {
+      UserOutlined: () => React.createElement('span'),
       LoadingOutlined: ({ spin }) =>
         React.createElement('span', { 'data-loading': String(spin) }),
     },
   });
-  return run => renderToStaticMarkup(React.createElement(RunEvents, { run }));
+  return (run, answer) =>
+    renderToStaticMarkup(
+      React.createElement(RunEvents, { run, agentName: '测试 Agent' }, answer)
+    );
 }
 
 const toolEvent = () => ({
@@ -308,6 +314,7 @@ test('tool traces show real names and request/response with a spinner only while
   let run = reduceRun(initial(), toolEvent());
   const active = render(run);
   assert.equal(active.split('Thinking').length - 1, 1);
+  assert.match(active, /<strong class="agent-sr-only">测试 Agent<\/strong>/);
   assert.match(active, /data-loading="true"/);
   assert.match(active, /run_command/);
   assert.match(active, /REQUEST/);
@@ -419,4 +426,51 @@ test('legacy tool results remain readable without fabricated request data', () =
   assert.match(markup, /此记录未保存请求参数/);
   assert.match(markup, /&lt;output&gt;Found&lt;\/output&gt;/);
   assert.doesNotMatch(markup, /<output>|data-loading/);
+});
+
+test('steering messages sit between collapsible assistant traces and outside answer cards', () => {
+  const render = runEventsHarness();
+  const markup = render(
+    {
+      ...initial(),
+      events: [
+        toolEvent(),
+        {
+          type: 'steering',
+          data: {
+            id: 'first',
+            message: '昨天的吧',
+            previousAnswer: '最初的回答',
+          },
+        },
+        { type: 'tool', data: { name: 'web_search' } },
+        { type: 'steering', data: { id: 'second', message: '只保留三条' } },
+      ],
+      pendingSteering: [{ id: 'third', message: '加上来源' }],
+    },
+    React.createElement('p', null, '更新后的回答')
+  );
+  assert.equal(
+    markup.match(/<strong class="agent-sr-only">测试 Agent<\/strong>/g)?.length,
+    3
+  );
+  assert.equal(
+    markup.match(
+      /<details class="agent-tool-trace"><summary class="agent-run-progress">Thinking/g
+    )?.length,
+    2
+  );
+  assert.match(
+    markup,
+    /最初的回答<\/p><\/details><\/div><\/div><\/div><div class="agents-question-row agent-steering-message">/
+  );
+  assert.match(
+    markup,
+    /昨天的吧[\s\S]*web_search[\s\S]*只保留三条[\s\S]*更新后的回答[\s\S]*加上来源/
+  );
+  assert.match(
+    markup,
+    /更新后的回答<\/p><\/div><\/div><\/div><div class="agents-question-row agent-steering-message">/
+  );
+  assert.match(markup, /等待接收指令/);
 });

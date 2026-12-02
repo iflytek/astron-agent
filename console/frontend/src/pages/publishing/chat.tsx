@@ -11,13 +11,16 @@ import {
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { v4 as uuid } from 'uuid';
 import agentAvatar from '@/assets/imgs/avatars/agent-chat-avatar.svg';
+import superAgentAvatar from '@/assets/imgs/avatars/super-agent-avatar.svg';
 import AgentComposer from '@/pages/agents/composer';
 import { errorText } from '@/pages/agents/errors';
 import { statusText } from '@/pages/agents/run-state';
 import MarkdownRender from '@/components/markdown-render';
+import SuperAgentAnswers from '@/components/super-agent-answers';
 import WorkflowInputs from '@/components/workflow/drawer/chat-debugger/components/chat-input';
 import { FlowTextArea } from '@/components/workflow/ui';
 import type { StartNodeType } from '@/components/workflow/types';
+import type { RoutingMessage } from '@/services/super-agents';
 import http, { getLanguageCode, downloadFileWithHeaders } from '@/utils/http';
 import { fetchSseWithContext } from '@/utils/sse-request';
 import useSpaceStore from '@/store/space-store';
@@ -28,7 +31,7 @@ import styles from './index.module.scss';
 interface Detail {
   name: string;
   description: string;
-  kind: 'agent' | 'workflow';
+  kind: 'agent' | 'workflow' | 'super-agent';
   prologue: string;
   supportUpload: boolean;
   inputs: (Pick<
@@ -52,6 +55,8 @@ interface Run {
   status: string;
   files?: PublishedFile[];
   interrupt?: Interrupt | null;
+  progress?: string;
+  routingMessages?: RoutingMessage[];
 }
 
 interface Interrupt {
@@ -145,6 +150,8 @@ function PublishedConversation({
   detail: Detail;
 }) {
   const workflow = detail.kind === 'workflow';
+  const superAgent = detail.kind === 'super-agent';
+  const botAvatar = superAgent ? superAgentAvatar : agentAvatar;
   const emptyParams = () =>
     detail.inputs.map(({ allowedFileType, ...input }) => {
       const fileType =
@@ -177,6 +184,11 @@ function PublishedConversation({
   const alive = useRef(true);
   const stopRequested = useRef(false);
   const runId = useRef('');
+  const attemptedTurn = useRef<{
+    session: string;
+    message: string;
+    requestId: string;
+  }>();
   const fileInput = useRef<HTMLInputElement>(null);
   const messageList = useRef<HTMLDivElement>(null);
   const followsLatest = useRef(true);
@@ -231,6 +243,45 @@ function PublishedConversation({
       active = false;
     };
   }, [botId, shareKey, revision]);
+
+  useEffect(() => {
+    if (!superAgent || !running || busy || !latest?.id) return;
+    const controller = new AbortController();
+    let polling = false;
+    const timer = window.setInterval(() => {
+      if (polling) return;
+      polling = true;
+      void http
+        .get<unknown, Run[]>(`/published/${botId}/history`, {
+          params: { shareKey },
+          signal: controller.signal,
+        })
+        .then(rows => {
+          if (controller.signal.aborted) return;
+          setHistory(rows);
+          if (
+            rows.some(
+              run =>
+                run.id === latest.id &&
+                run.status !== 'running' &&
+                run.status !== 'resuming'
+            )
+          ) {
+            setCurrent(previous =>
+              previous?.id === latest.id ? undefined : previous
+            );
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          polling = false;
+        });
+    }, 2500);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [botId, busy, latest?.id, running, shareKey, superAgent]);
 
   useEffect(() => {
     if (messageList.current && followsLatest.current) {
@@ -299,6 +350,15 @@ function PublishedConversation({
       return;
     }
 
+    let requestId: string | undefined;
+    if (superAgent && typeof question === 'string') {
+      const previous = attemptedTurn.current;
+      requestId =
+        previous?.session === session && previous.message === question
+          ? previous.requestId
+          : uuid();
+      attemptedTurn.current = { session, message: question, requestId };
+    }
     const abort = new AbortController();
     controller.current = abort;
     stopRequested.current = false;
@@ -323,6 +383,7 @@ function PublishedConversation({
               : question,
             answer: '',
             status: 'running',
+            progress: superAgent ? '正在分配任务' : undefined,
             files,
           }
     );
@@ -355,7 +416,12 @@ function PublishedConversation({
               : {
                   ...(workflow
                     ? { inputs: question }
-                    : { message: question, files: files.map(file => file.id) }),
+                    : {
+                        message: question,
+                        ...(superAgent
+                          ? { requestId }
+                          : { files: files.map(file => file.id) }),
+                      }),
                   sessionId: session,
                   shareKey,
                 }
@@ -402,6 +468,7 @@ function PublishedConversation({
             }
             if (event.event === 'end' || event.event === 'run-end') {
               ended = true;
+              attemptedTurn.current = undefined;
               setCurrent(
                 previous =>
                   previous && {
@@ -414,6 +481,47 @@ function PublishedConversation({
                       data.status === 'paused' ? pendingInterrupt : null,
                   }
               );
+              return;
+            }
+            if (superAgent && event.event === 'routingMessage') {
+              const { id, content } = data;
+              if (typeof id === 'string' && typeof content === 'string') {
+                setCurrent(previous => {
+                  if (
+                    !previous ||
+                    previous.routingMessages?.some(message => message.id === id)
+                  )
+                    return previous;
+                  return {
+                    ...previous,
+                    routingMessages: [
+                      ...(previous.routingMessages || []),
+                      { id, content },
+                    ],
+                  };
+                });
+              }
+              return;
+            }
+            if (
+              superAgent &&
+              (event.event === 'stage' || event.event === 'progress')
+            ) {
+              setCurrent(previous => {
+                if (!previous) return previous;
+                if (data.stage === 'summarizing')
+                  return { ...previous, progress: '正在整理结果' };
+                if (data.stage === 'replanning')
+                  return { ...previous, progress: '正在评估成员结果' };
+                if (typeof data.count === 'number' && data.count > 0)
+                  return {
+                    ...previous,
+                    progress: '已分配 ' + data.count + ' 项任务',
+                  };
+                if (data.stage === 'executing')
+                  return { ...previous, progress: '正在等待成员结果' };
+                return previous;
+              });
               return;
             }
             if (event.event === 'error' || Number(data.code)) {
@@ -614,7 +722,7 @@ function PublishedConversation({
       >
         <div className="agent-chat-identity">
           {!workflow && (
-            <img src={agentAvatar} alt="" className="agent-chat-avatar" />
+            <img src={botAvatar} alt="" className="agent-chat-avatar" />
           )}
           <h2 title={detail.name}>{detail.name}</h2>
         </div>
@@ -689,7 +797,7 @@ function PublishedConversation({
                     : 'agent-conversation-welcome'
                 }
               >
-                {!workflow && <img src={agentAvatar} alt="" />}
+                {!workflow && <img src={botAvatar} alt="" />}
                 <strong>{detail.name}</strong>
                 {(detail.prologue || detail.description) && (
                   <MarkdownRender
@@ -720,30 +828,36 @@ function PublishedConversation({
                   {!workflow && (
                     <img
                       className="agent-message-avatar"
-                      src={agentAvatar}
+                      src={botAvatar}
                       alt=""
                     />
                   )}
                   <div className="agents-answer-content">
                     <div className="agents-answer">
-                      {run.answer && (
-                        <MarkdownRender
-                          content={run.answer}
-                          isSending={busy && run === latest}
-                        />
-                      )}
+                      <SuperAgentAnswers
+                        messages={run.routingMessages}
+                        answer={run.answer}
+                        isSending={busy && run === latest}
+                      />
                       {run.files
                         ?.filter(file => file.direction === 'output')
                         .map(file => (
                           <Attachment key={file.id} file={file} />
                         ))}
                       {run.status !== 'completed' && (
-                        <span className={`agents-status ${run.status}`}>
+                        <span
+                          role="status"
+                          className={`agents-status ${run.status}`}
+                        >
                           {run.status === 'paused'
                             ? '等待补充输入'
-                            : statusText[
-                                run.status as keyof typeof statusText
-                              ] || run.status}
+                            : run.status === 'partial'
+                              ? '部分完成'
+                              : run.status === 'running' && run.progress
+                                ? run.progress
+                                : statusText[
+                                    run.status as keyof typeof statusText
+                                  ] || run.status}
                         </span>
                       )}
                     </div>

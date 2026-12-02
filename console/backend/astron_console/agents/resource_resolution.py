@@ -119,17 +119,21 @@ def skill_payload(row, packages):
     }
 
 
-def resolve_resources(scope, definition, *, runtime=True):
-    if runtime and definition.get("legacyDatasetIds"):
+def resolve_resources(scope, definition, *, runtime=True, check_ready=False):
+    """Check execution prerequisites without constructing runtime payloads when requested."""
+    require_ready = runtime or check_ready
+    if require_ready and definition.get("legacyDatasetIds"):
         raise ValidationError("旧个人Spark数据集尚未接入统一执行，原配置已保留；请重新选择知识库")
     model_id = definition.get("modelId")
     model = None
     if model_id not in (None, "", 0):
         query = scoped(Model.objects.filter(is_deleted=False), scope, "ModelController_list_POST")
         model = select(query, model_id)
-        if runtime and (not model.enable or not model.api_key or not model.url):
-            raise ValidationError("模型未启用或配置不完整")
-    elif runtime:
+        if require_ready:
+            if not model.enable or not model.api_key or not model.url:
+                raise ValidationError("模型未启用或配置不完整")
+            provider = normalize_provider(model.provider)
+    elif require_ready:
         # Do not silently switch a retained Agent to a different model.
         raise ValidationError("请为Agent选择已授权的模型")
     plugin = {
@@ -145,18 +149,19 @@ def resolve_resources(scope, definition, *, runtime=True):
         query = tool_query(scope)
         for value in tools:
             row = select_tool(query, value)
-            if runtime:
+            if require_ready:
                 if not row.tool_id or not row.version:
                     raise ValidationError("工具缺少已同步版本")
-                if row.tool_tag == tavily.TAG:
+                token = (
+                    tavily.key_from_schema(parsed(row.schema))
+                    if row.tool_tag == tavily.TAG
+                    else None
+                )
+                if runtime and token:
                     plugin.setdefault("tavily", []).append(
-                        {
-                            "tool_id": row.tool_id,
-                            "version": row.version,
-                            "api_key": tavily.key_from_schema(parsed(row.schema)),
-                        }
+                        {"tool_id": row.tool_id, "version": row.version, "api_key": token}
                     )
-                else:
+                elif runtime:
                     plugin["tools"].append({"tool_id": row.tool_id, "version": row.version})
     mcp = refs(definition.get("mcpServerIds"))
     if mcp:
@@ -165,10 +170,12 @@ def resolve_resources(scope, definition, *, runtime=True):
         )
         for value in mcp:
             row = select(query, value, "mcpId", "mcp_id", remote="mcp_id")
-            if runtime:
+            if require_ready:
                 if not row.sort_link:
                     raise ValidationError("MCP尚未配置服务地址")
-                plugin["mcp_server_urls"].append(http_url(row.sort_link))
+                url = http_url(row.sort_link)
+                if runtime:
+                    plugin["mcp_server_urls"].append(url)
     # Retained direct MCP endpoints are resolved only from an authorized definition.
     for value in refs(definition.get("mcpServerUrls")):
         if not isinstance(value, str):
@@ -183,16 +190,24 @@ def resolve_resources(scope, definition, *, runtime=True):
         if runtime:
             packages = SkillPackages(query)
             plugin["skills"] = [skill_payload(row, packages) for row in rows]
+        elif check_ready:
+            packages = SkillPackages(query)
+            for row in rows:
+                validate_skill_package(row, packages.resources(row))
     repos = refs(definition.get("repoIds"))
     if repos:
         query = repo_query(scope)
         for value in repos:
             row = select(query, value, "repoId")
-            if runtime:
-                docs = Document.objects.filter(repo_id=row.pk, enabled=1)
-                ids = [value for value in docs.values_list("uuid", flat=True) if value]
-                if not row.core_repo_id or not ids:
+            if require_ready:
+                docs = Document.objects.filter(
+                    repo_id=row.pk, enabled=1, uuid__isnull=False
+                ).exclude(uuid="")
+                ids = list(docs.values_list("uuid", flat=True)) if runtime else []
+                has_documents = bool(ids) if runtime else docs.exists()
+                if not row.core_repo_id or not has_documents:
                     raise ValidationError("知识库没有可检索的已启用文档")
+            if runtime:
                 plugin["knowledge"].append(
                     {
                         "name": row.name or str(row.pk),
@@ -223,7 +238,7 @@ def resolve_resources(scope, definition, *, runtime=True):
         return {}
     return {
         "model_config": {
-            "provider": normalize_provider(model.provider),
+            "provider": provider,
             "domain": model.domain,
             "api": model.url,
             "api_key": model.api_key,
@@ -300,12 +315,12 @@ def resources(request, agent_id):
     return result
 
 
-def snapshot_references(scope, definition):
+def snapshot_references(scope, definition, *, adopt_legacy_mcp=True, check_ready=False):
     """Freeze only authorized references; expiring URLs and runtime credentials stay out."""
     result = dict(definition)
     if result.get("legacyDatasetIds"):
         raise ValidationError("旧个人Spark数据集尚未接入统一执行，原配置已保留；请重新选择知识库")
-    resolve_resources(scope, result, runtime=False)
+    resolve_resources(scope, result, runtime=False, check_ready=check_ready)
     result["tools"] = [select_tool(tool_query(scope), x).pk for x in refs(result.get("tools"))]
     skill_query = scope_queryset(SkillFile.objects.filter(deleted=False), scope)
     result["skills"] = [row.pk for row in skill_rows(skill_query, refs(result.get("skills")))]
@@ -320,6 +335,8 @@ def snapshot_references(scope, definition):
     for url in refs(result.get("mcpServerUrls")):
         row = query.filter(sort_link=url).first()
         if row is None:
+            if not adopt_legacy_mcp:
+                raise PermissionDenied("MCP 服务未在本空间登记")
             # Adopt the retained direct endpoint as a scoped resource, without changing
             # the original Agent's configuration or publishing any credentials.
             row = McpConfig.objects.create(

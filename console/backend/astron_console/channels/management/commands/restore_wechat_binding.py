@@ -11,6 +11,7 @@ from django.utils import timezone
 from astron_console.channels import clients, wechat
 from astron_console.channels.models import WechatAuthorization, WechatBinding, WechatRecord
 from astron_console.publishing.models import LegacyPublicationIssue, PublicationCandidate
+from astron_console.publishing.public_runtime import wechat_workflow_input
 from astron_console.publishing.services import (
     _activate,
     assert_direct_publish,
@@ -54,6 +55,7 @@ class Command(BaseCommand):
         try:
             scope = candidate_scope(candidate)
             assert_direct_publish(scope)
+            wechat_workflow_input(candidate)
             validate_candidate_engine(candidate)
             # Importing a refresh token alone is insufficient. Both the token and the
             # platform account identity must still be accepted by WeChat.

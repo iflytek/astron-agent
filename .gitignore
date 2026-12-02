@@ -254,3 +254,6 @@ console/backend/*.sqlite3
 /PRODUCT.md
 /DESIGN.md
 /.impeccable/
+
+# Local Stitch design intermediates
+.stitch/

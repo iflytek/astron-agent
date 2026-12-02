@@ -10,7 +10,7 @@ from django.db import transaction
 from django.http import Http404, JsonResponse, StreamingHttpResponse
 from django.views.decorators.csrf import csrf_exempt
 
-from astron_console.agents import conversations
+from astron_console.agents import conversations, super_conversations
 from astron_console.agents.definitions import effective_definition
 from astron_console.agents.models import Agent, AgentFile, AgentRun, AgentSession
 from astron_console.agents.resource_resolution import resolve_resources
@@ -34,6 +34,7 @@ from . import tenant
 from .models import Publication, PublicationCandidate, PublicRunGrant, ShareRecord
 from .runtime_authorization import check_grant, memory_scope
 from .services import candidate_scope, require_publication, require_share, validate_candidate
+from .super_release import SUPER_AGENT_KIND
 
 
 def external_uid(kind, namespace, subject):
@@ -52,10 +53,32 @@ def browser_publication(request, bot_id):
     return publication, share.pk if share else None
 
 
+def workflow_inputs(config):
+    inputs = []
+    for node in config["graph"].get("nodes", []):
+        if not str(node.get("id", "")).startswith("node-start::"):
+            continue
+        for item in node.get("data", {}).get("outputs", []):
+            schema = item.get("schema") or {}
+            default = schema.get("default")
+            inputs.append(
+                {
+                    "name": item["name"],
+                    "type": schema.get("type", "string"),
+                    "description": item.get("description")
+                    or (default if isinstance(default, str) else ""),
+                    "required": bool(item.get("required", False)),
+                    "allowedFileType": item.get("allowedFileType") or [],
+                    "fileType": item.get("fileType"),
+                }
+            )
+    return inputs
+
+
 def public_data(publication):
     candidate = publication.candidate
     config = candidate.definition
-    result = {
+    return {
         "id": publication.bot_id,
         "publicationId": publication.pk,
         "kind": candidate.resource_kind,
@@ -64,27 +87,8 @@ def public_data(publication):
         "avatar": config.get("avatar", ""),
         "prologue": config.get("prologue", ""),
         "supportUpload": candidate.resource_kind == "agent",
-        "inputs": [],
+        "inputs": workflow_inputs(config) if candidate.resource_kind == "workflow" else [],
     }
-    if candidate.resource_kind == "workflow":
-        for node in config["graph"].get("nodes", []):
-            if str(node.get("id", "")).startswith("node-start::"):
-                for item in node.get("data", {}).get("outputs", []):
-                    schema = item.get("schema") or {}
-                    result["inputs"].append(
-                        {
-                            "name": item["name"],
-                            "type": schema.get("type", "string"),
-                            "description": item.get("description")
-                            or (
-                                schema["default"] if isinstance(schema.get("default"), str) else ""
-                            ),
-                            "required": bool(item.get("required", False)),
-                            "allowedFileType": item.get("allowedFileType") or [],
-                            "fileType": item.get("fileType"),
-                        }
-                    )
-    return result
 
 
 @api_endpoint(["GET"])
@@ -125,7 +129,15 @@ def prepare_public(
 ):
     candidate = publication.candidate
     scope = candidate_scope(candidate)
+    is_super = candidate.resource_kind == SUPER_AGENT_KIND
+    request_id = text(values, "requestId", limit=128) if is_super else ""
     session_id = values.get("sessionId") or uuid.uuid4().hex
+    if request_id and not values.get("sessionId"):
+        session_id = hashlib.sha256(
+            json.dumps(
+                [publication.pk, caller, caller_space_id, kind, app_id, share_id, request_id]
+            ).encode()
+        ).hexdigest()
     if not isinstance(session_id, str) or len(session_id) > 96:
         raise ValidationError("会话标识无效")
     # A session key is an opaque client correlation identifier, never an identity credential.
@@ -176,13 +188,16 @@ def prepare_public(
         return run, grant, None
     question = text(values, "message", required=True, limit=32000)
     agent = Agent.objects.get(pk=candidate.bot_id, is_delete=0)
-    config = effective_definition(candidate.definition)
-    runtime = resolve_resources(scope, config)
-    if runtime["sandbox"].get("provider") == "docker":
-        runtime["sandbox"] = {"enabled": False}
+    config = candidate.definition if is_super else effective_definition(candidate.definition)
     from .public_files import authorize_inputs, file_data
 
-    uploads = authorize_inputs(publication, caller, caller_space_id, values.get("files", []))
+    if is_super and values.get("files"):
+        raise ValidationError("Super Agent 当前仅接受文本")
+    uploads = (
+        []
+        if is_super
+        else authorize_inputs(publication, caller, caller_space_id, values.get("files", []))
+    )
     content = conversations.input_content(question, uploads)
     if len(content) > 200000:
         raise ValidationError("输入总长度超过200000字符")
@@ -194,6 +209,8 @@ def prepare_public(
         publication_id=publication.pk,
         app_id=app_id,
     ).first()
+    if is_super and existing and existing.share_id != share_id:
+        raise PermissionDenied
     session = None
     if existing:
         session = (
@@ -201,6 +218,35 @@ def prepare_public(
             .filter(pk=session_id, kind="published", deleted=False)
             .first()
         )
+    if session is None:
+        if request_id:
+            # Serialize first use of the same correlation key and recheck after the lock.
+            Publication.objects.select_for_update().get(pk=publication.pk)
+            match = (
+                AgentSession.objects.select_for_update()
+                .filter(
+                    pk=session_id,
+                    kind="published",
+                    deleted=False,
+                    uid=caller,
+                    agent_id=agent.pk,
+                    space_id=caller_space_id,
+                )
+                .first()
+            )
+            if (
+                match is not None
+                and PublicRunGrant.objects.filter(
+                    publication=publication,
+                    caller_uid=caller,
+                    caller_space_id=caller_space_id,
+                    identity_kind=kind,
+                    session_id=session_id,
+                    app_id=app_id,
+                    share_id=share_id,
+                ).exists()
+            ):
+                session = match
     if session is None:
         # Never reuse someone else's session, including a colliding caller-supplied ID.
         if AgentSession.objects.filter(pk=session_id).exists():
@@ -214,10 +260,25 @@ def prepare_public(
             title=question[:80],
         )
     conversations.recover_interrupted(session)
+    run_key = {}
+    if request_id:
+        run_key["pk"] = hashlib.sha256(f"{session.pk}\0{request_id}".encode()).hexdigest()
+        prior = AgentRun.objects.filter(pk=run_key["pk"], session=session).first()
+        if prior:
+            if prior.question != question:
+                raise ValidationError("请求标识已用于另一条消息")
+            if prior.status == "running":
+                raise ValidationError("此请求仍在生成，请刷新会话查看")
+            grant = PublicRunGrant.objects.select_related("candidate").get(run_id=prior.pk)
+            check_grant(grant)
+            return prior, grant, ()
     if session.active_run_id:
         raise ValidationError("当前会话仍在生成")
-    history = conversations.history_for(session)
+    history = (
+        super_conversations.history_for(session) if is_super else conversations.history_for(session)
+    )
     run = AgentRun.objects.create(
+        **run_key,
         session=session,
         question=question,
         definition=config,
@@ -226,6 +287,22 @@ def prepare_public(
     )
     session.active_run_id = run.pk
     session.save(update_fields=["active_run_id"])
+    if is_super:
+        grant = new_grant(
+            publication,
+            run.pk,
+            run.pk,
+            caller,
+            kind=kind,
+            app_id=app_id,
+            session_id=session_id,
+            caller_space_id=caller_space_id,
+            share_id=share_id,
+        )
+        return run, grant, (scope, agent, config, history)
+    runtime = resolve_resources(scope, config)
+    if runtime["sandbox"].get("provider") == "docker":
+        runtime["sandbox"] = {"enabled": False}
     context = register_agent_root(
         run, agent, scope, config, execution_snapshots=config.get("executionSnapshots")
     )
@@ -264,8 +341,32 @@ def prepare_public(
     return run, grant, (payload, agent, subject_scope)
 
 
+async def public_super_stream(run, data):
+    from contextlib import aclosing
+
+    count = 0
+    source = (
+        super_conversations.stream_turn(run, *data) if data else super_conversations.replay(run)
+    )
+    async with aclosing(source) as events:
+        async for item in events:
+            if item.startswith("event: memberActivity\n"):
+                continue
+            if item.startswith("event: dispatch\n"):
+                data_line = next(
+                    line[6:] for line in item.splitlines() if line.startswith("data: ")
+                )
+                if json.loads(data_line)["status"] == "queued":
+                    count += 1
+                    yield conversations.sse("progress", {"count": count})
+                continue
+            yield item
+
+
 def source_for(prepared):
-    run, _, agent_data = prepared
+    run, grant, agent_data = prepared
+    if grant.candidate.resource_kind == SUPER_AGENT_KIND:
+        return public_super_stream(run, agent_data)
     if agent_data is None:
         return stream_run(run)
     payload, agent, scope = agent_data
@@ -275,6 +376,8 @@ def source_for(prepared):
 async def api_source(prepared):
     run, _, agent_data = prepared
     async for event in source_for(prepared):
+        if event.startswith("event: routingMessage\n"):
+            continue
         if agent_data is None or event.startswith(":"):
             yield event
             continue
@@ -305,19 +408,23 @@ async def api_source(prepared):
                 + "\n\n"
             )
         elif event_type == "end":
+            succeeded = value["status"] in {"completed", "partial"}
             yield (
                 "data: "
                 + json.dumps(
                     {
                         "id": run.pk,
-                        "code": 0 if value["status"] == "completed" else 500,
+                        "code": 0 if succeeded else 500,
+                        **(
+                            {"status": value["status"]}
+                            if prepared[1].candidate.resource_kind == SUPER_AGENT_KIND
+                            else {}
+                        ),
                         "choices": [
                             {
                                 "index": 0,
                                 "delta": {},
-                                "finish_reason": "stop"
-                                if value["status"] == "completed"
-                                else "error",
+                                "finish_reason": "stop" if succeeded else "error",
                             }
                         ],
                     }
@@ -334,7 +441,7 @@ async def completed_response(prepared):
     run = prepared[0]
     await sync_to_async(run.refresh_from_db)()
     content = run.answer if isinstance(run, AgentRun) else run.output
-    succeeded = run.status == "completed"
+    succeeded = run.status in {"completed", "partial"}
     return JsonResponse(
         {
             "id": run.pk,
@@ -402,7 +509,8 @@ def api_publication(request, resource_kind):
         channel="API",
         app_id=app.app_id,
     )
-    if publication.candidate.resource_kind != resource_kind:
+    allowed = {"agent", SUPER_AGENT_KIND} if resource_kind == "agent" else {resource_kind}
+    if publication.candidate.resource_kind not in allowed:
         raise PermissionDenied
     subject = values.get("user", values.get("uid", "default"))
     return app, publication, external_uid("api", app.app_id, subject)
@@ -445,6 +553,12 @@ def agent_api(request):
 
 def grant_run(grant):
     check_grant(grant)
+    if grant.candidate.resource_kind == SUPER_AGENT_KIND:
+        run = AgentRun.objects.select_related("session").get(pk=grant.run_id)
+        if run.status == "running":
+            conversations.recover_interrupted(run.session)
+            run.refresh_from_db()
+        return run
     if grant.candidate.resource_kind == "agent":
         return AgentRun.objects.get(pk=grant.run_id)
     return reconcile(WorkflowRun.objects.get(pk=grant.run_id))
@@ -526,7 +640,10 @@ def control_grant(grant, action, values):
         response["X-Accel-Buffering"] = "no"
         return response
     if action == "stop":
-        cancel_root(grant.root_id)
+        if grant.candidate.resource_kind == SUPER_AGENT_KIND:
+            AgentRun.objects.filter(pk=run.pk, status="running").update(cancel_requested=True)
+        else:
+            cancel_root(grant.root_id)
         run.refresh_from_db()
         return {"id": run.pk, "status": run.status, "cancelRequested": True}
     raise Http404
@@ -593,7 +710,7 @@ def published_control(request, run_id, action):
 def published_history(request, bot_id):
     from .public_files import file_data, hide_workflow_file_references
 
-    publication, _ = browser_publication(request, bot_id)
+    publication, share_id = browser_publication(request, bot_id)
     scope = resolve_scope(request)
     grants = PublicRunGrant.objects.filter(
         publication=publication,
@@ -601,6 +718,8 @@ def published_history(request, bot_id):
         caller_space_id=scope.space_id,
         identity_kind="console",
     )
+    if publication.candidate.resource_kind == SUPER_AGENT_KIND:
+        grants = grants.filter(share_id=share_id)
     session_id = request.GET.get("sessionId")
     if session_id:
         grants = grants.filter(session_id=session_id)
@@ -636,6 +755,15 @@ def published_history(request, bot_id):
                 if isinstance(run, AgentRun)
                 else hide_workflow_file_references(run.inputs),
                 "answer": workflow_output(run),
+                **(
+                    {
+                        "routingMessages": [
+                            item["data"] for item in run.events if item["type"] == "routingMessage"
+                        ]
+                    }
+                    if grant.candidate.resource_kind == SUPER_AGENT_KIND
+                    else {}
+                ),
                 "status": run.status,
                 "interrupt": workflow_interrupt(run),
                 "files": artifacts,
@@ -662,8 +790,17 @@ def frozen_channel_publication(publication_id, candidate_id):
     return publication
 
 
+def wechat_workflow_input(candidate):
+    if candidate.resource_kind != "workflow":
+        return None
+    inputs = workflow_inputs(candidate.definition)
+    if len(inputs) != 1 or inputs[0]["type"] != "string" or not inputs[0]["name"]:
+        raise ValidationError("微信工作流需要一个文本输入")
+    return inputs[0]["name"]
+
+
 async def execute_channel(
-    publication_id, external_subject, text, conversation_key, *, candidate_id
+    publication_id, external_subject, text, conversation_key, *, candidate_id, request_id=None
 ):
     publication = await sync_to_async(frozen_channel_publication)(publication_id, candidate_id)
     caller = external_uid("wechat", publication.target_id, external_subject)
@@ -671,16 +808,21 @@ async def execute_channel(
         f"{publication.pk}\0{caller}\0{conversation_key}".encode()
     ).hexdigest()
     values = {"message": text, "sessionId": session_id}
-    if publication.candidate.resource_kind == "workflow":
-        inputs = public_data(publication)["inputs"]
-        if len(inputs) != 1 or inputs[0]["type"] != "string":
-            raise ValidationError("微信工作流需要一个文本输入")
-        values["inputs"] = {inputs[0]["name"]: text}
+    if request_id is not None:
+        values["requestId"] = request_id
+    input_name = wechat_workflow_input(publication.candidate)
+    if input_name is not None:
+        values["inputs"] = {input_name: text}
     prepared = await sync_to_async(prepare_public)(publication, caller, values, kind="wechat")
     async for _ in source_for(prepared):
         pass
     run = prepared[0]
     await sync_to_async(run.refresh_from_db)()
+    if publication.candidate.resource_kind == SUPER_AGENT_KIND:
+        if run.status in {"completed", "partial"}:
+            return run.answer
+        if run.status in {"failed", "interrupted"}:
+            return run.answer or "本轮任务未完成，请补充信息或稍后再试。"
     if run.status != "completed":
         raise ValidationError("渠道执行未成功完成")
     return run.answer if isinstance(run, AgentRun) else run.output

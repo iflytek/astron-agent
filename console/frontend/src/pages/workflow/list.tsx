@@ -188,6 +188,7 @@ export default function WorkflowList(): ReactElement {
           >
             工作流
           </Link>
+          <Link to="/space/super-agents">Super Agent</Link>
         </nav>
         <div className={styles.toolbar}>
           <div className={`${styles.actions} ${styles.searchActions}`}>

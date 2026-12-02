@@ -48,33 +48,37 @@ function directoryColumns(
       title: '名称',
       dataIndex: 'path',
       render: (path: string): ReactElement => (
-        <span className="flex items-start gap-2 break-all" title={path}>
-          <FileOutlined className="mt-1 shrink-0" />
-          {path}
-        </span>
+        <div
+          className="flex w-full min-w-0 items-start gap-2 whitespace-normal break-all leading-5"
+          title={path}
+        >
+          <FileOutlined className="mt-0.5 shrink-0 text-[#607089]" />
+          <span className="min-w-0 flex-1 break-all">{path}</span>
+        </div>
       ),
     },
     {
       title: '大小',
       dataIndex: 'size',
-      width: 100,
+      width: 92,
       responsive: ['sm'],
-      className: 'tabular-nums',
+      className: 'tabular-nums whitespace-nowrap',
       render: (size: number): string => formatFileSize(size),
     },
     {
       title: '修改时间',
       dataIndex: 'modifiedAt',
-      width: 185,
+      width: 192,
       responsive: ['md'],
-      className: 'tabular-nums',
+      className: 'tabular-nums whitespace-nowrap',
       render: (value: string): string =>
         value ? new Date(value).toLocaleString() : '—',
     },
     {
       title: '操作',
       key: 'action',
-      width: remove ? 120 : 104,
+      width: remove ? 136 : 88,
+      className: 'whitespace-nowrap',
       render: (_, entry): ReactElement => (
         <div className="flex items-center gap-2">
           <Button
@@ -131,11 +135,23 @@ async function removeFile(
 export default function SandboxFileBrowser({
   kind,
   id,
-}: Resource): ReactElement {
-  return <DirectoryBrowser key={kind + ':' + id} kind={kind} id={id} />;
+  readOnly,
+}: Resource & { readOnly?: boolean }): ReactElement {
+  return (
+    <DirectoryBrowser
+      key={kind + ':' + id}
+      kind={kind}
+      id={id}
+      readOnly={readOnly}
+    />
+  );
 }
 
-function DirectoryBrowser({ kind, id }: Resource): ReactElement {
+function DirectoryBrowser({
+  kind,
+  id,
+  readOnly,
+}: Resource & { readOnly?: boolean }): ReactElement {
   const [notify, messageHolder] = message.useMessage();
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState<DirectoryState>({ status: 'loading' });
@@ -299,7 +315,7 @@ function DirectoryBrowser({ kind, id }: Resource): ReactElement {
             size="small"
             columns={directoryColumns(
               entry => downloadSandboxFile(kind, id, entry),
-              listing.canDelete
+              listing.canDelete && !readOnly
                 ? (entry): Promise<void> =>
                     removeFile({ kind, id }, entry, notify, refresh)
                 : undefined

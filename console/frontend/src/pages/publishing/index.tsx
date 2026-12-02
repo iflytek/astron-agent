@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Alert, Button, Drawer, Input, Modal, Select, Spin, Tag } from 'antd';
+import { useSearchParams } from 'react-router-dom';
+import type { Member } from '@/services/super-agents';
 import {
   SearchOutlined,
   ReloadOutlined,
@@ -25,18 +27,21 @@ interface Publication {
   targetId: string;
   versionId: number;
   hasFrozenDependencies?: boolean;
+  memberStatus?: Member[];
 }
 interface Bot {
   botId: number | null;
   botName: string;
   botDesc: string;
-  resourceKind: 'agent' | 'workflow';
+  resourceKind: 'agent' | 'workflow' | 'super-agent';
   resourceId: string;
   workflowId?: number;
   avatar?: string;
   publications: Publication[];
   pendingApprovals: { id: number; publish_type: string; target_id: string }[];
   legacyPublicationNeedsReview?: boolean;
+  members?: Member[];
+  revision?: number;
 }
 interface Version {
   id: number;
@@ -52,6 +57,11 @@ const channelName = (channel: string): string =>
   ({ MARKET: '市场', API: 'API', INTERNAL: '内部调用', WECHAT: '微信' })[
     channel
   ] || channel;
+const resourceNames: Record<Bot['resourceKind'], string> = {
+  agent: 'Agent',
+  workflow: '工作流',
+  'super-agent': 'Super Agent',
+};
 const resourceKey = (bot: Bot): string =>
   `${bot.resourceKind}:${bot.resourceId}`;
 
@@ -134,7 +144,10 @@ function ReleaseDetails({
         onChanged();
       }
     } catch (reason) {
-      if (mounted.current) setError(errorText(reason));
+      if (mounted.current) {
+        setError(errorText(reason));
+        if (bot.resourceKind === 'super-agent') setRevision(value => value + 1);
+      }
     } finally {
       submitting.current = false;
       if (mounted.current) setBusy(false);
@@ -142,7 +155,7 @@ function ReleaseDetails({
   };
   const confirm = (
     title: string,
-    content: string,
+    content: ReactNode,
     operation: () => Promise<void>,
     danger = false
   ) => {
@@ -155,6 +168,7 @@ function ReleaseDetails({
       onOk: () => (mounted.current ? act(operation) : undefined),
     });
   };
+  const superAgent = bot.resourceKind === 'super-agent';
   const market = bot.publications.some(pub => pub.channel === 'MARKET');
   const target = channel === 'API' ? appId : '';
   const pending = bot.pendingApprovals.some(
@@ -172,14 +186,16 @@ function ReleaseDetails({
   return (
     <div className={styles.detail}>
       <div className={styles.objectHeading}>
-        <Tag>{bot.resourceKind === 'workflow' ? '工作流' : 'Agent'}</Tag>
+        <Tag>{resourceNames[bot.resourceKind]}</Tag>
         <p>{bot.botDesc || '暂无描述'}</p>
         <Button
           type="link"
           href={
             bot.resourceKind === 'workflow'
               ? `/work_flow/${bot.workflowId}/arrange`
-              : `/space/config/${bot.botId}/base`
+              : superAgent
+                ? `/space/super-agents/${bot.botId}/config`
+                : `/space/config/${bot.botId}/base`
           }
         >
           前往编辑器 <ArrowRightOutlined />
@@ -190,7 +206,7 @@ function ReleaseDetails({
           type={detailTab === 'channels' ? 'primary' : 'text'}
           onClick={() => setDetailTab('channels')}
         >
-          渠道与版本
+          {superAgent ? '发布渠道' : '渠道与版本'}
         </Button>
         <Button
           type={detailTab === 'analytics' ? 'primary' : 'text'}
@@ -237,10 +253,25 @@ function ReleaseDetails({
             />
           )}
           <section className={styles.detailSection}>
-            <h2>发布新版本</h2>
+            <h2>{superAgent ? '发布已保存的配置' : '发布新版本'}</h2>
             <p className={styles.hint}>
-              每个渠道独立使用发布快照。编辑草稿不会更新线上版本。
+              {superAgent
+                ? '各渠道独立更新 Super Agent 配置。每次请求使用成员 Agent 最新已保存且有权执行的配置。'
+                : '每个渠道独立使用发布快照。编辑草稿不会更新线上版本。'}
             </p>
+            {superAgent && !!bot.members?.length && (
+              <ul className={styles.releaseMembers} aria-label="已保存的成员">
+                {bot.members.map(member => (
+                  <li key={member.agentId}>
+                    <strong>{member.name}</strong>
+                    <span>{member.responsibility || '待填写分工'}</span>
+                    {!member.available && (
+                      <span>{member.unavailableReason || '成员不可用'}</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
             {loading && (
               <div role="status">
                 <Spin size="small" /> 正在读取版本与应用…
@@ -260,31 +291,36 @@ function ReleaseDetails({
                   options={[
                     { value: 'MARKET', label: '市场 · 对话与分享' },
                     { value: 'API', label: 'API · 应用调用' },
+                    ...(superAgent
+                      ? [{ value: 'INTERNAL', label: '内部调用' }]
+                      : []),
                   ]}
                 />
               </label>
-              <label>
-                版本来源
-                <Select
-                  aria-label="版本来源"
-                  disabled={busy || loading || !!loadError}
-                  value={versionId}
-                  onChange={value => {
-                    setVersionId(value);
-                    setSelectedVersion(
-                      versionOptions.find(row => row.id === value) || null
-                    );
-                  }}
-                  options={[
-                    { value: 'draft', label: '当前已保存草稿（创建新版本）' },
-                    ...versionOptions.map(row => ({
-                      value: row.id,
-                      label: `${row.name} · #${row.id}`,
-                    })),
-                  ]}
-                />
-              </label>
-              {(preparation?.versions.total || 0) > 20 && (
+              {!superAgent && (
+                <label>
+                  版本来源
+                  <Select
+                    aria-label="版本来源"
+                    disabled={busy || loading || !!loadError}
+                    value={versionId}
+                    onChange={value => {
+                      setVersionId(value);
+                      setSelectedVersion(
+                        versionOptions.find(row => row.id === value) || null
+                      );
+                    }}
+                    options={[
+                      { value: 'draft', label: '当前已保存草稿（创建新版本）' },
+                      ...versionOptions.map(row => ({
+                        value: row.id,
+                        label: `${row.name} · #${row.id}`,
+                      })),
+                    ]}
+                  />
+                </label>
+              )}
+              {!superAgent && (preparation?.versions.total || 0) > 20 && (
                 <div className={styles.versionPager}>
                   <span>保存版本 · 第 {versionPage} 页</span>
                   <Button
@@ -355,8 +391,38 @@ function ReleaseDetails({
                     confirm(
                       preparation?.requiresApproval
                         ? '提交发布审批？'
-                        : '确认发布此版本？',
-                      `${bot.botName} · ${selectedLabel} → ${channelName(channel)}${channel === 'API' ? ` / ${preparation?.apps.find(app => app.appId === appId)?.appName || appId}` : ''}。${preparation?.requiresApproval ? '审批通过后生效。' : '成功后替换该目标的当前版本。'}`,
+                        : superAgent
+                          ? '确认发布 Super Agent？'
+                          : '确认发布此版本？',
+                      superAgent ? (
+                        <>
+                          <p>
+                            {bot.botName} · {channelName(channel)}
+                            {channel === 'API' &&
+                              ' / ' +
+                                (preparation?.apps.find(
+                                  app => app.appId === appId
+                                )?.appName || appId)}
+                          </p>
+                          {bot.botDesc && <p>{bot.botDesc}</p>}
+                          <ul>
+                            {bot.members?.map(member => (
+                              <li key={member.agentId}>
+                                {member.name} ·{' '}
+                                {member.responsibility || '待填写分工'}
+                                {!member.available &&
+                                  ' · ' +
+                                    (member.unavailableReason || '当前不可用')}
+                              </li>
+                            ))}
+                          </ul>
+                          <p>
+                            每次请求使用成员 Agent 最新已保存且有权执行的配置。
+                          </p>
+                        </>
+                      ) : (
+                        `${bot.botName} · ${selectedLabel} → ${channelName(channel)}${channel === 'API' ? ` / ${preparation?.apps.find(app => app.appId === appId)?.appName || appId}` : ''}。${preparation?.requiresApproval ? '审批通过后生效。' : '成功后替换该目标的当前版本。'}`
+                      ),
                       async () => {
                         const result = await http.post<
                           unknown,
@@ -365,7 +431,11 @@ function ReleaseDetails({
                           publishType: channel,
                           publishData: {
                             appId: target,
-                            ...(versionId === 'draft' ? {} : { versionId }),
+                            ...(superAgent
+                              ? { expectedRevision: bot.revision }
+                              : versionId === 'draft'
+                                ? {}
+                                : { versionId }),
                           },
                         });
                         if (mounted.current) {
@@ -390,7 +460,9 @@ function ReleaseDetails({
                     ? '该目标正在审批'
                     : preparation?.requiresApproval
                       ? '提交审批'
-                      : '发布版本'}
+                      : superAgent
+                        ? '发布配置'
+                        : '发布版本'}
                 </Button>
                 <span className={styles.hint}>
                   草稿的未保存修改请先在编辑器保存。
@@ -425,6 +497,23 @@ function ReleaseDetails({
                       </small>
                     )}
                   </div>
+                  {!!pub.memberStatus?.some(member => !member.available) && (
+                    <ul
+                      className={styles.releaseMembers}
+                      aria-label="渠道不可用成员"
+                    >
+                      {pub.memberStatus
+                        .filter(member => !member.available)
+                        .map(member => (
+                          <li key={member.agentId}>
+                            <strong>{member.name}</strong>
+                            <span>
+                              {member.unavailableReason || '成员不可用'}
+                            </span>
+                          </li>
+                        ))}
+                    </ul>
+                  )}
                   {pub.channel === 'API' &&
                     bot.botId !== null &&
                     preparation?.apps.some(
@@ -508,7 +597,12 @@ function ReleaseDetails({
                 <WechatBinding
                   key={bot.botId}
                   botId={bot.botId}
-                  disabled={busy}
+                  expectedRevision={superAgent ? bot.revision : undefined}
+                  disabled={
+                    busy ||
+                    (superAgent &&
+                      (!preparation || preparation.requiresApproval))
+                  }
                   onChanged={() => {
                     if (!mounted.current) return;
                     setRevision(value => value + 1);
@@ -571,6 +665,9 @@ function PublishingCatalog() {
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState('releases');
   const [selected, setSelected] = useState<Bot | null>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const launchId = searchParams.get('superAgent');
+  const [launchError, setLaunchError] = useState('');
   const scopeKey = `${spaceId}:${enterpriseId}`;
   useEffect(() => {
     setSelected(null);
@@ -578,6 +675,22 @@ function PublishingCatalog() {
     setSearch('');
     setQuery('');
   }, [spaceId, enterpriseId]);
+  useEffect(() => {
+    if (!launchId || !/^\d+$/.test(launchId)) return;
+    let active = true;
+    setLaunchError('');
+    void http
+      .get<unknown, Bot>('/publish/bots/' + launchId)
+      .then(bot => {
+        if (active && bot.resourceKind === 'super-agent') setSelected(bot);
+      })
+      .catch(reason => {
+        if (active) setLaunchError(errorText(reason));
+      });
+    return () => {
+      active = false;
+    };
+  }, [launchId]);
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setQuery(search.trim());
@@ -624,7 +737,7 @@ function PublishingCatalog() {
       <header className={styles.header}>
         <div>
           <h1>发布管理</h1>
-          <p>将 Agent 与工作流发布到所需渠道，清楚掌握每个线上版本。</p>
+          <p>管理 Agent、工作流和 Super Agent 的发布渠道。</p>
         </div>
         <Button href="/store/agent">
           浏览市场 <ArrowRightOutlined />
@@ -656,8 +769,8 @@ function PublishingCatalog() {
           <div className={styles.catalogToolbar}>
             <Input
               prefix={<SearchOutlined />}
-              aria-label="搜索 Agent 或工作流"
-              placeholder="搜索 Agent 或工作流"
+              aria-label="搜索发布对象"
+              placeholder="搜索发布对象"
               value={search}
               allowClear
               onChange={event => setSearch(event.target.value)}
@@ -673,6 +786,7 @@ function PublishingCatalog() {
                 { value: 'all', label: '全部类型' },
                 { value: 'agent', label: 'Agent' },
                 { value: 'workflow', label: '工作流' },
+                { value: 'super-agent', label: 'Super Agent' },
               ]}
             />
             <span className={styles.resultCount}>
@@ -781,9 +895,7 @@ function PublishingCatalog() {
                         </td>
                         <td>
                           <span className={styles.kind}>
-                            {bot.resourceKind === 'workflow'
-                              ? '工作流'
-                              : 'Agent'}
+                            {resourceNames[bot.resourceKind]}
                           </span>
                         </td>
                         <td>
@@ -841,10 +953,30 @@ function PublishingCatalog() {
           )}
         </>
       )}
+      {launchError && (
+        <Alert
+          type="error"
+          showIcon
+          message="无法打开发布详情"
+          description={launchError}
+        />
+      )}
       <Drawer
         title={selected?.botName || '发布详情'}
         open={!!selected}
-        onClose={() => setSelected(null)}
+        onClose={() => {
+          setSelected(null);
+          if (launchId) {
+            setSearchParams(
+              previous => {
+                const next = new URLSearchParams(previous);
+                next.delete('superAgent');
+                return next;
+              },
+              { replace: true }
+            );
+          }
+        }}
         width="min(680px, 100vw)"
         destroyOnClose
         rootClassName={styles.releaseDrawer}

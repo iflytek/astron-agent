@@ -1,9 +1,11 @@
+import hashlib
 import logging
 import secrets
+from types import SimpleNamespace
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import connection
+from django.db import connection, transaction
 from django.http import Http404
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
@@ -27,8 +29,18 @@ READ = "ToolBoxController_getDetail_GET"
 WRITE = "ToolBoxController_updateTool_PUT"
 
 
+def sandbox_config(scope):
+    return scope_queryset(SandboxConfig.objects.filter(deleted=False), scope).first()
+
+
+def default_sandbox():
+    local = available()
+    return SandboxConfig(provider="docker" if local else "e2b", enabled=local)
+
+
 def enabled_sandbox(scope):
-    return scope_queryset(SandboxConfig.objects.filter(deleted=False, enabled=True), scope).first()
+    row = sandbox_config(scope) or default_sandbox()
+    return row if row.enabled else None
 
 
 def agent_sandbox_selection(scope):
@@ -98,12 +110,13 @@ def model_runtime(request):
 
 def masked(row):
     if row is None:
+        row = default_sandbox()
         return {
-            "provider": "e2b",
-            "enabled": False,
+            "provider": row.provider,
+            "enabled": row.enabled,
             "apiKey": "",
             "apiKeyMasked": False,
-            "timeoutSeconds": 60,
+            "timeoutSeconds": row.timeout_seconds,
             "allowInternetAccess": False,
             "localAvailable": available(),
         }
@@ -121,8 +134,10 @@ def masked(row):
 
 def validated_config(request):
     scope = scope_for(request, WRITE)
-    row = scope_queryset(SandboxConfig.objects.filter(deleted=False), scope).first()
-    row = row or SandboxConfig(uid=scope.uid, space_id=scope.space_id)
+    row = sandbox_config(scope)
+    if row is None:
+        row = default_sandbox()
+        row.uid, row.space_id = scope.uid, scope.space_id
     payload = request.payload
     provider = payload.get("provider", row.provider)
     if provider not in ("e2b", "docker"):
@@ -157,7 +172,7 @@ def config(request):
         row.save()
         return masked(row)
     scope = scope_for(request, READ)
-    return masked(scope_queryset(SandboxConfig.objects.filter(deleted=False), scope).first())
+    return masked(sandbox_config(scope))
 
 
 @never_cache
@@ -179,7 +194,7 @@ def test(request):
         number(request.payload.get("timeoutSeconds"), 60, 600)
         if request_runner("probe").get("status") != "ok":
             raise UpstreamError("本地 Docker 沙箱测试失败")
-        row = scope_queryset(SandboxConfig.objects.filter(deleted=False), scope).first()
+        row = sandbox_config(scope)
         return {
             **masked(row),
             "provider": "docker",
@@ -267,7 +282,7 @@ def runtime(request):
         from .e2b_files import workspace_metadata
 
         resource, purpose = workspace_resource(request, scope, agent, workflow, allow_public=True)
-        if resource is not None:
+        if resource is not None and not getattr(resource, "ephemeral", False):
             data["workspaceMetadata"] = workspace_metadata(resource, purpose)
     return no_store(data)
 
@@ -314,12 +329,27 @@ def workspace_resource(request, scope, agent, workflow, *, allow_public=False):
             )
         ):
             raise PermissionDenied
-    return agent if agent is not None else workflow, purpose
+    resource = agent if agent is not None else workflow
+    fixed_member_workspace = (
+        root.snapshots.get("superAgentMemberWorkspace") and workflow is None and not allow_public
+    )
+    if root.snapshots.get("superAgentParentId") and not fixed_member_workspace:
+        directory = resource.sandbox_directory.rsplit("/", 1)[0]
+        identity = hashlib.sha256(f"{root_id}:{run_id}:{request.GET.get('nodeId', '')}".encode())
+        resource = SimpleNamespace(
+            sandbox_directory=(
+                f"{directory}/dispatch-{int(root.deadline.timestamp())}-{identity.hexdigest()}"
+            ),
+            ephemeral=True,
+        )
+    return resource, purpose
 
 
 def docker_runtime(request, scope, agent, workflow, row):
-    resource, _ = workspace_resource(request, scope, agent, workflow)
+    resource, kind = workspace_resource(request, scope, agent, workflow)
     identity = sandbox_identity(resource)
+    if getattr(resource, "ephemeral", False):
+        register_dispatch_sandbox(request.GET["rootId"], kind, identity)
     return {
         "provider": "docker",
         "timeoutSeconds": row.timeout_seconds,
@@ -328,3 +358,15 @@ def docker_runtime(request, scope, agent, workflow, row):
         "sandboxResourceId": identity["resourceId"],
         "sandboxDirectory": resource.sandbox_directory,
     }
+
+
+@transaction.atomic
+def register_dispatch_sandbox(root_id, kind, identity):
+    from astron_console.workflows.execution_context import checked_root
+
+    root = checked_root(root_id, lock=True)
+    directories = root.snapshots.setdefault("dispatchSandboxes", [])
+    directory = {"kind": kind, **identity}
+    if directory not in directories:
+        directories.append(directory)
+        root.save(update_fields=["snapshots"])

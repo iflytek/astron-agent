@@ -1,16 +1,122 @@
 """Exercise the runner request queue with overlapping ASGI requests."""
 
 import asyncio
+import copy
+import io
 import os
 import subprocess
 import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import httpx
 import runner
+
+
+class CommandContainerTests(unittest.TestCase):
+    def setUp(self):
+        self.manager = Mock(
+            attrs={
+                "Image": "sha256:trusted-manager-image",
+                "Mounts": [
+                    {
+                        "Destination": "/workspace",
+                        "Name": "project_workspace",
+                        "Type": "volume",
+                    },
+                    {
+                        "Destination": "/run/sandbox-jobs",
+                        "Name": "project_jobs",
+                        "Type": "volume",
+                    },
+                    {"Destination": "/tmp", "Type": "tmpfs"},
+                ],
+            }
+        )
+        self.identifier = "a" * 32
+        self.job = runner.Job(
+            operation="execute",
+            kind="agent",
+            scope="space-7",
+            resourceId="9",
+            command="true",
+        )
+        self.client = Mock()
+        self.worker = self.client.containers.create.return_value
+        self.cancelled = threading.Event()
+
+    def run_container(self, *, retain_subpath=True):
+        def inspection():
+            mounts = copy.deepcopy(
+                self.client.containers.create.call_args.kwargs["mounts"]
+            )
+            mounts[0].pop("ReadOnly")
+            if not retain_subpath:
+                mounts[0]["VolumeOptions"].pop("Subpath")
+            self.worker.attrs = {
+                "HostConfig": {"Mounts": mounts},
+                "State": {"ExitCode": 0},
+            }
+            self.worker.status = "exited"
+
+        self.worker.reload.side_effect = inspection
+        self.worker.logs.return_value = io.BytesIO(b'{"exitCode":0}')
+        return runner.run_command_container(
+            self.client, self.manager, self.job, self.identifier, self.cancelled
+        )
+
+    def test_command_uses_original_absolute_path_and_only_subpath_mounts(self):
+        status, data = self.run_container()
+        self.assertEqual((status, data), (200, {"exitCode": 0}))
+        options = self.client.containers.create.call_args.kwargs
+        self.assertEqual(options["working_dir"], "/workspace/agents/space-7/9")
+        self.assertEqual(options["network_mode"], "none")
+        self.assertTrue(options["read_only"])
+        self.assertEqual(options["cap_drop"], ["ALL"])
+        mounts = [
+            (
+                mount["Target"],
+                mount["Source"],
+                mount["VolumeOptions"]["Subpath"],
+                mount["ReadOnly"],
+            )
+            for mount in options["mounts"]
+        ]
+        self.assertEqual(
+            mounts,
+            [
+                (
+                    "/workspace/agents/space-7/9",
+                    "project_workspace",
+                    "agents/space-7/9",
+                    False,
+                ),
+                ("/skills", "project_jobs", self.identifier + "/skills", True),
+                (
+                    "/run/sandbox-job",
+                    "project_jobs",
+                    self.identifier + "/control",
+                    True,
+                ),
+            ],
+        )
+        self.worker.start.assert_called_once()
+        self.worker.remove.assert_called_once_with(force=True)
+
+    def test_worker_does_not_start_if_engine_drops_subpath(self):
+        with self.assertRaisesRegex(RuntimeError, "scoped command mounts"):
+            self.run_container(retain_subpath=False)
+        self.worker.start.assert_not_called()
+        self.worker.remove.assert_called_once_with(force=True)
+
+    def test_disconnected_worker_is_removed_without_starting(self):
+        self.cancelled.set()
+        status, _ = self.run_container()
+        self.assertEqual(status, 499)
+        self.worker.start.assert_not_called()
+        self.worker.remove.assert_called_once_with(force=True)
 
 
 class QueueTests(unittest.IsolatedAsyncioTestCase):

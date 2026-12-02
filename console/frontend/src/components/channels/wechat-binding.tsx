@@ -5,10 +5,12 @@ import { errorText } from '@/pages/agents/errors';
 
 export default function WechatBinding({
   botId,
+  expectedRevision,
   onChanged,
   disabled = false,
 }: {
   botId: string | number;
+  expectedRevision?: number;
   onChanged?: () => void;
   disabled?: boolean;
 }): ReactElement {
@@ -47,7 +49,7 @@ export default function WechatBinding({
     try {
       const result = await http.post<never, { authUrl: string }>(
         '/api/wx/auth-url',
-        { botId, appid }
+        { botId, appid: appid.trim(), expectedRevision }
       );
       if (current !== generation.current) return;
       const target = new URL(result.authUrl);
@@ -74,7 +76,9 @@ export default function WechatBinding({
     setBusy(true);
     setError('');
     try {
-      await http.delete('/api/wx/binding', { data: { appid } });
+      await http.delete('/api/wx/binding', {
+        data: { botId, appid: appid.trim() },
+      });
       if (currentIdentity !== identity.current) return;
       // Closing the dialog cancels its feedback, but the completed revocation still
       // changes this object's channel state and must refresh the parent.

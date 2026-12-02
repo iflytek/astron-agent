@@ -19,7 +19,9 @@ from astron_console.agents.models import Agent, AgentRun, AgentSession
 from astron_console.resources.e2b_files import workspace_metadata
 from astron_console.resources.local_sandbox import purge_deleted_resources
 from astron_console.resources.models import SandboxConfig
+from astron_console.resources.sandbox import agent_sandbox_selection
 from astron_console.spaces.models import Space, SpaceMember, SpacePermission
+from astron_console.spaces.permissions import ResourceScope
 from astron_console.workflows.models import Workflow
 from astron_console.workflows.runtime_models import ExecutionContext, WorkflowRun
 
@@ -43,6 +45,24 @@ class LocalSandboxTests(TestCase):
             uid=self.owner.pk, app_id="app", flow_id="flow-key", name="Workflow", data="{}"
         )
         self.scope = "user-" + hashlib.sha256(self.owner.pk.encode()).hexdigest()
+
+    def test_docker_is_default_and_an_explicit_disable_takes_precedence(self):
+        scope = ResourceScope(self.owner.pk, None, None)
+        response = self.client.get("/skill-sandbox/config")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["data"]["provider"], "docker")
+        self.assertTrue(response.json()["data"]["enabled"])
+        self.assertEqual(agent_sandbox_selection(scope), {"enabled": True, "provider": "docker"})
+        self.assertFalse(SandboxConfig.objects.exists())
+
+        result = self.client.put(
+            "/skill-sandbox/config",
+            {"provider": "docker", "enabled": False},
+            content_type="application/json",
+        )
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertFalse(self.client.get("/skill-sandbox/config").json()["data"]["enabled"])
+        self.assertEqual(agent_sandbox_selection(scope), {"enabled": False})
 
     def test_local_probe_does_not_change_active_cloud_config(self):
         row = SandboxConfig.objects.create(
@@ -623,4 +643,39 @@ class LocalSandboxTests(TestCase):
         self.assertEqual(response.json()["data"]["sandboxResourceId"], str(self.agent.pk))
         root.agent_id += 1
         root.save(update_fields=["agent_id"])
+        self.assertEqual(self.client.get(RUNTIME, fields, **TOKEN_HEADER).status_code, 403)
+
+    def test_super_member_uses_fixed_directory_and_requires_running_parent(self):
+        SandboxConfig.objects.create(uid=self.owner.pk, enabled=True, provider="docker")
+        parent_session = AgentSession.objects.create(uid=self.owner.pk, agent_id=self.agent.pk)
+        parent = AgentRun.objects.create(session=parent_session, status="running")
+        session = AgentSession.objects.create(
+            uid=self.owner.pk, agent_id=self.agent.pk, kind="dispatch"
+        )
+        run = AgentRun.objects.create(session=session, status="running")
+        root = ExecutionContext.objects.create(
+            uid=self.owner.pk,
+            agent_run_id=run.pk,
+            agent_id=self.agent.pk,
+            deadline=timezone.now() + timedelta(minutes=1),
+            snapshots={"superAgentParentId": parent.pk, "superAgentMemberWorkspace": True},
+        )
+        fields = {
+            "uid": self.owner.pk,
+            "agentId": self.agent.pk,
+            "rootId": root.pk,
+            "runId": run.pk,
+        }
+        response = self.client.get(RUNTIME, fields, **TOKEN_HEADER)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["data"]["sandboxDirectory"], self.agent.sandbox_directory)
+        root.refresh_from_db()
+        self.assertNotIn("dispatchSandboxes", root.snapshots)
+        root.snapshots.pop("superAgentMemberWorkspace")
+        root.save(update_fields=["snapshots"])
+        response = self.client.get(RUNTIME, fields, **TOKEN_HEADER)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertTrue(response.json()["data"]["sandboxResourceId"].startswith("dispatch-"))
+        parent.cancel_requested = True
+        parent.save(update_fields=["cancel_requested"])
         self.assertEqual(self.client.get(RUNTIME, fields, **TOKEN_HEADER).status_code, 403)

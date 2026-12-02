@@ -22,6 +22,7 @@ import marketModule from './icons/primary/market.svg';
 import adminModule from './icons/primary/admin.svg';
 import agent from './icons/builder/agent.svg';
 import workflow from './icons/builder/workflow.svg';
+import superAgent from './icons/builder/super-agent.svg';
 import resourceManagement from './icons/builder/resource-management.svg';
 import workspaceModels from './icons/builder/workspace-model-management.svg';
 import providerModels from './icons/models/provider-model-management.svg';
@@ -150,22 +151,45 @@ export default function ResourceNavigation(): ReactElement {
     };
   }, [user.uid, scopeRevision]);
 
+  const changeScope = (updateScope: () => void, destination: string): void => {
+    const apply = () => {
+      updateScope();
+      window.location.assign(destination);
+    };
+    if (
+      window.dispatchEvent(
+        new CustomEvent('console-scope-change', {
+          cancelable: true,
+          detail: apply,
+        })
+      )
+    )
+      apply();
+  };
+
   const selectSpace = (value: string): void => {
     const selected = spaces.find(item => String(item.id) === value);
     if (value && !selected) return;
-    setSpaceStore({
-      spaceId: selected ? String(selected.id) : '',
-      spaceName: selected?.name || '',
-      enterpriseName: selected?.enterpriseId
-        ? teams.find(team => String(team.id) === String(selected.enterpriseId))
-            ?.name || ''
-        : '',
-      enterpriseId: selected?.enterpriseId ? String(selected.enterpriseId) : '',
-      spaceType: selected?.enterpriseId ? 'team' : 'personal',
-      spaceAvatar: selected?.avatarUrl || '',
-    });
-    // Remount editors: pending changes must never move into a different scope.
-    window.location.assign('/space/agent');
+    changeScope(
+      () =>
+        setSpaceStore({
+          spaceId: selected ? String(selected.id) : '',
+          spaceName: selected?.name || '',
+          enterpriseName: selected?.enterpriseId
+            ? teams.find(
+                team => String(team.id) === String(selected.enterpriseId)
+              )?.name || ''
+            : '',
+          enterpriseId: selected?.enterpriseId
+            ? String(selected.enterpriseId)
+            : '',
+          spaceType: selected?.enterpriseId ? 'team' : 'personal',
+          spaceAvatar: selected?.avatarUrl || '',
+        }),
+      pathname.startsWith('/space/super-agents')
+        ? '/space/super-agents'
+        : '/space/agent'
+    );
   };
 
   const selectTeam = (value: string): void => {
@@ -175,15 +199,18 @@ export default function ResourceNavigation(): ReactElement {
     }
     const team = teams.find(item => String(item.id) === value);
     if (!team) return;
-    setSpaceStore({
-      spaceId: '',
-      spaceName: '',
-      spaceAvatar: '',
-      enterpriseId: value,
-      enterpriseName: team.name,
-      spaceType: 'team',
-    });
-    window.location.assign(`/enterprise/${value}/space`);
+    changeScope(
+      () =>
+        setSpaceStore({
+          spaceId: '',
+          spaceName: '',
+          spaceAvatar: '',
+          enterpriseId: value,
+          enterpriseName: team.name,
+          spaceType: 'team',
+        }),
+      `/enterprise/${value}/space`
+    );
   };
 
   const section = pathname.startsWith('/resource/')
@@ -428,6 +455,7 @@ export default function ResourceNavigation(): ReactElement {
                   <p className={styles.groupLabel}>应用构建</p>
                   {link('/space/agent', 'Agent', agent)}
                   {link('/space/workflows', '工作流', workflow)}
+                  {link('/space/super-agents', 'Super Agent', superAgent)}
                   <div className={styles.divider} />
                   <p className={styles.groupLabel}>空间资源</p>
                   {link('/resource/knowledge', '资源管理', resourceManagement)}

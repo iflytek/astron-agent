@@ -1,4 +1,4 @@
-"""Authenticate internal requests and run them in one configured Docker container."""
+"""Authenticate workspace requests and isolate each command in a Docker container."""
 
 import asyncio
 import hmac
@@ -7,12 +7,14 @@ import logging
 import os
 import re
 import threading
+import time
 import uuid
 from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from typing import Literal
 
 from docker.errors import DockerException
+from docker.types import LogConfig, Mount
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from starlette.concurrency import run_in_threadpool
@@ -31,6 +33,8 @@ BODY_TIMEOUT_SECONDS = 30
 SCOPE_PATTERN = re.compile(r"space-[1-9][0-9]*|user-[a-f0-9]{24,64}")
 ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,255}|~[1-9][0-9]*")
 LABEL = "ai.astron-agent.local-sandbox"
+CONTROLLER = "/opt/astron-sandbox/execution.py"
+USER = "10001:10001"
 ALLOWED_MOUNTS = {
     "/workspace": "volume",
     "/run/sandbox-jobs": "volume",
@@ -134,7 +138,7 @@ def active_container(client):
     if (
         container.status != "running"
         or container.labels.get(LABEL) != "runtime"
-        or container.attrs["Config"]["User"] != "10001:10001"
+        or container.attrs["Config"]["User"] != USER
         or options.get("NetworkMode") != "none"
         or options.get("Privileged")
         or not options.get("ReadonlyRootfs")
@@ -145,10 +149,157 @@ def active_container(client):
             for path, mount in mounts.items()
         )
         or not mounts["/workspace"].get("RW")
-        or mounts["/run/sandbox-jobs"].get("RW")
+        or not mounts["/run/sandbox-jobs"].get("RW")
     ):
         raise RuntimeError("Invalid local execution container")
     return container
+
+
+def read_output(stream, *, demux=False):
+    payload = bytearray()
+    with closing(stream):
+        for item in stream:
+            stdout, stderr = item if demux else (item, None)
+            if stderr or len(payload) + len(stdout or b"") > MAX_RESPONSE_BYTES:
+                raise RuntimeError("Invalid local execution response")
+            payload.extend(stdout or b"")
+    result = json.loads(payload)
+    if not isinstance(result, dict):
+        raise RuntimeError("Invalid local execution response")
+    return result
+
+
+def manager_call(client, container, identifier, phase):
+    exec_id = client.api.exec_create(
+        container.id, ["python", CONTROLLER, identifier, phase], user=USER
+    )["Id"]
+    stream = client.api.exec_start(exec_id, stream=True, demux=True)
+    envelope = read_output(stream, demux=True)
+    status = client.api.exec_inspect(exec_id)
+    if status["Running"] or status["ExitCode"] != 0:
+        raise RuntimeError("Local execution response is incomplete")
+    if envelope["status"] != 200:
+        return envelope["status"], envelope["message"]
+    return 200, envelope["data"]
+
+
+def subpath_mount(target, source, subpath, *, read_only=False):
+    mount = Mount(target, source, type="volume", read_only=read_only, no_copy=True)
+    mount["VolumeOptions"]["Subpath"] = subpath
+    return mount
+
+
+def validate_command_mounts(container, mounts):
+    actual = container.attrs["HostConfig"].get("Mounts") or []
+
+    def signature(mount):
+        volume = mount.get("VolumeOptions") or {}
+        return (
+            mount.get("Type"),
+            mount.get("Source"),
+            mount.get("Target"),
+            bool(mount.get("ReadOnly")),
+            bool(volume.get("NoCopy")),
+            volume.get("Subpath"),
+        )
+
+    if sorted(map(signature, actual)) != sorted(map(signature, mounts)):
+        raise RuntimeError("Docker did not retain the scoped command mounts")
+
+
+def run_command_container(client, manager, job, identifier, cancelled):
+    sources = {
+        mount["Destination"]: mount["Name"]
+        for mount in manager.attrs["Mounts"]
+        if mount["Type"] == "volume"
+    }
+    subject = f"{job.kind}s/{job.scope}/{job.resourceId}"
+    workspace = f"/workspace/{subject}"
+    jobs = sources["/run/sandbox-jobs"]
+    mounts = [
+        subpath_mount(workspace, sources["/workspace"], subject),
+        subpath_mount("/skills", jobs, identifier + "/skills", read_only=True),
+        subpath_mount(
+            "/run/sandbox-job", jobs, identifier + "/control", read_only=True
+        ),
+    ]
+    worker = client.containers.create(
+        manager.attrs["Image"],
+        ["python", CONTROLLER, "worker"],
+        user=USER,
+        working_dir=workspace,
+        mounts=mounts,
+        labels={LABEL: "command"},
+        network_mode="none",
+        read_only=True,
+        init=True,
+        cap_drop=["ALL"],
+        security_opt=["no-new-privileges:true"],
+        tmpfs={"/tmp": "size=32m,uid=10001,gid=10001,mode=0700,nosuid,nodev"},
+        nano_cpus=1_000_000_000,
+        mem_limit="512m",
+        pids_limit=128,
+        log_config=LogConfig(
+            type="json-file", config={"max-size": "64m", "max-file": "1"}
+        ),
+    )
+    try:
+        worker.reload()
+        validate_command_mounts(worker, mounts)
+        if cancelled.is_set():
+            return 499, "Local sandbox request disconnected"
+        worker.start()
+        deadline = time.monotonic() + job.timeout + 5
+        while worker.status not in {"exited", "dead"}:
+            if cancelled.wait(0.1):
+                return 499, "Local sandbox request disconnected"
+            if time.monotonic() >= deadline:
+                return 200, {
+                    "exitCode": 124,
+                    "stdout": "",
+                    "stderr": "",
+                    "truncated": False,
+                    "timedOut": True,
+                }
+            worker.reload()
+        if worker.attrs["State"]["ExitCode"] != 0:
+            raise RuntimeError("Local command result is incomplete")
+        return 200, read_output(worker.logs(stream=True, stdout=True, stderr=False))
+    finally:
+        worker.remove(force=True)
+
+
+def execute_job(client, manager, job, identifier, cancelled):
+    auxiliary = JOBCONTROL / identifier
+    auxiliary.mkdir(mode=0o770)
+    auxiliary.chmod(0o770)
+    try:
+        status, data = manager_call(client, manager, identifier, "prepare")
+        if status != 200:
+            return status, data
+        status, data = run_command_container(
+            client, manager, job, identifier, cancelled
+        )
+        if status != 200 or not job.collectArtifacts:
+            return status, data
+        artifact_status, artifacts = manager_call(
+            client, manager, identifier, "collect"
+        )
+        return (
+            (200, {**data, **artifacts})
+            if artifact_status == 200
+            else (artifact_status, artifacts)
+        )
+    finally:
+        try:
+            status, _ = manager_call(client, manager, identifier, "cleanup")
+            if status != 200:
+                raise RuntimeError("Local command staging cleanup failed")
+            auxiliary.rmdir()
+        except (DockerException, OSError, RuntimeError, ValueError, KeyError) as exc:
+            LOGGER.warning(
+                "Local sandbox staging cleanup failed error_type=%s", type(exc).__name__
+            )
 
 
 def run_job(job, identifier, cancelled):
@@ -161,26 +312,10 @@ def run_job(job, identifier, cancelled):
         if cancelled.is_set():
             return 499, "Local sandbox request disconnected"
         with closing(docker.from_env(timeout=job.timeout + 35)) as client:
-            container = active_container(client)
-            exec_id = client.api.exec_create(
-                container.id,
-                ["python", "/opt/astron-sandbox/execution.py", identifier],
-                user="10001:10001",
-            )["Id"]
-            payload = bytearray()
-            stream = client.api.exec_start(exec_id, stream=True, demux=True)
-            with closing(stream):
-                for stdout, stderr in stream:
-                    if stderr or len(payload) + len(stdout or b"") > MAX_RESPONSE_BYTES:
-                        raise RuntimeError("Invalid local execution response")
-                    payload.extend(stdout or b"")
-            status = client.api.exec_inspect(exec_id)
-            if status["Running"] or status["ExitCode"] != 0:
-                raise RuntimeError("Local execution response is incomplete")
-        envelope = json.loads(payload)
-        if envelope["status"] != 200:
-            return envelope["status"], envelope["message"]
-        return 200, envelope["data"]
+            manager = active_container(client)
+            if job.operation == "execute":
+                return execute_job(client, manager, job, identifier, cancelled)
+            return manager_call(client, manager, identifier, "file")
     except (DockerException, OSError, RuntimeError, ValueError, KeyError) as exc:
         LOGGER.warning(
             "Local sandbox operation=%s error_type=%s",
