@@ -343,7 +343,12 @@ def finish_change(scope, candidate, *, baseline):
 
 def activate_approval(row):
     if row.publish_type != CURRENT:
-        services._activate(row.candidate, row.publish_type, row.target_id)
+        services._activate(
+            row.candidate,
+            row.publish_type,
+            row.target_id,
+            initial_app_id=services.approval_initial_app(row),
+        )
         return
     bot = Agent.objects.select_for_update().get(pk=row.candidate.bot_id)
     if row.candidate.resource_kind == "workflow":

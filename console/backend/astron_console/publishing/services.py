@@ -298,11 +298,12 @@ def activate(candidate, channel, target_id=""):
 
 
 @transaction.atomic
-def _activate(candidate, channel, target_id=""):
+def _activate(candidate, channel, target_id="", *, initial_app_id=""):
+    from . import api_access
     from .current_versions import lock_version_space, lock_workflows, promote_candidate
 
     channel, target_id = publication_target(channel, target_id)
-    Agent.objects.select_for_update().get(pk=candidate.bot_id)
+    bot = Agent.objects.select_for_update().get(pk=candidate.bot_id)
     if candidate.resource_kind == "workflow":
         lock_workflows([candidate.resource_id])
     lock_version_space(candidate.space_id)
@@ -314,6 +315,8 @@ def _activate(candidate, channel, target_id=""):
         app = App.objects.filter(app_id=target_id, uid=candidate.created_by, is_delete=0).first()
         if app is None:
             raise PermissionDenied("发布应用不属于申请人")
+    if initial_app_id:
+        api_access.require_owned_app(candidate.created_by, initial_app_id)
     now = timezone.now()
     publication, _ = Publication.objects.update_or_create(
         bot_id=candidate.bot_id,
@@ -329,6 +332,8 @@ def _activate(candidate, channel, target_id=""):
             defaults={"candidate": candidate, "active": True, "update_time": now},
         )
     promote_candidate(candidate, now=now)
+    if initial_app_id:
+        api_access.grant_application(bot, publication, initial_app_id, now)
     if channel == "API" and target_id:
         BotAPI.objects.update_or_create(
             assistant_id=candidate.resource_id,
@@ -360,8 +365,22 @@ def _activate(candidate, channel, target_id=""):
 
 
 def submit(
-    scope, bot_id, channel, *, target_id="", version_id=None, reason="", expected_revision=None
+    scope,
+    bot_id,
+    channel,
+    *,
+    target_id="",
+    version_id=None,
+    reason="",
+    expected_revision=None,
+    initial_app_id="",
 ):
+    from . import api_access
+
+    if initial_app_id:
+        if channel != "API" or target_id:
+            raise ValidationError("仅 API 发布可同时授权应用")
+        api_access.require_owned_app(scope.uid, initial_app_id)
     channel, target_id = publication_target(channel, target_id)
     if not isinstance(reason, str) or len(reason) > 512:
         raise ValidationError("申请理由过长")
@@ -381,13 +400,13 @@ def submit(
             check_draft_revision(bot, expected_revision)
             previous = find_pending_approval(scope, bot, channel, target_id)
             if previous:
-                return pending_approval(bot, previous)
+                return pending_approval(bot, previous, initial_app_id)
     candidate = create_candidate(scope, bot.pk, version_id, expected_revision=expected_revision)
-    return _submit_candidate(scope, candidate, channel, target_id, reason)
+    return _submit_candidate(scope, candidate, channel, target_id, reason, initial_app_id)
 
 
 @transaction.atomic
-def _submit_candidate(scope, candidate, channel, target_id, reason):
+def _submit_candidate(scope, candidate, channel, target_id, reason, initial_app_id=""):
     bot = Agent.objects.select_for_update().get(pk=candidate.bot_id)
     get_bot(scope, bot.pk, WRITE)
     validate_candidate(candidate)
@@ -403,7 +422,7 @@ def _submit_candidate(scope, candidate, channel, target_id, reason):
     if pending:
         previous = find_pending_approval(scope, bot, channel, target_id)
         if previous:
-            return pending_approval(bot, previous)
+            return pending_approval(bot, previous, initial_app_id)
         approval = Approval.objects.create(
             space_id=scope.space_id,
             resource_id=str(bot.pk),
@@ -414,13 +433,19 @@ def _submit_candidate(scope, candidate, channel, target_id, reason):
                 f"{bot.pk}:{channel}:{target_id}:{scope.uid}".encode()
             ).hexdigest(),
             requester_uid=scope.uid,
-            app_owner_uid=scope.uid if channel == "API" and target_id else None,
+            app_owner_uid=scope.uid if channel == "API" and (target_id or initial_app_id) else None,
             request_reason=reason,
             candidate=candidate,
-            publish_snapshot=json.dumps({"schemaVersion": 2, "candidateId": candidate.pk}),
+            publish_snapshot=json.dumps(
+                {
+                    "schemaVersion": 2,
+                    "candidateId": candidate.pk,
+                    "initialAppId": initial_app_id,
+                }
+            ),
         )
         return {"approvalRequired": True, "approvalId": approval.pk, "status": "PENDING"}
-    publication = _activate(candidate, channel, target_id)
+    publication = _activate(candidate, channel, target_id, initial_app_id=initial_app_id)
     return {
         "approvalRequired": False,
         "publicationId": publication.pk,
@@ -445,7 +470,18 @@ def find_pending_approval(scope, bot, channel, target_id):
     ).first()
 
 
-def pending_approval(bot, previous):
+def approval_initial_app(row):
+    try:
+        snapshot = parsed(row.publish_snapshot)
+    except ValidationError:
+        return ""
+    value = snapshot.get("initialAppId") if isinstance(snapshot, dict) else None
+    return value if isinstance(value, str) else ""
+
+
+def pending_approval(bot, previous, initial_app_id=""):
+    if approval_initial_app(previous) != initial_app_id:
+        raise ValidationError("已有 API 发布申请，请先撤回原申请再更换应用")
     if bot.version == SUPER_AGENT_VERSION and any(
         previous.candidate.definition.get(key) != value
         for key, value in super_release.draft(bot).items()

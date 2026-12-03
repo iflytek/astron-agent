@@ -80,6 +80,7 @@ function ReleaseDetails({
   const [detailTab, setDetailTab] = useState('channels');
   const [shareKey, setShareKey] = useState('');
   const [calling, setCalling] = useState<ApiCallTarget | null>(null);
+  const [publishInApiDialog, setPublishInApiDialog] = useState(false);
   const mounted = useRef(false);
   const submitting = useRef(false);
   useEffect(() => {
@@ -303,6 +304,18 @@ function ReleaseDetails({
                       onChanged();
                     }}
                   />
+                ) : channel === 'API' && bot.botId !== null ? (
+                  <Button
+                    type="primary"
+                    disabled={!canPublish}
+                    onClick={() => {
+                      if (bot.botId === null) return;
+                      setPublishInApiDialog(true);
+                      setCalling({ botId: bot.botId });
+                    }}
+                  >
+                    {hasApi ? '管理 API' : '发布为 API'}
+                  </Button>
                 ) : (
                   <Button
                     type="primary"
@@ -317,9 +330,6 @@ function ReleaseDetails({
                           <p>
                             资源为“{bot.botName}”。所有已启用渠道将使用新版本。
                           </p>
-                          {channel === 'API' && (
-                            <p>API 生效后可单独授权应用访问。</p>
-                          )}
                         </>,
                         async () => {
                           const result = await http.post<
@@ -395,8 +405,10 @@ function ReleaseDetails({
                   {pub.channel === 'API' && bot.botId !== null && (
                     <Button
                       onClick={() => {
-                        if (bot.botId !== null)
+                        if (bot.botId !== null) {
+                          setPublishInApiDialog(false);
                           setCalling({ botId: bot.botId });
+                        }
                       }}
                     >
                       API 调用方式
@@ -505,7 +517,49 @@ function ReleaseDetails({
         </>
       )}
       {calling && (
-        <ApiCallDialog target={calling} onClose={() => setCalling(null)} />
+        <ApiCallDialog
+          target={calling}
+          requiresApproval={preparation?.requiresApproval}
+          publishDisabled={pending || loading || !!loadError}
+          disabledReason={pending ? '已有 API 发布申请正在审批。' : undefined}
+          onPublish={
+            publishInApiDialog
+              ? async initialAppId => {
+                  const result = await http
+                    .post<unknown, { approvalRequired?: boolean }>(
+                      `/publish/bots/${calling.botId}`,
+                      {
+                        publishType: 'API',
+                        publishData: {
+                          initialAppId,
+                          expectedRevision: superAgent
+                            ? bot.revision
+                            : undefined,
+                        },
+                      }
+                    )
+                    .catch(reason => {
+                      if (superAgent && mounted.current) {
+                        setLoading(true);
+                        setRevision(value => value + 1);
+                      }
+                      throw reason;
+                    });
+                  if (!mounted.current) return false;
+                  setRevision(value => value + 1);
+                  onChanged();
+                  setNotice(
+                    result.approvalRequired
+                      ? '已提交审批，当前版本继续提供服务。'
+                      : 'API 已发布。'
+                  );
+                  if (result.approvalRequired) setCalling(null);
+                  return true;
+                }
+              : undefined
+          }
+          onClose={() => setCalling(null)}
+        />
       )}
     </div>
   );

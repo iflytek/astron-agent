@@ -49,3 +49,30 @@
     color: var(--console-muted, #526580);
   }
 }
+
+.dialogBody {
+  display: grid;
+  gap: 16px;
+
+  > p {
+    margin: 0;
+    color: var(--console-muted, #526580);
+  }
+}
+
+.appField {
+  display: grid;
+  gap: 6px;
+
+  label {
+    font-weight: 600;
+  }
+}
+
+.appSelect {
+  width: min(230px, 65vw);
+}
+
+.copyCommand {
+  margin-inline-start: 16px;
+}

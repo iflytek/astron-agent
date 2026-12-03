@@ -54,9 +54,7 @@ export default function EditorPublishMenu({
   const isWorkflow = target.kind === 'workflow';
   const spaceId = useSpaceStore(state => state.spaceId);
   const enterpriseId = useSpaceStore(state => state.enterpriseId);
-  const [channel, setChannel] = useState<Exclude<Channel, 'WECHAT'> | null>(
-    null
-  );
+  const [channel, setChannel] = useState<'MARKET' | null>(null);
   const [wechatBot, setWechatBot] = useState<string | number | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [error, setError] = useState('');
@@ -80,8 +78,37 @@ export default function EditorPublishMenu({
     };
   }, [target.kind, target.id, spaceId, enterpriseId]);
 
-  const publish = async (selected: Channel): Promise<void> => {
-    if (disabled || submitting.current) return;
+  const resolveBotId = async (): Promise<number | string> =>
+    isWorkflow
+      ? (
+          await http.post<unknown, { botId: number }>(
+            '/publish/workflows/bind',
+            {
+              workflowId: target.id,
+            }
+          )
+        ).botId
+      : target.id;
+
+  const openApi = async (): Promise<void> => {
+    const currentGeneration = generation.current;
+    setPublishing(true);
+    try {
+      const botId = await resolveBotId();
+      if (currentGeneration === generation.current) setCalling({ botId });
+    } catch (reason) {
+      if (currentGeneration === generation.current)
+        void message.error(errorText(reason));
+    } finally {
+      if (currentGeneration === generation.current) setPublishing(false);
+    }
+  };
+
+  const publish = async (
+    selected: Channel,
+    initialAppId?: string
+  ): Promise<boolean> => {
+    if (disabled || submitting.current) return false;
     const currentGeneration = generation.current;
     submitting.current = true;
     setPublishing(true);
@@ -89,42 +116,42 @@ export default function EditorPublishMenu({
     setError('');
     try {
       await beforePublish?.();
-      if (currentGeneration !== generation.current) return;
-      const bot = isWorkflow
-        ? await http.post<unknown, { botId: number }>(
-            '/publish/workflows/bind',
-            { workflowId: target.id }
-          )
-        : { botId: target.id };
-      if (currentGeneration !== generation.current) return;
+      if (currentGeneration !== generation.current) return false;
+      const botId =
+        selected === 'API' && calling ? calling.botId : await resolveBotId();
+      if (currentGeneration !== generation.current) return false;
       if (selected === 'WECHAT') {
-        setWechatBot(bot.botId);
-        return;
+        setWechatBot(botId);
+        return true;
       }
       const result = await http.post<
         unknown,
         { approvalRequired?: boolean; versionId?: number }
-      >(`/publish/bots/${bot.botId}`, {
+      >(`/publish/bots/${botId}`, {
         publishType: selected,
         action: 'PUBLISH',
-        publishData: { expectedRevision },
+        publishData: { expectedRevision, initialAppId },
       });
-      if (currentGeneration !== generation.current) return;
+      if (currentGeneration !== generation.current) return false;
       setChannel(null);
       if (!result.approvalRequired) {
         if (result.versionId != null) onPublished?.(result.versionId);
-        if (selected === 'API') setCalling({ botId: bot.botId });
+      } else if (selected === 'API') {
+        setCalling(null);
       }
       message.success(
         result.approvalRequired
           ? '已提交发布审批，审批通过后新版本生效。'
           : '发布成功，已启用的渠道将使用新版本。'
       );
+      return true;
     } catch (reason) {
       if (currentGeneration === generation.current) {
+        if (selected === 'API') throw reason;
         if (selected === 'WECHAT') void message.error(errorText(reason));
         else setError(errorText(reason));
       }
+      return false;
     } finally {
       if (currentGeneration === generation.current) {
         submitting.current = false;
@@ -134,27 +161,28 @@ export default function EditorPublishMenu({
     }
   };
 
-  const openChannel = (value: Exclude<Channel, 'WECHAT'>): void => {
-    setError('');
-    setChannel(value);
-  };
   const items: MenuProps['items'] = [
     {
       key: 'market',
       label: channelTitles.MARKET,
       icon: isWorkflow ? <ShopOutlined /> : undefined,
-      onClick: () => openChannel('MARKET'),
+      disabled,
+      onClick: () => {
+        setError('');
+        setChannel('MARKET');
+      },
     },
     {
       key: 'api',
       label: channelTitles.API,
       icon: isWorkflow ? <ApiOutlined /> : undefined,
-      onClick: () => openChannel('API'),
+      onClick: () => void openApi(),
     },
     {
       key: 'wechat',
       label: channelTitles.WECHAT,
       icon: isWorkflow ? <WechatOutlined /> : undefined,
+      disabled,
       onClick: () => void publish('WECHAT'),
     },
   ];
@@ -165,7 +193,7 @@ export default function EditorPublishMenu({
         key: 'version',
         label: '保存版本',
         icon: isWorkflow ? <SaveOutlined /> : undefined,
-        disabled: saveVersionDisabled,
+        disabled: disabled || saveVersionDisabled,
         onClick: onSaveVersion,
       }
     );
@@ -180,13 +208,13 @@ export default function EditorPublishMenu({
         placement="bottomRight"
         overlayClassName={isWorkflow ? styles.workflowMenu : undefined}
         menu={{ items }}
-        disabled={disabled || publishing}
+        disabled={!target.id || publishing}
       >
         <Button
           type="primary"
           className={isWorkflow ? styles.workflowTrigger : className}
           icon={isWorkflow ? <CloudUploadOutlined /> : undefined}
-          disabled={disabled || publishing}
+          disabled={!target.id || publishing}
           title={disabledReason}
         >
           发布 <DownOutlined />
@@ -214,9 +242,6 @@ export default function EditorPublishMenu({
           从“{name}
           ”的已保存配置创建新版本。发布成功或审批通过后，所有已启用渠道都将使用这个版本。
         </p>
-        {channel === 'API' && (
-          <p>API 发布后，可以授权应用使用同一组密钥调用该资源。</p>
-        )}
         {disabled && disabledReason && (
           <Alert
             className="mt-3"
@@ -238,7 +263,13 @@ export default function EditorPublishMenu({
         />
       )}
       {calling && (
-        <ApiCallDialog target={calling} onClose={() => setCalling(null)} />
+        <ApiCallDialog
+          target={calling}
+          publishDisabled={disabled}
+          disabledReason={disabledReason}
+          onPublish={appId => publish('API', appId)}
+          onClose={() => setCalling(null)}
+        />
       )}
     </>
   );

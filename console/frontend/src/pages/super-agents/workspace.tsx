@@ -275,14 +275,20 @@ function Workspace({ id, chat }: WorkspaceProps): ReactElement {
       </main>
     );
 
-  const publishMenu = saved.canPublish && (
+  const publishMenu = (saved.canPublish || saved.currentVersionId != null) && (
     <EditorPublishMenu
       target={{ kind: 'super-agent', id }}
       name={saved.name}
       className={styles.topPrimaryBtn}
       expectedRevision={saved.revision}
-      disabled={dirty || saving}
-      disabledReason={dirty ? '请先保存 Super Agent 配置。' : undefined}
+      disabled={dirty || saving || !saved.canPublish}
+      disabledReason={
+        dirty
+          ? '请先保存 Super Agent 配置。'
+          : !saved.canPublish
+            ? '请完善发布配置。'
+            : undefined
+      }
       onPublished={currentVersionId =>
         setSaved(previous =>
           previous

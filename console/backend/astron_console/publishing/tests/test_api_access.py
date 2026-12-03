@@ -5,9 +5,9 @@ from django.test import TestCase, override_settings
 
 from astron_console.accounts.models import User, UserProfile
 from astron_console.agents.definitions import READ, WRITE
-from astron_console.agents.models import Agent
+from astron_console.agents.models import Agent, AgentVersion
 from astron_console.publishing import services
-from astron_console.publishing.models import App, BotAPI, Publication
+from astron_console.publishing.models import App, Approval, BotAPI, Publication
 from astron_console.resources.models import Model
 from astron_console.spaces.models import Space, SpaceMember, SpacePermission
 from astron_console.spaces.permissions import ResourceScope
@@ -151,6 +151,74 @@ class ApiAccessTests(TestCase):
         self.assertEqual(self.change(bot, self.app, "REVOKE").status_code, 200)
         self.assertFalse(
             Publication.objects.get(bot_id=bot.pk, channel="API", target_id=self.app.app_id).active
+        )
+
+    def publish_with_app(self, bot, app):
+        return self.client.post(
+            f"/publish/bots/{bot.pk}",
+            {"publishType": "API", "publishData": {"initialAppId": app.app_id}},
+            content_type="application/json",
+            **self.headers,
+        )
+
+    def test_publish_authorizes_selected_app_atomically(self):
+        bot = self.agent("inline publish")
+        self.assertEqual(self.publish_with_app(bot, self.other_app).status_code, 403)
+        self.assertFalse(Publication.objects.filter(bot_id=bot.pk).exists())
+        self.assertFalse(AgentVersion.objects.filter(agent_id=bot.pk).exists())
+        with patch("astron_console.publishing.api_access.grant_application", side_effect=Http404):
+            self.assertEqual(self.publish_with_app(bot, self.app).status_code, 404)
+        self.assertFalse(Publication.objects.filter(bot_id=bot.pk).exists())
+
+        response = self.publish_with_app(bot, self.app)
+        self.assertEqual(response.status_code, 200, response.content)
+        published = response.json()["data"]
+        self.assertEqual(
+            self.get_info(bot, appId=self.app.app_id)["appSecret"], self.app.app_secret
+        )
+        self.assertFalse(BotAPI.objects.filter(bot_id=bot.pk).exists())
+
+        self.client.force_login(self.admin)
+        self.assertIsNone(self.get_info(bot, appId=self.app.app_id))
+        self.assertEqual(self.change(bot, self.other_app).status_code, 200)
+        self.assertEqual(
+            self.get_info(bot, appId=self.other_app.app_id)["versionId"], published["versionId"]
+        )
+        self.assertEqual(
+            set(Publication.objects.filter(bot_id=bot.pk).values_list("candidate_id", flat=True)),
+            {published["candidateId"]},
+        )
+
+    def test_member_app_grant_waits_for_publish_approval(self):
+        bot = self.agent("approval")
+        app = App.objects.create(uid=self.member.pk, app_id="member-app", app_name="member")
+        self.client.force_login(self.member)
+        response = self.publish_with_app(bot, app)
+        self.assertEqual(response.status_code, 200, response.content)
+        result = response.json()["data"]
+        self.assertTrue(result["approvalRequired"])
+        self.assertTrue(self.grants(bot).json()["data"]["pendingApproval"])
+        self.assertFalse(Publication.objects.filter(bot_id=bot.pk).exists())
+        self.assertEqual(
+            self.publish_with_app(bot, app).json()["data"]["approvalId"], result["approvalId"]
+        )
+
+        self.client.force_login(self.admin)
+        approval = Approval.objects.get(pk=result["approvalId"])
+        detail = self.client.get(f"/publish/approvals/{approval.pk}", **self.headers)
+        self.assertEqual(detail.json()["data"]["initialAppId"], app.app_id)
+        response = self.client.post(
+            f"/publish/approvals/{approval.pk}/approve",
+            {},
+            content_type="application/json",
+            **self.headers,
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(
+            services.require_publication(
+                bot_id=bot.pk, channel="API", app_id=app.app_id
+            ).candidate_id,
+            approval.candidate_id,
         )
 
     def test_legacy_binding_endpoint_grants_access_without_publishing(self):

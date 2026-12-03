@@ -51,6 +51,8 @@ export interface ApiApplication {
 export interface ApiApplicationAccess {
   enabled: boolean;
   canManage: boolean;
+  requiresApproval: boolean;
+  pendingApproval: boolean;
   applications: ApiApplication[];
 }
 

@@ -38,8 +38,8 @@ Call the gateway address shown after publishing. Do not call `core-workflow:7880
 
 1. Create and debug a workflow in the Astron Agent console.
 2. Select **Publish** in the workflow editor.
-3. Choose **Publish as API** and confirm. A request submitted by a team member takes effect after approval.
-4. In **Release Management**, open **API application authorization** and grant an existing application access to this resource. Create an application in **Application Management** if you need a new set of credentials.
+3. Choose **Publish as API**, select or create a calling application, and confirm. Requests from team members take effect after approval.
+4. Open **Publish as API** again and select an authorized application to copy its Authorization value or cURL command. You can also grant or revoke access from this dialog.
 5. Copy the values needed for calls.
    - **Service URL**
    - **Flow ID**

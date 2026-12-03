@@ -301,7 +301,10 @@ def publish(request, bot_id):
         return services.offline(scope, bot_id, channel, options.get("appId", ""))
     if action != "PUBLISH":
         raise ValidationError("发布操作无效")
+    initial_app_id = text(options, "initialAppId", limit=255)
     if channel == "API" and options.get("appId"):
+        if initial_app_id:
+            raise ValidationError("请选择一个发布应用")
         return api_access.change(scope, bot_id, text(options, "appId", required=True), "GRANT")
     try:
         return services.submit(
@@ -312,6 +315,7 @@ def publish(request, bot_id):
             version_id=None if channel in {"MARKET", "API"} else options.get("versionId"),
             reason=options.get("reason", ""),
             expected_revision=options.get("expectedRevision"),
+            initial_app_id=initial_app_id,
         )
     except services.DraftRevisionConflict as exc:
         return error_response(exc.messages[0], 409)
@@ -517,6 +521,7 @@ def approval_data(row, scope):
     result.update(
         {
             "candidateId": row.candidate_id,
+            "initialAppId": services.approval_initial_app(row),
             "canReview": can_review
             and row.approval_status == "PENDING"
             and row.candidate_id is not None,

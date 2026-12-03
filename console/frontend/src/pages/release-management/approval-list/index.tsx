@@ -411,6 +411,12 @@ const ApprovalList: React.FC<ApprovalListProps> = ({ spaceId, spaceType }) => {
               <strong>
                 {approvalTypes[detail.publishType] || detail.publishType}
               </strong>
+              {detail.initialAppId && (
+                <>
+                  <span>发布后授权的应用 ID</span>
+                  <strong>{detail.initialAppId}</strong>
+                </>
+              )}
               <span>{t('releaseManagement.status')}</span>
               <strong>
                 {t(`releaseManagement.approvalStatus.${detail.approvalStatus}`)}

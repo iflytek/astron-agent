@@ -62,8 +62,13 @@ def applications(scope, bot_id):
     if can_manage:
         # Compare native columns against values because retained and Console collations may differ.
         visible_apps |= Q(app_id__in=authorized_ids)
+    requires_approval = services.requires_approval(scope)
     return {
         "enabled": for_bot(channels(), bot).exists(),
+        "requiresApproval": requires_approval,
+        "pendingApproval": bool(
+            requires_approval and services.find_pending_approval(scope, bot, "API", "")
+        ),
         "canManage": can_manage,
         "applications": [
             {
@@ -77,9 +82,36 @@ def applications(scope, bot_id):
     }
 
 
+def require_owned_app(uid, app_id):
+    if not App.objects.filter(uid=uid, app_id=app_id, is_delete=0).exists():
+        raise PermissionDenied("应用不属于当前发布人")
+
+
+def grant_application(bot, publication, app_id, now):
+    """Grant access to the current version under the existing release locks."""
+    from .current_versions import candidate_for_bot
+
+    rows = list(for_bot(Publication.objects.filter(channel="API", target_id=app_id), bot))
+    if not rows:
+        Publication.objects.create(
+            bot_id=publication.bot_id,
+            channel="API",
+            target_id=app_id,
+            candidate=publication.candidate,
+            active=True,
+            update_time=now,
+        )
+    for grant in rows:
+        if not grant.active:
+            grant.candidate = candidate_for_bot(publication.candidate, grant.bot_id)
+            grant.active = True
+            grant.update_time = now
+            grant.save(update_fields=["candidate", "active", "update_time"])
+
+
 @transaction.atomic
 def change(scope, bot_id, app_id, action):
-    from .current_versions import candidate_for_bot, lock_workflows
+    from .current_versions import lock_workflows
 
     if action not in {"GRANT", "REVOKE"}:
         raise ValidationError("不支持的应用授权操作")
@@ -92,27 +124,10 @@ def change(scope, bot_id, app_id, action):
     app_grants = for_bot(Publication.objects.filter(channel="API", target_id=app_id), bot)
     now = timezone.now()
     if action == "GRANT":
-        if not App.objects.filter(uid=scope.uid, app_id=app_id, is_delete=0).exists():
-            raise PermissionDenied
+        require_owned_app(scope.uid, app_id)
         if publication is None:
             raise ValidationError("请先启用 API 发布渠道")
-        existing = list(app_grants.select_related("candidate"))
-        if existing:
-            for grant in existing:
-                if not grant.active:
-                    grant.candidate = candidate_for_bot(publication.candidate, grant.bot_id)
-                    grant.active = True
-                    grant.update_time = now
-                    grant.save(update_fields=["candidate", "active", "update_time"])
-        else:
-            Publication.objects.create(
-                bot_id=publication.bot_id,
-                channel="API",
-                target_id=app_id,
-                candidate=publication.candidate,
-                active=True,
-                update_time=now,
-            )
+        grant_application(bot, publication, app_id, now)
     else:
         app_grants.filter(active=True).update(active=False, update_time=now)
     logger.info(
