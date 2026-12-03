@@ -7,14 +7,18 @@ export default function WechatBinding({
   botId,
   expectedRevision,
   onChanged,
+  onClose,
+  autoOpen = false,
   disabled = false,
 }: {
   botId: string | number;
   expectedRevision?: number;
   onChanged?: () => void;
+  onClose?: () => void;
+  autoOpen?: boolean;
   disabled?: boolean;
 }): ReactElement {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(autoOpen);
   const [appid, setAppid] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -25,7 +29,7 @@ export default function WechatBinding({
     generation.current += 1;
     identity.current += 1;
     submitting.current = false;
-    setOpen(false);
+    setOpen(autoOpen);
     setAppid('');
     setError('');
     setBusy(false);
@@ -33,12 +37,13 @@ export default function WechatBinding({
       generation.current += 1;
       identity.current += 1;
     };
-  }, [botId]);
+  }, [botId, autoOpen]);
   const close = (): void => {
     generation.current += 1;
     submitting.current = false;
     setBusy(false);
     setOpen(false);
+    onClose?.();
   };
   const authorize = async (): Promise<void> => {
     if (disabled || submitting.current || !appid.trim()) return;
@@ -85,7 +90,7 @@ export default function WechatBinding({
       onChanged?.();
       if (current !== generation.current) return;
       message.success('微信发布已撤销');
-      setOpen(false);
+      close();
     } catch (reason) {
       if (current === generation.current) setError(errorText(reason));
     } finally {
@@ -97,11 +102,15 @@ export default function WechatBinding({
   };
   return (
     <>
-      <Button disabled={disabled || busy} onClick={() => setOpen(true)}>
-        微信渠道
-      </Button>
+      {!autoOpen && (
+        <Button disabled={disabled || busy} onClick={() => setOpen(true)}>
+          微信渠道
+        </Button>
+      )}
       <Modal title="微信公众号" open={open} onCancel={close} footer={null}>
-        <p>授权成功后发布当前完整版本。授权期间继续使用原已发布版本。</p>
+        <p>
+          授权成功后，系统会启用微信渠道，所有已启用渠道将使用这次保存的新版本。
+        </p>
         {error && (
           <Alert type="error" showIcon message={error} className="my-4" />
         )}

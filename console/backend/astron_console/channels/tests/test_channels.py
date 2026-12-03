@@ -304,9 +304,9 @@ class ChannelTests(TestCase):
         self.assertEqual(WebhookEvent.objects.filter(status="failed").count(), 2)
         self.assertIsNone(jobs.claim())
 
-    def test_revoke_restores_remaining_channel_version_pointer(self):
+    def test_revoke_keeps_current_version_on_remaining_channel(self):
         auth, publication = self.bind()
-        market = services.activate(publication.candidate, "MARKET")
+        services.activate(publication.candidate, "MARKET")
         self.bot.prompt = "wechat-only new version"
         self.bot.save()
         newer = services.create_candidate(self.scope, self.bot.pk)
@@ -317,7 +317,7 @@ class ChannelTests(TestCase):
         wechat.revoke(auth.appid)
         self.assertEqual(
             AgentState.objects.get(agent_id=self.bot.pk).published_version_id,
-            market.candidate.version_id,
+            newer.version_id,
         )
 
     def test_revoke_from_publish_panel_matches_the_selected_bot(self):
@@ -502,7 +502,7 @@ class ChannelTests(TestCase):
         self.push(self.text_message())
         self.bot.prompt = "market version"
         self.bot.save()
-        market = services.activate(services.create_candidate(self.scope, self.bot.pk), "MARKET")
+        services.activate(services.create_candidate(self.scope, self.bot.pk), "MARKET")
         services.activate(previous.candidate, "WECHAT", target_id=auth.appid)
         self.assertEqual(
             AgentState.objects.get(agent_id=self.bot.pk).published_version_id,
@@ -533,7 +533,7 @@ class ChannelTests(TestCase):
         self.assertFalse(previous.active)
         self.assertEqual(
             AgentState.objects.get(agent_id=self.bot.pk).published_version_id,
-            market.candidate.version_id,
+            previous.candidate.version_id,
         )
         self.assertEqual(WechatBinding.objects.get(appid=auth.appid, status=1).bot_id, new_bot.pk)
         self.assertEqual(WebhookEvent.objects.get().status, "failed")

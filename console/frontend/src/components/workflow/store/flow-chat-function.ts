@@ -971,6 +971,7 @@ const runDebugger = (obj: RunDebuggerOptions): void => {
     inputs: inputs,
     chatId: get().chatIdRef,
     regen,
+    debug: true,
   };
   if (historyVersion) {
     params.version =

@@ -193,11 +193,22 @@ class ManagementTests(TransactionTestCase):
         created = self.write("post", "/workflow/version", {"flowId": self.workflow.flow_id})
         self.assertEqual(created.status_code, 200, created.content)
         version = WorkflowVersion.objects.get(pk=created.json()["data"]["id"])
+        self.assertEqual(created.json()["data"]["currentVersionId"], version.pk)
         old = version.data
         graph = json.loads(self.workflow.data)
         graph["nodes"][0]["data"]["label"] = "new"
         self.assertEqual(
             self.write("put", "/workflow", {"id": self.workflow.pk, "data": graph}).status_code, 200
+        )
+        changed = self.write("post", "/workflow/version", {"flowId": self.workflow.flow_id})
+        self.assertNotEqual(changed.json()["data"]["currentVersionId"], version.pk)
+        result = self.write(
+            "put", "/workflow/version", {"flowId": self.workflow.flow_id, "versionId": version.pk}
+        )
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertEqual(result.json()["data"]["currentVersionId"], version.pk)
+        self.assertEqual(
+            self.write("delete", "/workflow/version", {"id": version.pk}).status_code, 400
         )
         self.assertEqual(
             self.write("post", "/workflow/version/restore", {"id": version.pk}).status_code, 200
@@ -240,6 +251,12 @@ class ManagementTests(TransactionTestCase):
         self.assertEqual(result.status_code, 200, result.content)
         self.workflow.published_data = self.workflow.data
         self.workflow.save()
+        self.assertEqual(self.client.get("/workflow/list?status=1").json()["data"]["pageData"], [])
+        version = WorkflowVersion.objects.create(
+            flow_id=self.workflow.flow_id, version_num="v1", data=self.workflow.data
+        )
+        self.workflow.current_version_id = version.pk
+        self.workflow.save(update_fields=["current_version_id"])
         result = self.client.get("/workflow/list?current=1&pageSize=999&status=1")
         self.assertEqual(result.status_code, 200, result.content)
         self.assertEqual([r["id"] for r in result.json()["data"]["pageData"]], [self.workflow.pk])
@@ -472,10 +489,10 @@ class ManagementTests(TransactionTestCase):
         self.assertEqual(claim_due(), 1)
         self.assertEqual(claim_due(), 0)
         record = AutomationRun.objects.get(task_id=task.pk)
-        self.assertEqual(record.version, "v1")
+        self.assertIsNone(record.version)
         task.version = "v2"
         task.save()
-        self.assertEqual(AutomationRun.objects.get(pk=record.pk).version, "v1")
+        self.assertIsNone(AutomationRun.objects.get(pk=record.pk).version)
         with self.assertRaises(ValidationError):
             enqueue(task, "MANUAL", timezone.now())
         self.assertEqual(claim_pending(), record.pk)

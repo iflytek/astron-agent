@@ -7,7 +7,7 @@ import secrets
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, OuterRef
 from django.http import Http404
 from django.utils import timezone
 
@@ -16,7 +16,7 @@ from astron_console.resources.common import number, page, parsed, scope_for, ser
 from astron_console.resources.models import ConfigInfo
 from astron_console.spaces.permissions import require_resource_access, scope_queryset
 
-from .authorization import READ, get_workflow
+from .authorization import READ, current_workflow_version, get_workflow
 from .models import Workflow, WorkflowDialog, WorkflowFavorite, WorkflowVersion
 from .protocol import clean_config, iter_nodes, normalize_graph, starter_graph
 
@@ -115,9 +115,11 @@ def update_fields(row, payload, scope):
     if "category" in payload and payload["category"] is not None:
         row.category = number(payload["category"]) if payload["category"] else None
     if "data" in payload:
-        row.data = json.dumps(
-            preserve_bindings(payload_graph(payload), row.data), ensure_ascii=False
-        )
+        from .execution_context import validate_current_references
+
+        graph = preserve_bindings(payload_graph(payload), row.data)
+        validate_current_references(scope, graph)
+        row.data = json.dumps(graph, ensure_ascii=False)
     for key, field in [("advancedConfig", "advanced_config"), ("ext", "ext")]:
         if key in payload:
             value = parsed(payload[key])
@@ -171,10 +173,7 @@ def listing(request):
     if payload.get("flowId"):
         query = query.exclude(flow_id=payload["flowId"])
     if payload.get("status") == "1":
-        query = query.filter(
-            Q(flow_id__in=WorkflowVersion.objects.filter(deleted=1, is_deleted=0).values("flow_id"))
-            | (Q(published_data__isnull=False) & ~Q(published_data=""))
-        )
+        query = query.filter(current_version_id__isnull=False)
     if payload.get("category") == "uncategorized":
         query = query.filter(category__isnull=True)
     elif payload.get("category"):
@@ -295,45 +294,64 @@ def get_version(workflow, identifier=None):
     return row
 
 
-@api_endpoint(["GET", "POST", "DELETE"])
-@transaction.atomic
+@api_endpoint(["GET", "POST", "PUT", "DELETE"])
 def versions(request):
     scope = scope_for(request, READ if request.method == "GET" else WRITE)
     payload = request.GET if request.method == "GET" else request.payload
     if request.method == "DELETE":
-        version = WorkflowVersion.objects.filter(
-            pk=number(request.GET.get("id") or payload.get("id"))
-        ).first()
-        if version is None:
-            raise Http404
-        workflow = get_workflow(scope, version.flow_id, WRITE)
-        Workflow.objects.select_for_update().get(pk=workflow.pk)
-        from astron_console.publishing.models import PublicationCandidate
-
-        if PublicationCandidate.objects.filter(
-            resource_kind="workflow", resource_id=version.flow_id, version_id=version.pk
-        ).exists():
-            raise ValidationError("该版本已用于发布或审批，不能删除；请保留发布快照")
-        WorkflowVersion.objects.filter(pk=version.pk).update(deleted=2, is_deleted=1)
-        return None
+        return delete_version(scope, number(request.GET.get("id") or payload.get("id")))
     row = get_workflow(scope, payload.get("flowId"), READ if request.method == "GET" else WRITE)
     if request.method == "GET":
         params = dict(payload.items())
         params["page"] = params.get("current", params.get("page", 1))
-        return page(
+        result = page(
             WorkflowVersion.objects.filter(flow_id=row.flow_id, deleted=1, is_deleted=0).order_by(
                 "-id"
             ),
             params,
             version_data,
         )
+        return {**result, "currentVersionId": row.current_version_id}
+    from astron_console.publishing.services import select_workflow_current
+
+    if request.method == "PUT":
+        return select_workflow_current(scope, row, number(payload.get("versionId")))
+    version = save_version(scope, row, payload)
+    # Publication updates take the Agent lock before the Workflow lock.
+    return {
+        **version_data(version),
+        **select_workflow_current(scope, row, version.pk, from_save=True),
+    }
+
+
+@transaction.atomic
+def delete_version(scope, version_id):
+    version = WorkflowVersion.objects.filter(pk=version_id).first()
+    if version is None:
+        raise Http404
+    workflow = get_workflow(scope, version.flow_id, WRITE)
+    workflow = Workflow.objects.select_for_update().get(pk=workflow.pk)
+    if workflow.current_version_id == version.pk:
+        raise ValidationError("不能删除当前版本，请先切换到其他版本")
+    from astron_console.publishing.models import PublicationCandidate
+
+    if PublicationCandidate.objects.filter(
+        resource_kind="workflow", resource_id=version.flow_id, version_id=version.pk
+    ).exists():
+        raise ValidationError("该版本已用于发布或审批，不能删除；请保留发布快照")
+    WorkflowVersion.objects.filter(pk=version.pk).update(deleted=2, is_deleted=1)
+
+
+@transaction.atomic
+def save_version(scope, row, payload):
     row = Workflow.objects.select_for_update().get(pk=row.pk)
     if "data" in payload or "flowConfig" in payload or "advancedConfig" in payload:
         update_fields(row, payload, scope)
         row.save()
-    from .execution_context import freeze_graph
+    from .execution_context import freeze_graph, validate_current_references
 
     frozen = freeze_graph(scope, row.data)
+    validate_current_references(scope, frozen)
     version = WorkflowVersion.objects.create(
         flow_id=row.flow_id,
         version_num="v" + secrets.token_hex(8),
@@ -346,7 +364,7 @@ def versions(request):
 
     freeze_version(row, version)
     logger.info("Workflow version created workflow_id=%s version_id=%s", row.pk, version.pk)
-    return version_data(version)
+    return version
 
 
 @api_endpoint(["POST"])
@@ -380,7 +398,7 @@ def restore(request):
 def latest(request):
     scope = scope_for(request, READ)
     row = get_workflow(scope, request.GET.get("flowId"))
-    version = get_version(row)
+    version = current_workflow_version(row)
     result = workflow_data(row)
     frozen = version_data(version)
     result.update(
@@ -408,7 +426,9 @@ def inputs_info(request):
     scope = scope_for(request, READ)
     row = get_workflow(scope, request.GET.get("flowId"))
     version = request.GET.get("version")
-    graph = normalize_graph(get_version(row, version).data if version else row.data)
+    graph = normalize_graph(
+        get_version(row, version).data if version else current_workflow_version(row).data
+    )
     return next(
         (
             node["data"].get("outputs", [])
@@ -462,6 +482,7 @@ def strategies(request, category):
 @api_endpoint(["POST"])
 def build(request):
     from .authorization import EXECUTE
+    from .execution_context import validate_current_references
     from .validation import validate_graph
 
     scope = scope_for(request, EXECUTE)
@@ -472,6 +493,7 @@ def build(request):
         else get_workflow(scope, payload.get("flowId"), EXECUTE)
     )
     graph = preserve_bindings(payload_graph(payload, parsed(row.data)), row.data)
+    validate_current_references(scope, graph)
     validate_graph(graph, row, scope)
     if "data" in payload:
         require_resource_access(

@@ -38,13 +38,14 @@ Call the gateway address shown after publishing. Do not call `core-workflow:7880
 
 1. Create and debug a workflow in the Astron Agent console.
 2. Select **Publish** in the workflow editor.
-3. Choose **Publish as API** and open its configuration.
-4. Create or select an application, then complete the publication flow.
-5. Copy the generated values:
+3. Choose **Publish as API**, select or create a calling application, and confirm. Requests from team members take effect after approval.
+4. Open **Publish as API** again and select an authorized application to copy its Authorization value or cURL command. You can also grant or revoke access from this dialog.
+5. Copy the values needed for calls.
    - **Service URL**
    - **Flow ID**
-   - **API Key**
-   - **API Secret**
+   - The authorized application's **API Key** and **API Secret**
+
+An application can call multiple authorized workflows, Agents, or Super Agents with the same credentials. Revoking access to one resource leaves the application's other resource grants intact.
 
 Keep the API Secret in a server-side secret store. Do not put it in browser code, mobile packages, source control, screenshots, or client-visible logs.
 
@@ -72,13 +73,13 @@ curl --no-buffer \
 
 | Field | Meaning |
 | --- | --- |
-| `flow_id` | Workflow bound to the authenticated application. |
+| `flow_id` | Workflow that the authenticated application is authorized to call. |
 | `parameters` | Start-node inputs; replace `query` with the published workflow's actual input names. |
 | `uid` | Nonempty business user identifier, at most 512 characters; defaults to `default`. `user` is also accepted. |
 | `sessionId` | Optional session correlation identifier, at most 96 characters. |
 | `stream` | Boolean, defaults to `true`; `false` waits for the execution result. |
 
-Calls use the immutable release bound to the application. A later publication does not change an existing run. Clients cannot select an arbitrary draft through `version` or submit `history` as trusted server-side conversation state.
+New calls use the workflow's current version. Once a version takes effect, new calls through the marketplace, API, and WeChat switch together. An existing run keeps the version selected at startup. Callers cannot select a version with `version` or supply server-side conversation state with `history`.
 
 Independent Agents use `POST /agent/v1/chat/completions` with the same authorization and this request shape:
 
@@ -161,7 +162,7 @@ For repository-level extension work, see [Project Modules](../PROJECT_MODULES.md
 | Symptom | Check |
 | --- | --- |
 | `401` or a missing/malformed credential error | Header must be exactly `Authorization: Bearer <application-key>:<application-secret>`. Confirm neither value is empty. |
-| `Failed to get application` | Confirm the API Key and Secret belong to the application selected at publication time. |
+| `Failed to get application` | Confirm the API Key and Secret belong to the same application and check that it has access to the target resource. |
 | Workflow not found or not authorized | Use the Flow ID shown for the published API, not the App ID or an editor-only ID. |
 | Parameter validation error | Send a `parameters` object whose keys and value types match the Start node. |
 | Output arrives all at once | Disable response buffering in every reverse proxy and use an SSE-capable HTTP client. |

@@ -1,6 +1,5 @@
 import http from '@/utils/http';
 import type { UserApp } from '@/types/common';
-import type { PublishApprovalDecision } from '@/services/release-management';
 
 export interface CreateApplication {
   appName: string;
@@ -11,12 +10,12 @@ export interface CreateApplication {
 export interface PublishedApiInfo {
   botId: number;
   botName: string;
-  appId: string;
-  appName: string;
+  appId?: string;
+  appName?: string;
   appKey?: string;
   appSecret?: string;
   serviceUrl: string;
-  resourceKind: 'agent' | 'workflow';
+  resourceKind: 'agent' | 'workflow' | 'super-agent';
   flowId: string;
   versionId: number;
   requestExample: Record<string, unknown>;
@@ -42,8 +41,29 @@ export const publishedApiInfo = (
 ): Promise<PublishedApiInfo | null> =>
   http.get('/publish-api/get-bot-api-info', { params: { botId, ...options } });
 
-export const bindPublishedApi = (
-  botId: string,
-  appId: string
-): Promise<PublishApprovalDecision> =>
-  http.post('/publish-api/create-bot-api', { botId, appId });
+export interface ApiApplication {
+  appId: string;
+  appName: string;
+  authorized: boolean;
+  owned: boolean;
+}
+
+export interface ApiApplicationAccess {
+  enabled: boolean;
+  canManage: boolean;
+  requiresApproval: boolean;
+  pendingApproval: boolean;
+  applications: ApiApplication[];
+}
+
+export const listApiApplications = (
+  botId: string | number
+): Promise<ApiApplicationAccess> =>
+  http.get(`/publish/bots/${botId}/api-applications`);
+
+export const updateApiApplication = (
+  botId: string | number,
+  appId: string,
+  action: 'GRANT' | 'REVOKE'
+): Promise<{ appId: string; authorized: boolean }> =>
+  http.post(`/publish/bots/${botId}/api-applications`, { appId, action });

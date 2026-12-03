@@ -11,8 +11,8 @@ from django.urls import include, path
 from astron_console.accounts.models import User, UserProfile
 from astron_console.agents import conversations
 from astron_console.agents.conversation_models import AgentFile, AgentRun, AgentSession
-from astron_console.agents.definitions import READ
-from astron_console.agents.models import Agent
+from astron_console.agents.definitions import READ, definition
+from astron_console.agents.models import Agent, AgentState, AgentVersion
 from astron_console.resources.models import Model
 from astron_console.spaces.models import Space, SpaceMember, SpacePermission
 from astron_console.spaces.permissions import ResourceScope
@@ -75,6 +75,10 @@ class ConversationTests(TransactionTestCase):
             support_upload=1,
             support_context=1,
         )
+        self.version = AgentVersion.objects.create(
+            agent_id=self.agent.pk, definition=definition(self.agent), created_by=self.owner.pk
+        )
+        AgentState.objects.create(agent_id=self.agent.pk, current_version_id=self.version.pk)
         self.scope = ResourceScope(self.owner.pk, None, None)
         self.session = AgentSession.objects.create(agent_id=self.agent.pk, uid=self.owner.pk)
         self.client.force_login(self.owner)
@@ -470,8 +474,7 @@ class ConversationTests(TransactionTestCase):
         )
 
     def test_draft_and_old_release_keep_history_and_files_without_personality(self):
-        from astron_console.agents.definitions import definition
-        from astron_console.agents.models import AgentVersion, Personality
+        from astron_console.agents.models import Personality
 
         Agent.objects.filter(pk=self.agent.pk).update(support_context=0, support_upload=0)
         Personality.objects.create(bot_id=self.agent.pk, personality="retired persona")
@@ -492,8 +495,11 @@ class ConversationTests(TransactionTestCase):
         version = AgentVersion.objects.create(
             agent_id=self.agent.pk, definition=stored, created_by=self.owner.pk
         )
+        AgentState.objects.filter(agent_id=self.agent.pk).update(current_version_id=version.pk)
         for version_id in (None, version.pk):
-            session = AgentSession.objects.create(agent_id=self.agent.pk, uid=self.owner.pk)
+            session = AgentSession.objects.create(
+                agent_id=self.agent.pk, uid=self.owner.pk, kind="chat" if version_id else "debug"
+            )
             AgentRun.objects.create(
                 session=session, question="first turn", answer="previous answer", status="completed"
             )
@@ -536,13 +542,11 @@ class ConversationTests(TransactionTestCase):
 
     @override_settings(WORKFLOW_INTERNAL_API_KEY="internal-test-key")
     def test_published_resolver_rechecks_identity_and_has_no_credentials(self):
-        from astron_console.agents.definitions import definition
-        from astron_console.agents.models import AgentState, AgentVersion
 
         version = AgentVersion.objects.create(
             agent_id=self.agent.pk, definition=definition(self.agent), created_by=self.owner.pk
         )
-        AgentState.objects.create(agent_id=self.agent.pk, published_version_id=version.pk)
+        AgentState.objects.filter(agent_id=self.agent.pk).update(current_version_id=version.pk)
         query = {"uid": self.owner.pk, "agentId": self.agent.pk}
         url = "/agents/internal/resolve"
         self.assertEqual(self.client.get(url, query).status_code, 403)

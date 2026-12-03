@@ -12,7 +12,7 @@ from django.urls import include, path
 
 from astron_console.accounts.models import User, UserProfile
 from astron_console.agents.definitions import READ, WRITE
-from astron_console.agents.models import Agent, AgentState
+from astron_console.agents.models import Agent, AgentState, AgentVersion
 from astron_console.publishing import services, tenant
 from astron_console.publishing.models import App, Approval, Publication, PublicRunGrant, ShareRecord
 from astron_console.resources.common import UpstreamError
@@ -125,14 +125,33 @@ class PublicationTests(TestCase):
         )
         self.assertEqual(response.status_code, 400)
         self.client.force_login(self.member)
+        from astron_console.agents.definitions import definition
+
+        changed = AgentVersion.objects.create(
+            agent_id=self.bot.pk, definition=definition(self.bot), created_by=self.member.pk
+        )
         response = self.client.put(
-            f"/agents/{self.bot.pk}/published-version",
-            json.dumps({"versionId": approval.candidate.version_id}),
+            f"/agents/{self.bot.pk}/current-version",
+            json.dumps({"versionId": changed.pk}),
             content_type="application/json",
             HTTP_SPACE_ID=str(self.space.pk),
         )
         self.assertEqual(response.status_code, 200, response.content)
-        self.assertTrue(response.json()["data"]["approvalRequired"])
+        result = response.json()["data"]
+        self.assertTrue(result["approvalRequired"])
+        self.assertEqual(result["currentVersionId"], approval.candidate.version_id)
+        self.assertEqual(
+            Publication.objects.get().candidate.version_id, approval.candidate.version_id
+        )
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            f"/publish/approvals/{result['approvalId']}/approve",
+            data="{}",
+            content_type="application/json",
+            HTTP_SPACE_ID=str(self.space.pk),
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(Publication.objects.get().candidate.version_id, changed.pk)
 
     def test_reject_cancel_and_activation_failure_leave_old_pointer(self):
         old = services.submit(self.scope, self.bot.pk, "MARKET")["versionId"]
@@ -213,17 +232,17 @@ class PublicationTests(TestCase):
                 app_key="key",
                 app_secret="secret",
             )
-        earlier = services.submit(owner_scope, self.bot.pk, "API", target_id="earlier")
+        services.submit(owner_scope, self.bot.pk, "API", target_id="earlier")
         self.bot.bot_name = "edited"
         self.bot.save()
-        services.submit(owner_scope, self.bot.pk, "API", target_id="later")
+        latest = services.submit(owner_scope, self.bot.pk, "API", target_id="later")
         params = {"botId": self.bot.pk, "appId": "earlier", "metadataOnly": "true"}
         response = self.client.get("/publish-api/get-bot-api-info", params, **scope_header)
         self.assertEqual(response.status_code, 200)
         self.assertIn("no-store", response.headers["Cache-Control"])
         info = response.json()["data"]
-        self.assertEqual((info["appId"], info["versionId"]), ("earlier", earlier["versionId"]))
-        self.assertEqual((info["resourceKind"], info["botName"]), ("agent", "original"))
+        self.assertEqual((info["appId"], info["versionId"]), ("earlier", latest["versionId"]))
+        self.assertEqual((info["resourceKind"], info["botName"]), ("agent", "edited"))
         self.assertNotIn("appKey", info)
         self.assertNotIn("appSecret", info)
 
@@ -236,7 +255,7 @@ class PublicationTests(TestCase):
             stream = self.call_example(info, "earlier")
         self.assertIn(b"example answer", stream)
         self.assertIn(b'"finish_reason": "stop"', stream)
-        self.assertEqual(PublicRunGrant.objects.get().candidate.version_id, earlier["versionId"])
+        self.assertEqual(PublicRunGrant.objects.get().candidate.version_id, latest["versionId"])
         self.client.force_login(self.member)
         response = self.client.get("/publish-api/get-bot-api-info", params, **scope_header)
         self.assertEqual(response.status_code, 200)
@@ -317,27 +336,26 @@ class PublicationTests(TestCase):
                 tenant.create_app("owner", "new", "description", "idempotency-key")
             self.assertEqual(call.call_count, 1)
 
-    def test_api_offline_requires_exact_target_and_restores_remaining_version(self):
+    def test_api_offline_preserves_current_version_and_other_channel(self):
         from astron_console.agents.definitions import resolve_version
         from astron_console.publishing.models import BotAPI
 
-        market = services.submit(self.scope, self.bot.pk, "MARKET")
+        services.submit(self.scope, self.bot.pk, "MARKET")
         for app_id in ("app-a", "app-b"):
             App.objects.create(uid="owner", app_id=app_id, app_name=app_id)
-            services.submit(self.scope, self.bot.pk, "API", target_id=app_id)
+            latest = services.submit(self.scope, self.bot.pk, "API", target_id=app_id)
         self.assertEqual(BotAPI.objects.filter(bot_id=self.bot.pk).count(), 2)
-        with self.assertRaises(ValidationError):
-            services.offline(self.scope, self.bot.pk, "API")
+        services.offline(self.scope, self.bot.pk, "API")
         self.assertEqual(Publication.objects.filter(channel="API", active=True).count(), 2)
         services.offline(self.scope, self.bot.pk, "API", "app-a")
         self.assertTrue(Publication.objects.get(channel="API", target_id="app-b").active)
         services.offline(self.scope, self.bot.pk, "API", "app-b")
-        self.assertEqual(resolve_version(self.scope, self.bot.pk)["versionId"], market["versionId"])
+        self.assertEqual(resolve_version(self.scope, self.bot.pk)["versionId"], latest["versionId"])
         with self.assertRaises(ValidationError):
             services.submit(self.scope, self.bot.pk, "MARKET", target_id="app-a")
 
     @patch("astron_console.publishing.services.validate_graph")
-    def test_workflow_renaming_affects_only_new_publication_and_state_restores(self, validate):
+    def test_workflow_renaming_updates_current_version_across_channels(self, validate):
         from astron_console.workflows.management_views import create_workflow
 
         workflow = create_workflow(self.scope, {"name": "original workflow"})
@@ -359,7 +377,7 @@ class PublicationTests(TestCase):
         second = services.submit(self.scope, bot.pk, "API", target_id="workflow-app")
         first_pub = Publication.objects.get(pk=first["publicationId"])
         second_pub = Publication.objects.get(pk=second["publicationId"])
-        self.assertEqual(first_pub.candidate.definition["botName"], "original workflow")
+        self.assertEqual(first_pub.candidate_id, second_pub.candidate_id)
         self.assertEqual(second_pub.candidate.definition["botName"], workflow.name)
         self.assertEqual(second_pub.candidate.definition["botDesc"], workflow.description)
         self.assertEqual(second_pub.candidate.definition["avatar"], workflow.avatar_icon)
@@ -474,7 +492,7 @@ class GatewayAndWorkflowTests(PublicationTests):
         self.assertEqual(adopt_legacy()["existing"], 1)
 
     @patch("astron_console.publishing.services.validate_graph")
-    def test_legacy_market_and_api_use_their_own_successful_release(self, validate):
+    def test_legacy_market_and_api_adopt_one_current_version(self, validate):
         from astron_console.publishing.legacy import adopt_legacy
         from astron_console.publishing.models import BotAPI, LegacyMarket
         from astron_console.workflows.management_views import create_workflow
@@ -485,7 +503,7 @@ class GatewayAndWorkflowTests(PublicationTests):
         App.objects.create(app_id="legacy-app", uid="owner", is_delete=0)
         BotAPI.objects.create(bot_id=bot.pk, app_id="legacy-app", uid="owner")
         LegacyMarket.objects.create(bot_id=bot.pk, uid="owner", bot_status=1)
-        api_version = WorkflowVersion.objects.create(
+        WorkflowVersion.objects.create(
             flow_id=workflow.flow_id,
             version_num="api",
             data=workflow.data,
@@ -504,7 +522,12 @@ class GatewayAndWorkflowTests(PublicationTests):
             Publication.objects.get(channel="MARKET").candidate.version_id, market_version.pk
         )
         self.assertEqual(
-            Publication.objects.get(channel="API").candidate.version_id, api_version.pk
+            set(
+                Publication.objects.filter(channel="API").values_list(
+                    "candidate__version_id", flat=True
+                )
+            ),
+            {market_version.pk},
         )
 
 
@@ -541,7 +564,10 @@ class LegacyPromptTests(TestCase):
         with self.assertRaisesMessage(ValidationError, "API缺少独立完整发布快照"):
             recorded_definition(bot, market, "API")
         self.assertEqual(adopt_legacy()["imported"], 1)
-        self.assertEqual(AgentState.objects.get(agent_id=bot.pk).published_version_id, internal.pk)
+        self.assertEqual(
+            AgentState.objects.get(agent_id=bot.pk).current_version_id,
+            Publication.objects.get().candidate.version_id,
+        )
         definition = Publication.objects.get().candidate.definition
         self.assertEqual(definition["prompt"], market.prompt)
         self.assertNotIn("personality", definition)

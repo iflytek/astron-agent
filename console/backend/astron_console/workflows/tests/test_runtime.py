@@ -52,7 +52,7 @@ class RuntimeTests(TransactionTestCase):
             definition={"modelId": self.model.pk, "prompt": "v1"},
         )
         self.state = AgentState.objects.create(
-            agent_id=self.agent.pk, published_version_id=self.version.pk
+            agent_id=self.agent.pk, current_version_id=self.version.pk
         )
         self.graph = starter_graph()
         self.graph["nodes"].insert(
@@ -76,6 +76,30 @@ class RuntimeTests(TransactionTestCase):
             url, json.dumps(payload), content_type="application/json", **headers
         )
 
+    def test_formal_run_uses_current_and_editor_debug_can_use_draft(self):
+        payload = {"flowId": self.workflow.flow_id, "inputs": {}}
+        self.assertEqual(self.post("/workflow/chat", payload).status_code, 400)
+        response = self.post("/workflow/chat", {**payload, "debug": True})
+        self.assertEqual(
+            response.status_code, 200, response.content if not response.streaming else ""
+        )
+        self.assertIsNone(WorkflowRun.objects.get().version_id)
+        response.close()
+
+        current = WorkflowVersion.objects.create(
+            flow_id=self.workflow.flow_id, version_num="current", data=self.workflow.data
+        )
+        self.workflow.current_version_id = current.pk
+        self.workflow.data = json.dumps(starter_graph())
+        self.workflow.save(update_fields=["current_version_id", "data"])
+        response = self.post("/workflow/chat", payload)
+        self.assertEqual(
+            response.status_code, 200, response.content if not response.streaming else ""
+        )
+        run = WorkflowRun.objects.get(version_id=current.pk)
+        self.assertEqual(run.resolved_agents["agent::one"]["versionId"], self.version.pk)
+        response.close()
+
     def test_versions_fixed_for_retry_resume_and_new_run_updates(self):
         SandboxConfig.objects.create(uid=self.user.pk, enabled=True, api_key="sandbox-key")
         first = prepare_run(self.scope, self.workflow, {"question": "hello"})
@@ -85,7 +109,7 @@ class RuntimeTests(TransactionTestCase):
             created_by=self.user.pk,
             definition={"modelId": self.model.pk, "prompt": "v2"},
         )
-        self.state.published_version_id = second_version.pk
+        self.state.current_version_id = second_version.pk
         self.state.save()
         first.status = "paused"
         first.save()
@@ -165,7 +189,7 @@ class RuntimeTests(TransactionTestCase):
         version = AgentVersion.objects.create(
             agent_id=self.agent.pk, created_by=self.user.pk, definition=stored
         )
-        self.state.published_version_id = version.pk
+        self.state.current_version_id = version.pk
         self.state.save()
         run = prepare_run(self.scope, self.workflow, {})
         claim_run(run)
@@ -196,15 +220,15 @@ class RuntimeTests(TransactionTestCase):
         result = self.client.get("/workflow/agent-node/prompt-template")
         self.assertEqual(result.status_code, 404)
 
-    def test_agent_node_requires_existing_published_reference(self):
+    def test_agent_node_requires_existing_current_reference(self):
         for params in ({}, {"modelId": self.model.pk}, {"agentId": True}):
             self.graph["nodes"][1]["data"]["nodeParam"] = params
             with self.assertRaisesMessage(ValidationError, "请选择已有 Agent"):
                 prepare_run(self.scope, self.workflow, {}, graph=self.graph)
         self.graph["nodes"][1]["data"]["nodeParam"] = {"agentId": self.agent.pk}
-        self.state.published_version_id = None
+        self.state.current_version_id = None
         self.state.save()
-        with self.assertRaisesMessage(ValidationError, "Agent尚无已发布版本"):
+        with self.assertRaisesMessage(ValidationError, "Agent 尚无当前版本"):
             prepare_run(self.scope, self.workflow, {}, graph=self.graph)
 
     def test_agent_reference_cannot_cross_owner_scope(self):
@@ -439,7 +463,7 @@ class RuntimeTests(TransactionTestCase):
             definition={"modelId": self.model.pk, "prompt": "child-v1"},
         )
         child_state = AgentState.objects.create(
-            agent_id=child_agent.pk, published_version_id=child_version.pk
+            agent_id=child_agent.pk, current_version_id=child_version.pk
         )
         child_graph = starter_graph()
         child_graph["nodes"].insert(
@@ -456,6 +480,11 @@ class RuntimeTests(TransactionTestCase):
             name="child",
             data=json.dumps(child_graph),
         )
+        child_flow_version = WorkflowVersion.objects.create(
+            flow_id=child_flow.flow_id, version_num="v1", data=child_flow.data
+        )
+        child_flow.current_version_id = child_flow_version.pk
+        child_flow.save(update_fields=["current_version_id"])
         AgentVersion.objects.filter(pk=self.version.pk).update(
             definition={"modelId": self.model.pk, "workflows": [child_flow.pk]}
         )
@@ -466,7 +495,7 @@ class RuntimeTests(TransactionTestCase):
             created_by=self.user.pk,
             definition={"modelId": self.model.pk, "prompt": "child-v2"},
         )
-        child_state.published_version_id = child_v2.pk
+        child_state.current_version_id = child_v2.pk
         child_state.save()
         child_flow.data = json.dumps(
             {
@@ -484,6 +513,7 @@ class RuntimeTests(TransactionTestCase):
             parent_context=(root.pk, parent.pk, chain),
             invocation_id="tool-1",
         )
+        self.assertEqual(child.version_id, child_flow_version.pk)
         self.assertEqual(child.resolved_agents["agent::child"]["versionId"], child_version.pk)
         with self.assertRaises(ValidationError):
             prepare_run(

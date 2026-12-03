@@ -40,6 +40,7 @@ class Workflow(models.Model):
     create_time = models.DateTimeField(default=django_timezone.now)
     update_time = models.DateTimeField(default=django_timezone.now, null=True)
     published_data = models.TextField(null=True)
+    current_version_id = models.BigIntegerField(null=True)
     data = models.TextField(null=True)
     avatar_icon = models.CharField(max_length=1000, null=True)
     avatar_color = models.CharField(max_length=255, null=True)

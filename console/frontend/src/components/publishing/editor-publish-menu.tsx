@@ -1,59 +1,61 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
-import { Alert, Button, Dropdown, Modal, Select, Spin, message } from 'antd';
+import { Alert, Button, Dropdown, Modal, message } from 'antd';
+import type { MenuProps } from 'antd';
 import {
   ApiOutlined,
   CloudUploadOutlined,
   DownOutlined,
   SaveOutlined,
   ShopOutlined,
+  WechatOutlined,
 } from '@ant-design/icons';
 import http from '@/utils/http';
 import useSpaceStore from '@/store/space-store';
+import WechatBinding from '@/components/channels/wechat-binding';
+import { errorText } from '@/pages/agents/errors';
 import { ApiCallDialog, type ApiCallTarget } from './api-call-guide';
 import styles from './editor-publish-menu.module.scss';
 
 interface EditorPublishMenuProps {
-  target: { kind: 'workflow' | 'agent'; id: string | number };
+  target: { kind: 'workflow' | 'agent' | 'super-agent'; id: string | number };
   name: string;
-  onSaveVersion: () => void;
+  className?: string;
+  expectedRevision?: number;
+  onSaveVersion?: () => void;
   beforePublish?: () => Promise<unknown>;
   disabled?: boolean;
   saveVersionDisabled?: boolean;
   disabledReason?: string;
   onPublishingChange?: (busy: boolean) => void;
+  onPublished?: (versionId: number) => void;
 }
 
-interface PublishApp {
-  appId: string;
-  appName: string;
-}
+type Channel = 'MARKET' | 'API' | 'WECHAT';
 
-type Channel = 'MARKET' | 'API';
-
-const describeError = (reason: unknown): string =>
-  reason && typeof reason === 'object' && 'message' in reason
-    ? String(reason.message)
-    : '发布失败，请重试';
+const channelTitles: Record<Channel, string> = {
+  MARKET: '发布到市场',
+  API: '发布为 API',
+  WECHAT: '发布到微信',
+};
 
 export default function EditorPublishMenu({
   target,
   name,
+  className,
+  expectedRevision,
   onSaveVersion,
   beforePublish,
   disabled = false,
   saveVersionDisabled = false,
   disabledReason,
   onPublishingChange,
+  onPublished,
 }: EditorPublishMenuProps): ReactElement {
   const isWorkflow = target.kind === 'workflow';
   const spaceId = useSpaceStore(state => state.spaceId);
   const enterpriseId = useSpaceStore(state => state.enterpriseId);
-  const [channel, setChannel] = useState<Channel | null>(null);
-  const [apps, setApps] = useState<PublishApp[]>([]);
-  const [appId, setAppId] = useState('');
-  const [appsLoading, setAppsLoading] = useState(false);
-  const [appsError, setAppsError] = useState('');
-  const [appsRevision, setAppsRevision] = useState(0);
+  const [channel, setChannel] = useState<'MARKET' | null>(null);
+  const [wechatBot, setWechatBot] = useState<string | number | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [error, setError] = useState('');
   const [calling, setCalling] = useState<ApiCallTarget | null>(null);
@@ -66,8 +68,7 @@ export default function EditorPublishMenu({
     generation.current += 1;
     submitting.current = false;
     setChannel(null);
-    setApps([]);
-    setAppId('');
+    setWechatBot(null);
     setError('');
     setCalling(null);
     setPublishing(false);
@@ -77,49 +78,37 @@ export default function EditorPublishMenu({
     };
   }, [target.kind, target.id, spaceId, enterpriseId]);
 
-  useEffect(() => {
-    if (channel !== 'API') return;
-    let active = true;
-    setApps([]);
-    setAppId('');
-    setAppsError('');
-    setAppsLoading(true);
-    const load = async (): Promise<void> => {
-      const bot =
-        target.kind === 'workflow'
-          ? await http.post<unknown, { botId: number }>(
-              '/publish/workflows/bind',
-              { workflowId: target.id }
-            )
-          : { botId: target.id };
-      if (!active) return;
-      // The preparation endpoint omits application keys and secrets.
-      const data = await http.get<unknown, { apps: PublishApp[] }>(
-        `/publish/bots/${bot.botId}/prepare`,
-        { params: { type: 'API' } }
-      );
-      if (active) setApps(data.apps);
-    };
-    void load()
-      .catch(reason => {
-        if (active) setAppsError(describeError(reason));
-      })
-      .finally(() => {
-        if (active) setAppsLoading(false);
-      });
-    return (): void => {
-      active = false;
-    };
-  }, [channel, target.kind, target.id, spaceId, enterpriseId, appsRevision]);
+  const resolveBotId = async (): Promise<number | string> =>
+    isWorkflow
+      ? (
+          await http.post<unknown, { botId: number }>(
+            '/publish/workflows/bind',
+            {
+              workflowId: target.id,
+            }
+          )
+        ).botId
+      : target.id;
 
-  const publish = async (): Promise<void> => {
-    if (
-      disabled ||
-      submitting.current ||
-      !channel ||
-      (channel === 'API' && !appId)
-    )
-      return;
+  const openApi = async (): Promise<void> => {
+    const currentGeneration = generation.current;
+    setPublishing(true);
+    try {
+      const botId = await resolveBotId();
+      if (currentGeneration === generation.current) setCalling({ botId });
+    } catch (reason) {
+      if (currentGeneration === generation.current)
+        void message.error(errorText(reason));
+    } finally {
+      if (currentGeneration === generation.current) setPublishing(false);
+    }
+  };
+
+  const publish = async (
+    selected: Channel,
+    initialAppId?: string
+  ): Promise<boolean> => {
+    if (disabled || submitting.current) return false;
     const currentGeneration = generation.current;
     submitting.current = true;
     setPublishing(true);
@@ -127,36 +116,42 @@ export default function EditorPublishMenu({
     setError('');
     try {
       await beforePublish?.();
-      if (currentGeneration !== generation.current) return;
-      const bot =
-        target.kind === 'workflow'
-          ? await http.post<unknown, { botId: number }>(
-              '/publish/workflows/bind',
-              { workflowId: target.id }
-            )
-          : { botId: target.id };
-      if (currentGeneration !== generation.current) return;
-      const result = await http.post<unknown, { approvalRequired?: boolean }>(
-        `/publish/bots/${bot.botId}`,
-        {
-          publishType: channel,
-          action: 'PUBLISH',
-          publishData: { appId: channel === 'API' ? appId : '' },
-        }
-      );
-      if (currentGeneration !== generation.current) return;
+      if (currentGeneration !== generation.current) return false;
+      const botId =
+        selected === 'API' && calling ? calling.botId : await resolveBotId();
+      if (currentGeneration !== generation.current) return false;
+      if (selected === 'WECHAT') {
+        setWechatBot(botId);
+        return true;
+      }
+      const result = await http.post<
+        unknown,
+        { approvalRequired?: boolean; versionId?: number }
+      >(`/publish/bots/${botId}`, {
+        publishType: selected,
+        action: 'PUBLISH',
+        publishData: { expectedRevision, initialAppId },
+      });
+      if (currentGeneration !== generation.current) return false;
       setChannel(null);
-      if (channel === 'API' && !result.approvalRequired) {
-        setCalling({ botId: bot.botId, appId });
+      if (!result.approvalRequired) {
+        if (result.versionId != null) onPublished?.(result.versionId);
+      } else if (selected === 'API') {
+        setCalling(null);
       }
       message.success(
         result.approvalRequired
           ? '已提交发布审批，审批通过后新版本生效。'
-          : '发布成功，新的调用将使用此次版本。'
+          : '发布成功，已启用的渠道将使用新版本。'
       );
+      return true;
     } catch (reason) {
-      if (currentGeneration === generation.current)
-        setError(describeError(reason));
+      if (currentGeneration === generation.current) {
+        if (selected === 'API') throw reason;
+        if (selected === 'WECHAT') void message.error(errorText(reason));
+        else setError(errorText(reason));
+      }
+      return false;
     } finally {
       if (currentGeneration === generation.current) {
         submitting.current = false;
@@ -166,10 +161,45 @@ export default function EditorPublishMenu({
     }
   };
 
-  const openChannel = (value: Channel): void => {
-    setError('');
-    setChannel(value);
-  };
+  const items: MenuProps['items'] = [
+    {
+      key: 'market',
+      label: channelTitles.MARKET,
+      icon: isWorkflow ? <ShopOutlined /> : undefined,
+      disabled,
+      onClick: () => {
+        setError('');
+        setChannel('MARKET');
+      },
+    },
+    {
+      key: 'api',
+      label: channelTitles.API,
+      icon: isWorkflow ? <ApiOutlined /> : undefined,
+      onClick: () => void openApi(),
+    },
+    {
+      key: 'wechat',
+      label: channelTitles.WECHAT,
+      icon: isWorkflow ? <WechatOutlined /> : undefined,
+      disabled,
+      onClick: () => void publish('WECHAT'),
+    },
+  ];
+  if (onSaveVersion) {
+    items.push(
+      { type: 'divider' },
+      {
+        key: 'version',
+        label: '保存版本',
+        icon: isWorkflow ? <SaveOutlined /> : undefined,
+        disabled: disabled || saveVersionDisabled,
+        onClick: onSaveVersion,
+      }
+    );
+  }
+
+  const title = channel ? channelTitles[channel] : '发布';
 
   return (
     <>
@@ -177,109 +207,41 @@ export default function EditorPublishMenu({
         trigger={['click']}
         placement="bottomRight"
         overlayClassName={isWorkflow ? styles.workflowMenu : undefined}
-        menu={{
-          items: [
-            {
-              key: 'market',
-              label: '发布到市场',
-              icon: isWorkflow ? <ShopOutlined /> : undefined,
-              onClick: (): void => openChannel('MARKET'),
-            },
-            {
-              key: 'api',
-              label: '发布为 API',
-              icon: isWorkflow ? <ApiOutlined /> : undefined,
-              onClick: (): void => openChannel('API'),
-            },
-            { type: 'divider' },
-            {
-              key: 'version',
-              label: '保存版本',
-              icon: isWorkflow ? <SaveOutlined /> : undefined,
-              disabled: saveVersionDisabled,
-              onClick: onSaveVersion,
-            },
-          ],
-        }}
-        disabled={disabled || publishing}
+        menu={{ items }}
+        disabled={!target.id || publishing}
       >
         <Button
           type="primary"
-          className={isWorkflow ? styles.workflowTrigger : undefined}
+          className={isWorkflow ? styles.workflowTrigger : className}
           icon={isWorkflow ? <CloudUploadOutlined /> : undefined}
-          disabled={disabled || publishing}
+          disabled={!target.id || publishing}
           title={disabledReason}
         >
           发布 <DownOutlined />
         </Button>
       </Dropdown>
       <Modal
-        title={channel === 'API' ? '发布为 API' : '发布到市场'}
+        title={title}
         open={channel !== null}
         confirmLoading={publishing}
         closable={!publishing}
         maskClosable={!publishing}
         keyboard={!publishing}
         cancelButtonProps={{ disabled: publishing }}
-        okText={channel === 'API' ? '发布为 API' : '发布到市场'}
+        okText={title}
         cancelText="取消"
-        okButtonProps={{
-          disabled:
-            disabled ||
-            (channel === 'API' &&
-              (appsLoading || Boolean(appsError) || !appId)),
-        }}
+        okButtonProps={{ disabled }}
         onCancel={() => {
           if (!publishing) setChannel(null);
         }}
-        onOk={() => void publish()}
+        onOk={() => {
+          if (channel) void publish(channel);
+        }}
       >
-        <p className="mb-4">
-          {channel === 'API'
-            ? `将“${name}”的已保存配置发布到所选应用，新的 API 调用使用此次版本。`
-            : `将“${name}”的已保存配置发布到市场，市场用户可访问此次版本。`}
-          后续编辑不会修改本次发布；需要审批时将先提交审批。
+        <p>
+          从“{name}
+          ”的已保存配置创建新版本。发布成功或审批通过后，所有已启用渠道都将使用这个版本。
         </p>
-        {channel === 'API' && (
-          <>
-            {appsLoading && <Spin aria-label="正在读取发布应用" />}
-            {appsError && (
-              <Alert
-                type="error"
-                showIcon
-                message="无法读取发布应用"
-                description={appsError}
-                action={
-                  <Button onClick={() => setAppsRevision(value => value + 1)}>
-                    重试
-                  </Button>
-                }
-              />
-            )}
-            {!appsLoading && !appsError && (
-              <label className="flex flex-col gap-2">
-                API 发布应用
-                <Select
-                  aria-label="API 发布应用"
-                  disabled={publishing}
-                  value={appId || undefined}
-                  placeholder="选择应用"
-                  onChange={setAppId}
-                  options={apps.map(app => ({
-                    value: app.appId,
-                    label: app.appName,
-                  }))}
-                />
-                {!apps.length && (
-                  <p>
-                    暂无可用应用，请先在<a href="/management/app">应用与密钥</a>
-                    中创建应用。
-                  </p>
-                )}
-              </label>
-            )}
-          </>
-        )}
         {disabled && disabledReason && (
           <Alert
             className="mt-3"
@@ -292,8 +254,22 @@ export default function EditorPublishMenu({
           <Alert className="mt-3" type="error" showIcon message={error} />
         )}
       </Modal>
+      {wechatBot !== null && (
+        <WechatBinding
+          botId={wechatBot}
+          expectedRevision={expectedRevision}
+          autoOpen
+          onClose={() => setWechatBot(null)}
+        />
+      )}
       {calling && (
-        <ApiCallDialog target={calling} onClose={() => setCalling(null)} />
+        <ApiCallDialog
+          target={calling}
+          publishDisabled={disabled}
+          disabledReason={disabledReason}
+          onPublish={appId => publish('API', appId)}
+          onClose={() => setCalling(null)}
+        />
       )}
     </>
   );

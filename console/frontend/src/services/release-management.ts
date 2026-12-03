@@ -99,6 +99,7 @@ export interface PublishApproval {
   publishType: string;
   publishAction: string;
   targetId?: string;
+  initialAppId?: string;
   approvalStatus: string;
   requesterUid: string;
   reviewerUid?: string;

@@ -11,7 +11,7 @@ from astron_console.http import api_endpoint
 from astron_console.resources.common import page, scope_for, upstream_errors
 from astron_console.resources.local_sandbox import delete_resource_file, resource_files
 
-from .authorization import EXECUTE, READ, get_workflow
+from .authorization import EXECUTE, READ, current_workflow_version, get_workflow
 from .execution_context import cancel_root, select_graph
 from .lifecycle import (
     claim_run,
@@ -73,9 +73,16 @@ def chat(request):
     if payload.get("regen"):
         raise ValidationError("重试请使用原运行标识，不能重新选择当前版本")
     requested_version = payload.get("version")
-    graph, version_id = (
-        select_graph(workflow, requested_version) if requested_version else (None, None)
-    )
+    debug = payload.get("debug", False)
+    if not isinstance(debug, bool):
+        raise ValidationError("debug 必须为布尔值")
+    if debug:
+        graph, version_id = select_graph(workflow, requested_version)
+    else:
+        version = current_workflow_version(workflow)
+        if requested_version and str(requested_version) != version.version_num:
+            raise ValidationError("正式运行只能使用当前版本")
+        graph, version_id = version.data, version.pk
     inputs = payload.get("inputs", payload.get("parameters", {}))
     if isinstance(inputs, list):
         inputs = {item["name"]: item.get("content", item.get("default", "")) for item in inputs}

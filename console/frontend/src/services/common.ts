@@ -49,12 +49,16 @@ export async function getVersionList(params: {
   total: number;
   current: number;
   size: number;
+  currentVersionId?: number | null;
 }> {
-  return await http.get<
-    { records: VersionItem[]; total: number; current: number; size: number },
-    { records: VersionItem[]; total: number; current: number; size: number }
-  >('/workflow/version/list', { params });
+  return await http.get('/workflow/version/list', { params });
 }
+
+export const selectWorkflowVersion = (flowId: string, versionId: number) =>
+  http.put<
+    unknown,
+    { currentVersionId?: number | null; approvalRequired?: boolean }
+  >('/workflow/version', { flowId, versionId });
 //还原版本
 export async function restoreVersion(params: {
   flowId: string;

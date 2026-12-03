@@ -12,6 +12,7 @@ import workflowAvatar from '@/assets/imgs/avatars/agent-workflow-avatar.svg';
 import http from '@/utils/http';
 import useSpaceStore from '@/store/space-store';
 import WechatBinding from '@/components/channels/wechat-binding';
+import { ApiApplications } from '@/components/publishing/api-applications';
 import {
   ApiCallDialog,
   type ApiCallTarget,
@@ -25,7 +26,6 @@ interface Publication {
   id: number;
   channel: string;
   targetId: string;
-  versionId: number;
   hasFrozenDependencies?: boolean;
   memberStatus?: Member[];
 }
@@ -36,6 +36,7 @@ interface Bot {
   resourceKind: 'agent' | 'workflow' | 'super-agent';
   resourceId: string;
   workflowId?: number;
+  currentVersionId?: number | null;
   avatar?: string;
   publications: Publication[];
   pendingApprovals: { id: number; publish_type: string; target_id: string }[];
@@ -43,14 +44,7 @@ interface Bot {
   members?: Member[];
   revision?: number;
 }
-interface Version {
-  id: number;
-  name: string;
-  createdTime: string;
-}
 interface Preparation {
-  apps: { appId: string; appName: string }[];
-  versions: { records: Version[]; total: number };
   requiresApproval: boolean;
 }
 const channelName = (channel: string): string =>
@@ -67,18 +61,16 @@ const resourceKey = (bot: Bot): string =>
 
 function ReleaseDetails({
   initial,
+  initialChannel,
   onChanged,
 }: {
   initial: Bot;
+  initialChannel?: string;
   onChanged: () => void;
 }) {
   const [bot, setBot] = useState(initial);
   const [preparation, setPreparation] = useState<Preparation | null>(null);
-  const [channel, setChannel] = useState('MARKET');
-  const [appId, setAppId] = useState('');
-  const [versionId, setVersionId] = useState<number | 'draft'>('draft');
-  const [selectedVersion, setSelectedVersion] = useState<Version | null>(null);
-  const [versionPage, setVersionPage] = useState(1);
+  const [channel, setChannel] = useState(initialChannel || 'MARKET');
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -88,6 +80,7 @@ function ReleaseDetails({
   const [detailTab, setDetailTab] = useState('channels');
   const [shareKey, setShareKey] = useState('');
   const [calling, setCalling] = useState<ApiCallTarget | null>(null);
+  const [publishInApiDialog, setPublishInApiDialog] = useState(false);
   const mounted = useRef(false);
   const submitting = useRef(false);
   useEffect(() => {
@@ -112,7 +105,7 @@ function ReleaseDetails({
         http.get<unknown, Bot>(`/publish/bots/${identity.botId}`),
         http.get<unknown, Preparation>(
           `/publish/bots/${identity.botId}/prepare`,
-          { params: { type: 'API', page: versionPage, size: 20 } }
+          { params: { type: 'API' } }
         ),
       ]);
       if (active) {
@@ -130,7 +123,7 @@ function ReleaseDetails({
     return () => {
       active = false;
     };
-  }, [initial, revision, versionPage]);
+  }, [initial, revision]);
   const act = async (operation: () => Promise<void>) => {
     if (submitting.current || !mounted.current) return;
     submitting.current = true;
@@ -170,24 +163,22 @@ function ReleaseDetails({
   };
   const superAgent = bot.resourceKind === 'super-agent';
   const market = bot.publications.some(pub => pub.channel === 'MARKET');
-  const target = channel === 'API' ? appId : '';
   const pending = bot.pendingApprovals.some(
-    row => row.publish_type === channel && row.target_id === target
+    row => row.publish_type === channel && !row.target_id
   );
-  const selectedLabel =
-    versionId === 'draft'
-      ? '当前已保存草稿（创建新版本）'
-      : `${selectedVersion?.name || '版本'} · #${versionId}`;
-  const versions = preparation?.versions.records || [];
-  const versionOptions =
-    selectedVersion && !versions.some(row => row.id === selectedVersion.id)
-      ? [selectedVersion, ...versions]
-      : versions;
+  const canPublish = !busy && !loading && !loadError && !!preparation;
+  const hasApi = bot.publications.some(pub => pub.channel === 'API');
   return (
     <div className={styles.detail}>
       <div className={styles.objectHeading}>
         <Tag>{resourceNames[bot.resourceKind]}</Tag>
-        <p>{bot.botDesc || '暂无描述'}</p>
+        {bot.botDesc && <p>{bot.botDesc}</p>}
+        <p>
+          当前版本{' '}
+          {bot.currentVersionId == null
+            ? '尚未生效'
+            : `#${bot.currentVersionId}`}
+        </p>
         <Button
           type="link"
           href={
@@ -206,7 +197,7 @@ function ReleaseDetails({
           type={detailTab === 'channels' ? 'primary' : 'text'}
           onClick={() => setDetailTab('channels')}
         >
-          {superAgent ? '发布渠道' : '渠道与版本'}
+          发布渠道
         </Button>
         <Button
           type={detailTab === 'analytics' ? 'primary' : 'text'}
@@ -249,15 +240,13 @@ function ReleaseDetails({
               type="warning"
               showIcon
               message="部分旧发布未冻结执行依赖"
-              description="旧版本沿用原执行行为。请检查依赖后重新发布，新的发布会同时固定子工作流和 Agent 版本。"
+              description="请检查历史发布的依赖并重新发布。新调用从当前版本解析依赖。"
             />
           )}
           <section className={styles.detailSection}>
-            <h2>{superAgent ? '发布已保存的配置' : '发布新版本'}</h2>
+            <h2>发布新版本</h2>
             <p className={styles.hint}>
-              {superAgent
-                ? '各渠道独立更新 Super Agent 配置。每次请求使用成员 Agent 最新已保存且有权执行的配置。'
-                : '每个渠道独立使用发布快照。编辑草稿不会更新线上版本。'}
+              发布会从编辑器的已保存配置创建新版本。生效后，所有已启用渠道使用这个版本。
             </p>
             {superAgent && !!bot.members?.length && (
               <ul className={styles.releaseMembers} aria-label="已保存的成员">
@@ -274,199 +263,104 @@ function ReleaseDetails({
             )}
             {loading && (
               <div role="status">
-                <Spin size="small" /> 正在读取版本与应用…
+                <Spin size="small" /> 正在读取发布配置…
               </div>
             )}
-            <fieldset
-              disabled={busy || loading || !!loadError}
-              className={styles.publishForm}
-            >
+            <fieldset disabled={!canPublish} className={styles.publishForm}>
               <label>
                 发布渠道
                 <Select
                   aria-label="发布渠道"
-                  disabled={busy || loading || !!loadError}
+                  disabled={!canPublish}
                   value={channel}
                   onChange={setChannel}
                   options={[
-                    { value: 'MARKET', label: '市场 · 对话与分享' },
-                    { value: 'API', label: 'API · 应用调用' },
+                    { value: 'MARKET', label: '市场' },
+                    { value: 'API', label: 'API' },
+                    { value: 'WECHAT', label: '微信公众号' },
                     ...(superAgent
                       ? [{ value: 'INTERNAL', label: '内部调用' }]
                       : []),
                   ]}
                 />
               </label>
-              {!superAgent && (
-                <label>
-                  版本来源
-                  <Select
-                    aria-label="版本来源"
-                    disabled={busy || loading || !!loadError}
-                    value={versionId}
-                    onChange={value => {
-                      setVersionId(value);
-                      setSelectedVersion(
-                        versionOptions.find(row => row.id === value) || null
-                      );
-                    }}
-                    options={[
-                      { value: 'draft', label: '当前已保存草稿（创建新版本）' },
-                      ...versionOptions.map(row => ({
-                        value: row.id,
-                        label: `${row.name} · #${row.id}`,
-                      })),
-                    ]}
-                  />
-                </label>
-              )}
-              {!superAgent && (preparation?.versions.total || 0) > 20 && (
-                <div className={styles.versionPager}>
-                  <span>保存版本 · 第 {versionPage} 页</span>
-                  <Button
-                    size="small"
-                    disabled={loading || busy || versionPage === 1}
-                    onClick={() => setVersionPage(value => value - 1)}
-                  >
-                    较新
-                  </Button>
-                  <Button
-                    size="small"
-                    disabled={
-                      loading ||
-                      busy ||
-                      versionPage * 20 >= (preparation?.versions.total || 0)
-                    }
-                    onClick={() => setVersionPage(value => value + 1)}
-                  >
-                    更早
-                  </Button>
-                </div>
-              )}
-              {channel === 'API' && (
-                <label>
-                  目标应用
-                  <Select
-                    aria-label="目标应用"
-                    disabled={busy || loading || !!loadError}
-                    placeholder="选择调用此版本的应用"
-                    value={appId || undefined}
-                    onChange={setAppId}
-                    options={preparation?.apps.map(app => ({
-                      value: app.appId,
-                      label: app.appName,
-                    }))}
-                  />
-                </label>
-              )}
-              {channel === 'API' &&
-                !loading &&
-                preparation &&
-                !preparation.apps.length && (
-                  <p>
-                    暂无应用，请先
-                    <Button type="link" href="/management/app">
-                      创建应用
-                    </Button>
-                    。
-                  </p>
-                )}
               {preparation?.requiresApproval && (
                 <p className={styles.hint}>
-                  发布需由空间管理员审批，审批通过前继续使用现有版本。
+                  {channel === 'WECHAT'
+                    ? '请由空间管理员完成公众号授权。'
+                    : '发布需由空间管理员审批，通过后新版本才会生效。'}
                 </p>
               )}
               <div className={styles.formFooter}>
-                <Button
-                  type="primary"
-                  loading={busy}
-                  disabled={
-                    loading ||
-                    !!loadError ||
-                    !preparation ||
-                    pending ||
-                    (channel === 'API' && !appId)
-                  }
-                  onClick={() =>
-                    confirm(
-                      preparation?.requiresApproval
-                        ? '提交发布审批？'
-                        : superAgent
-                          ? '确认发布 Super Agent？'
-                          : '确认发布此版本？',
-                      superAgent ? (
+                {channel === 'WECHAT' && bot.botId !== null ? (
+                  <WechatBinding
+                    key={bot.botId}
+                    botId={bot.botId}
+                    expectedRevision={superAgent ? bot.revision : undefined}
+                    disabled={!canPublish || preparation?.requiresApproval}
+                    onChanged={() => {
+                      if (!mounted.current) return;
+                      setRevision(value => value + 1);
+                      onChanged();
+                    }}
+                  />
+                ) : channel === 'API' && bot.botId !== null ? (
+                  <Button
+                    type="primary"
+                    disabled={!canPublish}
+                    onClick={() => {
+                      if (bot.botId === null) return;
+                      setPublishInApiDialog(true);
+                      setCalling({ botId: bot.botId });
+                    }}
+                  >
+                    {hasApi ? '管理 API' : '发布为 API'}
+                  </Button>
+                ) : (
+                  <Button
+                    type="primary"
+                    loading={busy}
+                    disabled={!canPublish || pending}
+                    onClick={() =>
+                      confirm(
+                        preparation?.requiresApproval
+                          ? '提交发布审批？'
+                          : `发布到${channelName(channel)}？`,
                         <>
                           <p>
-                            {bot.botName} · {channelName(channel)}
-                            {channel === 'API' &&
-                              ' / ' +
-                                (preparation?.apps.find(
-                                  app => app.appId === appId
-                                )?.appName || appId)}
+                            资源为“{bot.botName}”。所有已启用渠道将使用新版本。
                           </p>
-                          {bot.botDesc && <p>{bot.botDesc}</p>}
-                          <ul>
-                            {bot.members?.map(member => (
-                              <li key={member.agentId}>
-                                {member.name} ·{' '}
-                                {member.responsibility || '待填写分工'}
-                                {!member.available &&
-                                  ' · ' +
-                                    (member.unavailableReason || '当前不可用')}
-                              </li>
-                            ))}
-                          </ul>
-                          <p>
-                            每次请求使用成员 Agent 最新已保存且有权执行的配置。
-                          </p>
-                        </>
-                      ) : (
-                        `${bot.botName} · ${selectedLabel} → ${channelName(channel)}${channel === 'API' ? ` / ${preparation?.apps.find(app => app.appId === appId)?.appName || appId}` : ''}。${preparation?.requiresApproval ? '审批通过后生效。' : '成功后替换该目标的当前版本。'}`
-                      ),
-                      async () => {
-                        const result = await http.post<
-                          unknown,
-                          { approvalRequired?: boolean }
-                        >(`/publish/bots/${bot.botId}`, {
-                          publishType: channel,
-                          publishData: {
-                            appId: target,
-                            ...(superAgent
-                              ? { expectedRevision: bot.revision }
-                              : versionId === 'draft'
-                                ? {}
-                                : { versionId }),
-                          },
-                        });
-                        if (mounted.current) {
-                          setNotice(
-                            result.approvalRequired
-                              ? '已提交审批，当前发布版本保持不变。'
-                              : '发布成功，新的调用将使用此次版本。'
-                          );
-                          if (
-                            channel === 'API' &&
-                            !result.approvalRequired &&
-                            bot.botId !== null
-                          ) {
-                            setCalling({ botId: bot.botId, appId: target });
+                        </>,
+                        async () => {
+                          const result = await http.post<
+                            unknown,
+                            { approvalRequired?: boolean }
+                          >(`/publish/bots/${bot.botId}`, {
+                            publishType: channel,
+                            publishData: {
+                              expectedRevision: superAgent
+                                ? bot.revision
+                                : undefined,
+                            },
+                          });
+                          if (mounted.current) {
+                            setNotice(
+                              result.approvalRequired
+                                ? '已提交审批，当前版本保持不变。'
+                                : '发布成功，已启用的渠道将使用新版本。'
+                            );
                           }
                         }
-                      }
-                    )
-                  }
-                >
-                  {pending
-                    ? '该目标正在审批'
-                    : preparation?.requiresApproval
-                      ? '提交审批'
-                      : superAgent
-                        ? '发布配置'
-                        : '发布版本'}
-                </Button>
-                <span className={styles.hint}>
-                  草稿的未保存修改请先在编辑器保存。
-                </span>
+                      )
+                    }
+                  >
+                    {pending
+                      ? '正在审批'
+                      : preparation?.requiresApproval
+                        ? '提交审批'
+                        : '发布新版本'}
+                  </Button>
+                )}
               </div>
             </fieldset>
           </section>
@@ -487,14 +381,8 @@ function ReleaseDetails({
                 <li key={pub.id}>
                   <div>
                     <strong>{channelName(pub.channel)}</strong>
-                    <span>版本 #{pub.versionId}</span>
-                    {pub.targetId && (
-                      <small>
-                        应用：
-                        {preparation?.apps.find(
-                          app => app.appId === pub.targetId
-                        )?.appName || pub.targetId}
-                      </small>
+                    {pub.channel === 'WECHAT' && pub.targetId && (
+                      <small>{pub.targetId}</small>
                     )}
                   </div>
                   {!!pub.memberStatus?.some(member => !member.available) && (
@@ -514,42 +402,37 @@ function ReleaseDetails({
                         ))}
                     </ul>
                   )}
-                  {pub.channel === 'API' &&
-                    bot.botId !== null &&
-                    preparation?.apps.some(
-                      app => app.appId === pub.targetId
-                    ) && (
-                      <Button
-                        onClick={() => {
-                          if (bot.botId !== null) {
-                            setCalling({
-                              botId: bot.botId,
-                              appId: pub.targetId,
-                            });
-                          }
-                        }}
-                      >
-                        API 调用方式
-                      </Button>
-                    )}
+                  {pub.channel === 'API' && bot.botId !== null && (
+                    <Button
+                      onClick={() => {
+                        if (bot.botId !== null) {
+                          setPublishInApiDialog(false);
+                          setCalling({ botId: bot.botId });
+                        }
+                      }}
+                    >
+                      API 调用方式
+                    </Button>
+                  )}
                   {pub.channel === 'WECHAT' ? (
-                    <span className={styles.hint}>在微信渠道中管理</span>
+                    <Button onClick={() => setChannel('WECHAT')}>
+                      管理微信渠道
+                    </Button>
                   ) : (
                     <Button
                       danger
                       disabled={busy || preparation?.requiresApproval}
                       onClick={() =>
                         confirm(
-                          `下架${channelName(pub.channel)}版本？`,
-                          `${bot.botName} · 版本 #${pub.versionId}${pub.targetId ? ` · 应用 ${pub.targetId}` : ''}。该目标将停止接收新调用。`,
+                          `下架${channelName(pub.channel)}渠道？`,
+                          `“${bot.botName}”的此渠道将停止接收新调用。`,
                           async () => {
                             await http.post(`/publish/bots/${bot.botId}`, {
                               publishType: pub.channel,
                               action: 'OFFLINE',
-                              publishData: { appId: pub.targetId },
                             });
                             if (mounted.current) {
-                              setNotice('已下架指定渠道目标。');
+                              setNotice('已下架此渠道。');
                               if (pub.channel === 'MARKET') setShareKey('');
                             }
                           },
@@ -570,83 +453,113 @@ function ReleaseDetails({
               </p>
             )}
           </section>
-          <section className={styles.detailSection}>
-            <h2>分享与其他渠道</h2>
-            <p className={styles.hint}>
-              市场发布后可生成分享链接；微信公众号需单独授权。
-            </p>
-            <div className={styles.actions}>
-              <Button
-                disabled={busy || !market}
-                onClick={() =>
-                  void act(async () => {
-                    const result = await http.post<
-                      unknown,
-                      { shareAgentKey: string }
-                    >('/share/get-share-key', {
-                      relateId: bot.botId,
-                      relateType: 0,
-                    });
-                    if (mounted.current) setShareKey(result.shareAgentKey);
-                  })
-                }
-              >
-                获取分享链接
-              </Button>
-              {bot.botId !== null && (
-                <WechatBinding
-                  key={bot.botId}
-                  botId={bot.botId}
-                  expectedRevision={superAgent ? bot.revision : undefined}
-                  disabled={
-                    busy ||
-                    (superAgent &&
-                      (!preparation || preparation.requiresApproval))
-                  }
-                  onChanged={() => {
-                    if (!mounted.current) return;
-                    setRevision(value => value + 1);
-                    onChanged();
-                  }}
-                />
-              )}
-            </div>
-            {shareKey && (
-              <div className={styles.share}>
-                <Input
-                  aria-label="分享链接"
-                  readOnly
-                  value={`${window.location.origin}/published/${bot.botId}?shareKey=${encodeURIComponent(shareKey)}`}
-                />
+          {hasApi && bot.botId !== null && (
+            <section className={styles.detailSection}>
+              <h2>API 应用授权</h2>
+              <ApiApplications key={bot.botId} botId={bot.botId} />
+            </section>
+          )}
+          {market && (
+            <section className={styles.detailSection}>
+              <h2>分享</h2>
+              <div className={styles.actions}>
                 <Button
-                  danger
                   disabled={busy}
                   onClick={() =>
-                    confirm(
-                      '撤销分享链接？',
-                      '撤销后，此链接将无法继续访问。',
-                      async () => {
-                        await http.post('/share/revoke', {
-                          shareAgentKey: shareKey,
-                        });
-                        if (mounted.current) {
-                          setShareKey('');
-                          setNotice('分享链接已撤销。');
-                        }
-                      },
-                      true
-                    )
+                    void act(async () => {
+                      const result = await http.post<
+                        unknown,
+                        { shareAgentKey: string }
+                      >('/share/get-share-key', {
+                        relateId: bot.botId,
+                        relateType: 0,
+                      });
+                      if (mounted.current) setShareKey(result.shareAgentKey);
+                    })
                   }
                 >
-                  撤销链接
+                  获取分享链接
                 </Button>
               </div>
-            )}
-          </section>
+              {shareKey && (
+                <div className={styles.share}>
+                  <Input
+                    aria-label="分享链接"
+                    readOnly
+                    value={`${window.location.origin}/published/${bot.botId}?shareKey=${encodeURIComponent(shareKey)}`}
+                  />
+                  <Button
+                    danger
+                    disabled={busy}
+                    onClick={() =>
+                      confirm(
+                        '撤销分享链接？',
+                        '撤销后，此链接将无法继续访问。',
+                        async () => {
+                          await http.post('/share/revoke', {
+                            shareAgentKey: shareKey,
+                          });
+                          if (mounted.current) {
+                            setShareKey('');
+                            setNotice('分享链接已撤销。');
+                          }
+                        },
+                        true
+                      )
+                    }
+                  >
+                    撤销链接
+                  </Button>
+                </div>
+              )}
+            </section>
+          )}
         </>
       )}
       {calling && (
-        <ApiCallDialog target={calling} onClose={() => setCalling(null)} />
+        <ApiCallDialog
+          target={calling}
+          requiresApproval={preparation?.requiresApproval}
+          publishDisabled={pending || loading || !!loadError}
+          disabledReason={pending ? '已有 API 发布申请正在审批。' : undefined}
+          onPublish={
+            publishInApiDialog
+              ? async initialAppId => {
+                  const result = await http
+                    .post<unknown, { approvalRequired?: boolean }>(
+                      `/publish/bots/${calling.botId}`,
+                      {
+                        publishType: 'API',
+                        publishData: {
+                          initialAppId,
+                          expectedRevision: superAgent
+                            ? bot.revision
+                            : undefined,
+                        },
+                      }
+                    )
+                    .catch(reason => {
+                      if (superAgent && mounted.current) {
+                        setLoading(true);
+                        setRevision(value => value + 1);
+                      }
+                      throw reason;
+                    });
+                  if (!mounted.current) return false;
+                  setRevision(value => value + 1);
+                  onChanged();
+                  setNotice(
+                    result.approvalRequired
+                      ? '已提交审批，当前版本继续提供服务。'
+                      : 'API 已发布。'
+                  );
+                  if (result.approvalRequired) setCalling(null);
+                  return true;
+                }
+              : undefined
+          }
+          onClose={() => setCalling(null)}
+        />
       )}
     </div>
   );
@@ -666,7 +579,12 @@ function PublishingCatalog() {
   const [tab, setTab] = useState('releases');
   const [selected, setSelected] = useState<Bot | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
-  const launchId = searchParams.get('superAgent');
+  const launchId = searchParams.get('bot') || searchParams.get('superAgent');
+  const launchChannel = searchParams.get('channel');
+  const initialChannel =
+    launchChannel === 'API' || launchChannel === 'WECHAT'
+      ? launchChannel
+      : undefined;
   const [launchError, setLaunchError] = useState('');
   const scopeKey = `${spaceId}:${enterpriseId}`;
   useEffect(() => {
@@ -682,7 +600,10 @@ function PublishingCatalog() {
     void http
       .get<unknown, Bot>('/publish/bots/' + launchId)
       .then(bot => {
-        if (active && bot.resourceKind === 'super-agent') setSelected(bot);
+        if (active) {
+          setTab('releases');
+          setSelected(bot);
+        }
       })
       .catch(reason => {
         if (active) setLaunchError(errorText(reason));
@@ -853,7 +774,7 @@ function PublishingCatalog() {
                     <tr>
                       <th scope="col">发布对象</th>
                       <th scope="col">类型</th>
-                      <th scope="col">渠道与线上版本</th>
+                      <th scope="col">当前版本与渠道</th>
                       <th scope="col">操作</th>
                     </tr>
                   </thead>
@@ -900,15 +821,18 @@ function PublishingCatalog() {
                         </td>
                         <td>
                           <div className={styles.channelSummary}>
+                            <span>
+                              {bot.currentVersionId == null
+                                ? '无当前版本'
+                                : `#${bot.currentVersionId}`}
+                            </span>
                             {bot.publications.length ? (
-                              bot.publications.map(pub => (
-                                <Tag key={pub.id}>
-                                  {channelName(pub.channel)}{' '}
-                                  <span>#{pub.versionId}</span>
-                                  {pub.channel === 'API' && (
-                                    <small> / {pub.targetId}</small>
-                                  )}
-                                </Tag>
+                              [
+                                ...new Set(
+                                  bot.publications.map(pub => pub.channel)
+                                ),
+                              ].map(channel => (
+                                <Tag key={channel}>{channelName(channel)}</Tag>
                               ))
                             ) : (
                               <span className={styles.hint}>尚未发布</span>
@@ -971,6 +895,8 @@ function PublishingCatalog() {
               previous => {
                 const next = new URLSearchParams(previous);
                 next.delete('superAgent');
+                next.delete('bot');
+                next.delete('channel');
                 return next;
               },
               { replace: true }
@@ -983,8 +909,9 @@ function PublishingCatalog() {
       >
         {selected && (
           <ReleaseDetails
-            key={`${scopeKey}:${resourceKey(selected)}`}
+            key={`${scopeKey}:${resourceKey(selected)}:${initialChannel || 'MARKET'}`}
             initial={selected}
+            initialChannel={initialChannel}
             onChanged={() => setRevision(value => value + 1)}
           />
         )}

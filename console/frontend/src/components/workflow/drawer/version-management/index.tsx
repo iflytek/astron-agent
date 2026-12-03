@@ -18,9 +18,14 @@ import {
   ReloadOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
+import { errorText } from '@/pages/agents/errors';
 import { useAuthoringDrawerStyle } from '../../hooks/use-authoring-drawer-style';
 import './version-management.css';
-import { getVersionList, restoreVersion } from '@/services/common';
+import {
+  getVersionList,
+  restoreVersion,
+  selectWorkflowVersion,
+} from '@/services/common';
 import useFlowsManager from '@/components/workflow/store/use-flows-manager';
 import useFlowStore from '@/components/workflow/store/use-flow-store';
 import type {
@@ -51,11 +56,13 @@ export default function VersionManagement({
   const [versions, setVersions] = useState<VersionItem[]>([]);
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
+  const [currentVersion, setCurrentVersion] = useState<number | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [revision, setRevision] = useState(0);
   const [restoring, setRestoring] = useState(false);
+  const [settingCurrent, setSettingCurrent] = useState(false);
   const [target, setTarget] = useState<VersionItem | null>(null);
   useEffect(() => {
     let ignore = false;
@@ -71,6 +78,7 @@ export default function VersionManagement({
           if (!ignore) {
             setVersions(result.records);
             setTotal(result.total);
+            setCurrentVersion(result.currentVersionId ?? null);
             setError('');
           }
         })
@@ -88,9 +96,10 @@ export default function VersionManagement({
   useEffect(() => {
     setPage(1);
     setVersions([]);
+    setCurrentVersion(null);
   }, [currentFlow?.flowId]);
   const select = async (version: VersionItem | null): Promise<boolean> => {
-    if (switching || restoring) return false;
+    if (switching || restoring || settingCurrent) return false;
     setSwitching(true);
     try {
       await flushCurrentFlow();
@@ -120,6 +129,24 @@ export default function VersionManagement({
       return false;
     } finally {
       setSwitching(false);
+    }
+  };
+  const makeCurrent = async (version: VersionItem): Promise<void> => {
+    const flowId = currentFlow?.flowId;
+    if (!flowId || settingCurrent) return;
+    setSettingCurrent(true);
+    try {
+      const result = await selectWorkflowVersion(flowId, Number(version.id));
+      if (useFlowsManager.getState().currentFlow?.flowId !== flowId) return;
+      setCurrentVersion(result.currentVersionId ?? null);
+      message.success(
+        result.approvalRequired ? '已提交版本切换审批' : '当前版本已更新'
+      );
+    } catch (reason) {
+      if (useFlowsManager.getState().currentFlow?.flowId === flowId)
+        message.error(errorText(reason));
+    } finally {
+      setSettingCurrent(false);
     }
   };
   const restore = async (): Promise<void> => {
@@ -176,13 +203,13 @@ export default function VersionManagement({
     >
       <div className="workflow-version-context">
         <div>
-          <strong>当前草稿</strong>
-          <p>编辑会自动保存；已保存版本保持不变。</p>
+          <strong>编辑草稿</strong>
+          <p>其他资源和已启用渠道使用当前版本。</p>
         </div>
         {historyVersionData ? (
           <Button
             loading={switching}
-            disabled={restoring}
+            disabled={restoring || settingCurrent}
             onClick={() => void select(null)}
           >
             回到草稿
@@ -221,7 +248,7 @@ export default function VersionManagement({
         !error && (
           <>
             {!versions.length && (
-              <Empty description="尚未保存版本。通过发布菜单保存版本后，可在这里查看或恢复。" />
+              <Empty description="通过发布菜单保存第一个版本后，其他资源即可引用此工作流。" />
             )}
             <div className="workflow-version-list">
               {versions.map(version => (
@@ -233,6 +260,9 @@ export default function VersionManagement({
                 >
                   <div className="workflow-version-identity">
                     <h4 title={version.name}>{version.name || '未命名版本'}</h4>
+                    {Number(version.id) === currentVersion && (
+                      <Tag color="green">当前版本</Tag>
+                    )}
                     {historyVersionData?.id === version.id && (
                       <Tag color="blue">正在查看</Tag>
                     )}
@@ -249,8 +279,20 @@ export default function VersionManagement({
                   <div className="workflow-version-actions">
                     <Button
                       size="small"
+                      disabled={
+                        switching ||
+                        restoring ||
+                        settingCurrent ||
+                        Number(version.id) === currentVersion
+                      }
+                      onClick={() => void makeCurrent(version)}
+                    >
+                      设为当前版本
+                    </Button>
+                    <Button
+                      size="small"
                       icon={<EyeOutlined />}
-                      disabled={switching || restoring}
+                      disabled={switching || restoring || settingCurrent}
                       onClick={() => void select(version)}
                     >
                       查看
@@ -258,7 +300,7 @@ export default function VersionManagement({
                     <Button
                       size="small"
                       icon={<PlayCircleOutlined />}
-                      disabled={switching || restoring}
+                      disabled={switching || restoring || settingCurrent}
                       onClick={async () => {
                         if (!(await select(version))) return;
                         const state = useFlowsManager.getState();
@@ -273,7 +315,7 @@ export default function VersionManagement({
                       type="text"
                       size="small"
                       icon={<RollbackOutlined />}
-                      disabled={switching || restoring}
+                      disabled={switching || restoring || settingCurrent}
                       onClick={() => setTarget(version)}
                     >
                       恢复为草稿
@@ -310,7 +352,7 @@ export default function VersionManagement({
         maskClosable={!restoring}
         onOk={() => void restore()}
       >
-        用“{target?.name}”更新当前草稿？已保存版本与历史运行保留。
+        用“{target?.name}”更新编辑草稿？已保存版本与历史运行保留。
       </Modal>
     </Drawer>
   );

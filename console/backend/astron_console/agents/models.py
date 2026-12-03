@@ -78,6 +78,7 @@ class AgentState(models.Model):
     agent_id = models.IntegerField(primary_key=True)
     config = models.JSONField(default=dict)
     published_version_id = models.BigIntegerField(null=True)
+    current_version_id = models.BigIntegerField(null=True)
     revision = models.PositiveIntegerField(default=1)
 
     class Meta:

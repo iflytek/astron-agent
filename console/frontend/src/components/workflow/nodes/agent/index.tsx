@@ -60,7 +60,11 @@ export const AgentDetail = memo(({ id, data }: NodeComponentProps) => {
       const items: AgentDefinition[] = [];
       let page = 1;
       while (true) {
-        const result = await listAgents({ page, pageSize: 100 });
+        const result = await listAgents({
+          page,
+          pageSize: 100,
+          referenceable: true,
+        });
         items.push(...result.records);
         if (items.length >= result.total || !result.records.length) break;
         page += 1;
@@ -83,16 +87,14 @@ export const AgentDetail = memo(({ id, data }: NodeComponentProps) => {
     !loading &&
     !error &&
     data.nodeParam.agentId &&
-    (!selected || !selected.publishedVersionId);
+    (!selected || !selected.currentVersionId);
   return (
     <div className="p-[14px] flex flex-col gap-3">
       <FLowCollapse
         label="Agent"
         content={
           <div className="px-[18px] pb-4 flex flex-col gap-3">
-            <p className="text-sm text-[#607089]">
-              选择当前空间中的 Agent，使用它已发布的模型、提示词与工具。
-            </p>
+            <p className="text-sm text-[#607089]">选择已有当前版本的 Agent。</p>
             <Select
               className="w-full"
               aria-label="选择 Agent"
@@ -100,7 +102,7 @@ export const AgentDetail = memo(({ id, data }: NodeComponentProps) => {
               optionFilterProp="label"
               loading={loading}
               disabled={disabled}
-              placeholder="选择已发布的 Agent"
+              placeholder="选择 Agent"
               value={data.nodeParam.agentId}
               status={
                 data.nodeParam.agentIdErrMsg || unavailable
@@ -112,10 +114,7 @@ export const AgentDetail = memo(({ id, data }: NodeComponentProps) => {
               }
               options={agents.map(agent => ({
                 value: agent.id,
-                label: agent.publishedVersionId
-                  ? agent.botName
-                  : `${agent.botName}（尚未发布）`,
-                disabled: !agent.publishedVersionId,
+                label: agent.botName,
               }))}
               onChange={(agentId: number) =>
                 handleChangeNodeParam(node => {
@@ -146,7 +145,7 @@ export const AgentDetail = memo(({ id, data }: NodeComponentProps) => {
             )}
             {!loading && !error && !agents.length && (
               <p className="text-sm text-[#607089]">
-                当前空间还没有 Agent，请先创建并发布一个 Agent。
+                暂无可引用的 Agent。请先在 Agent 编辑器中保存版本。
               </p>
             )}
             {(data.nodeParam.agentIdErrMsg || unavailable) && (
@@ -157,14 +156,11 @@ export const AgentDetail = memo(({ id, data }: NodeComponentProps) => {
               </p>
             )}
             {!data.nodeParam.agentId && !error && (
-              <p className="text-sm text-[#607089]">
-                请选择已发布的 Agent 后运行。
-              </p>
+              <p className="text-sm text-[#607089]">请选择 Agent 后运行。</p>
             )}
             {selected && (
               <p className="text-sm text-[#607089]">
-                {selected.botDesc ||
-                  '每次新运行使用最新发布版本；重试和恢复保留原版本。'}
+                {selected.botDesc || '新运行使用当前版本。'}
               </p>
             )}
           </div>

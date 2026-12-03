@@ -165,7 +165,11 @@ function saveVersion(h, snapshot, errors = []) {
       name: 'version A',
       setSaving: noop,
       flushCurrentFlow: h.state.flushCurrentFlow,
-      http: { post: snapshot },
+      http: {
+        post: async (...args) =>
+          (await snapshot(...args)) ?? { approvalRequired: false },
+      },
+      errorText: load('../src/pages/agents/errors.ts').errorText,
       setOpen: noop,
       setName: noop,
       setVersionManagement: noop,
@@ -530,6 +534,7 @@ test('actual history selection flushes the draft before showing read-only nodes'
     {
       switching: false,
       restoring: false,
+      settingCurrent: false,
       setSwitching: noop,
       flushCurrentFlow: h.state.flushCurrentFlow,
       useFlowsManager: { getState: () => h.state, setState: h.set },

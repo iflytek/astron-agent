@@ -7,11 +7,12 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.http import Http404
 
-from astron_console.agents.models import Agent, AgentState, AgentVersion
+from astron_console.agents.models import Agent, AgentVersion
 from astron_console.workflows.models import Workflow, WorkflowVersion
 from astron_console.workflows.protocol import clean_config, normalize_graph
 from astron_console.workflows.validation import WorkflowValidationUnavailable
 
+from .current_versions import candidate_for_bot, enabled_channels, lock_workflows, promote_candidate
 from .models import (
     App,
     BotAPI,
@@ -204,6 +205,9 @@ def _prepare_adoption(source, bot_id, channel, target_id, publisher, market):
 def _finish_adoption(source, candidate, channel, target_id):
     bot_id = candidate.bot_id
     Agent.objects.select_for_update().get(pk=bot_id)
+    flow_id = candidate.resource_id if candidate.resource_kind == "workflow" else None
+    if flow_id is not None:
+        lock_workflows([flow_id])
     if Publication.objects.filter(bot_id=bot_id, channel=channel, target_id=target_id).exists():
         LegacyPublicationIssue.objects.filter(source=source).update(resolved=True)
         return "existing"
@@ -213,20 +217,31 @@ def _finish_adoption(source, candidate, channel, target_id):
         and not App.objects.filter(app_id=target_id, uid=candidate.created_by, is_delete=0).exists()
     ):
         raise ValidationError("旧API绑定的应用不存在或不可用")
-    if candidate.resource_kind == "agent":
-        state, _ = AgentState.objects.get_or_create(agent_id=bot_id)
-        if state.published_version_id is None:
-            state.published_version_id = candidate.version_id
-            state.save(update_fields=["published_version_id"])
-    Publication.objects.create(
-        bot_id=bot_id, channel=channel, target_id=target_id, candidate=candidate
+    current = (
+        enabled_channels(bot_id, flow_id=flow_id)
+        .select_related("candidate")
+        .order_by("-update_time", "-id")
+        .first()
     )
+    effective = candidate_for_bot(current.candidate, bot_id) if current else candidate
+    if channel == "API":
+        Publication.objects.get_or_create(
+            bot_id=bot_id,
+            channel="API",
+            target_id="",
+            defaults={"candidate": effective},
+        )
+    Publication.objects.create(
+        bot_id=bot_id, channel=channel, target_id=target_id, candidate=effective
+    )
+    if enabled_channels(bot_id).exists():
+        promote_candidate(effective)
     LegacyPublicationIssue.objects.filter(source=source).update(resolved=True)
     logger.info(
         "Legacy publication adopted bot_id=%s channel=%s candidate_id=%s",
         bot_id,
         channel,
-        candidate.pk,
+        effective.pk,
     )
     return "imported"
 
