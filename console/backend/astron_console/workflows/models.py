@@ -41,6 +41,8 @@ class Workflow(models.Model):
     update_time = models.DateTimeField(default=django_timezone.now, null=True)
     published_data = models.TextField(null=True)
     current_version_id = models.BigIntegerField(null=True)
+    draft_revision = models.PositiveBigIntegerField(default=0)
+    revision_required = models.BooleanField(default=False)
     data = models.TextField(null=True)
     avatar_icon = models.CharField(max_length=1000, null=True)
     avatar_color = models.CharField(max_length=255, null=True)
@@ -77,6 +79,35 @@ class Workflow(models.Model):
 
     class Meta:
         db_table = "workflow"
+
+
+class WorkflowAuthoringTurn(models.Model):
+    request_id = models.UUIDField(primary_key=True)
+    workflow = models.ForeignKey(Workflow, on_delete=models.CASCADE)
+    uid = models.CharField(max_length=128)
+    space_id = models.BigIntegerField(null=True)
+    input_digest = models.CharField(max_length=64)
+    base_revision = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=20)
+    context = models.JSONField(default=list)
+    candidate = models.JSONField(null=True)
+    validation = models.JSONField(default=dict)
+    question = models.TextField(blank=True)
+    applied_revision = models.PositiveBigIntegerField(null=True)
+    expires_at = models.DateTimeField(db_index=True)
+
+    @classmethod
+    def remove_expired(cls):
+        expired = list(
+            cls.objects.filter(expires_at__lte=django_timezone.now())
+            .order_by("expires_at")
+            .values_list("pk", flat=True)[:500]
+        )
+        if expired:
+            cls.objects.filter(pk__in=expired).delete()
+
+    class Meta:
+        db_table = "console_workflow_authoring_turn"
 
 
 class WorkflowFavorite(models.Model):

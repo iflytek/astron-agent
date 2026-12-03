@@ -62,6 +62,7 @@ export const selectWorkflowVersion = (flowId: string, versionId: number) =>
 //还原版本
 export async function restoreVersion(params: {
   flowId: string;
+  expectedRevision?: number;
   id: string;
 }): Promise<FlowType> {
   return normalizeWorkflowResponse(

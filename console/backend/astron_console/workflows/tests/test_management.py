@@ -1,9 +1,12 @@
 import importlib
 import json
+import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from django.apps import apps
 from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.test import TransactionTestCase, override_settings
 from django.urls import include, path
@@ -390,6 +393,26 @@ class ManagementTests(TransactionTestCase):
             parse_yaml("!!python/object/apply:os.system ['echo unsafe']")
         self.workflow.refresh_from_db()
         self.assertIn("secret", self.workflow.data)
+
+    def test_documented_dsl_imports_and_exports_without_losing_the_graph(self):
+        skill = Path(__file__).resolve().parents[5] / "docs/skills/astron-workflow-dsl/SKILL.md"
+        examples = re.findall(r"^```yaml\n(flowMeta:\n.*?)^```$", skill.read_text(), re.M | re.S)
+        self.assertTrue(examples, "The offline authoring skill must contain a complete example")
+        for source in examples:
+            with self.subTest(source=source[:80]):
+                original = parse_yaml(source)
+                upload = SimpleUploadedFile("example.yaml", source.encode(), "application/yaml")
+                response = self.client.post("/workflow/import", {"file": upload})
+                self.assertEqual(response.status_code, 200, response.content)
+                row = response.json()["data"]
+                self.assertFalse(row["report"]["hasUnresolvedDependencies"])
+                exported = self.client.get(f"/workflow/export/{row['id']}")
+                self.assertEqual(exported.status_code, 200, exported.content)
+                copy = parse_yaml(exported.content)
+                self.assertEqual(copy["flowData"], original["flowData"])
+                self.assertEqual(
+                    copy["flowMeta"]["advancedConfig"], original["flowMeta"]["advancedConfig"]
+                )
 
     def test_templates_snapshot_and_scope(self):
         exported = self.write(

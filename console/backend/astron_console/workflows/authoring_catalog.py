@@ -1,0 +1,165 @@
+"""Public resource contracts for workflow authors and server-side binding checks."""
+
+from django.core.exceptions import PermissionDenied, ValidationError
+
+from astron_console.agents.resource_resolution import repo_query, scoped, tool_query
+from astron_console.resources.common import parsed
+from astron_console.resources.model_views import _java_llm_id
+from astron_console.resources.models import ConfigInfo, Model
+from astron_console.resources.tavily import TAG as TAVILY_TAG
+
+from .protocol import authorized_params, iter_nodes
+from .tool_catalog import canvas_tool
+
+KINDS = {
+    "node-start",
+    "node-end",
+    "text-joiner",
+    "message",
+    "spark-llm",
+    "if-else",
+    "knowledge-base",
+    "plugin",
+}
+
+
+def templates():
+    rows = ConfigInfo.objects.filter(category="WORKFLOW_NODE_TEMPLATE", is_valid=1).order_by("id")
+    result = {}
+    for raw in rows.values_list("value", flat=True):
+        if not isinstance(raw, str) or not raw.lstrip().startswith("{"):
+            continue
+        value = parsed(raw)
+        if isinstance(value, dict) and value.get("idType") in KINDS:
+            result[value["idType"]] = value
+    return result
+
+
+def _ports(parameters):
+    result = []
+    for item in parameters:
+        if item.get("open") is False:
+            continue
+        kind = item["type"]
+        children = item.get("children", [])
+        if kind == "array":
+            if not children:
+                raise ValidationError("工具数组缺少元素类型")
+            kind = "array-" + children[0]["type"]
+            children = children[0].get("children", [])
+        if kind.removeprefix("array-") not in {"integer", "number", "string", "boolean", "object"}:
+            raise ValidationError("工具参数类型不支持编排")
+        port = {"name": item["name"], "type": kind, "required": bool(item.get("required"))}
+        if children:
+            port["properties"] = _ports(children)
+        result.append(port)
+    return result
+
+
+def _tool_entry(row):
+    contract = parsed(canvas_tool(row).get("webSchema", ""), {})
+    if not all(
+        isinstance(contract.get(key), list) for key in ("toolRequestInput", "toolRequestOutput")
+    ):
+        return None
+    inputs = contract["toolRequestInput"]
+    business = []
+
+    def business_names(items):
+        for item in items:
+            if item.get("from") == 1 and item.get("fatherType") != "array":
+                business.append(item["name"])
+            business_names(item.get("children", []))
+
+    business_names(inputs)
+    return {
+        "kind": "plugin",
+        "name": row.name,
+        "description": (row.description or "")[:512],
+        "pluginId": row.tool_id,
+        "operationId": row.operation_id,
+        "version": row.version,
+        "inputs": _ports(inputs),
+        "outputs": _ports(contract["toolRequestOutput"]),
+        "businessInput": business,
+    }
+
+
+def catalog_for(scope):
+    """All entries are safe to serialize; do not include credentials, URLs or schema defaults."""
+    entries = {}
+    try:
+        models = scoped(
+            Model.objects.filter(is_deleted=False, enable=True), scope, "ModelController_list_POST"
+        )
+        for row in (
+            models.exclude(api_key__isnull=True)
+            .exclude(api_key="")
+            .exclude(url__isnull=True)
+            .exclude(url="")
+            .only("name", "domain", "desc", "id", "provider", "multi_mode", "is_think")
+            .order_by("id")
+        ):
+            entries[f"model-{row.pk}"] = {
+                "kind": "spark-llm",
+                "name": row.name or row.domain,
+                "description": (row.desc or "")[:512],
+                "id": row.pk,
+                "llmId": _java_llm_id(row.pk),
+                "domain": row.domain,
+                "provider": row.provider or "openai",
+                "multiMode": bool(row.multi_mode),
+                "isThink": bool(row.is_think),
+            }
+    except PermissionDenied:
+        pass
+    try:
+        for row in (
+            repo_query(scope)
+            .exclude(core_repo_id__isnull=True)
+            .exclude(core_repo_id="")
+            .order_by("id")
+        ):
+            entries[f"repo-{row.pk}"] = {
+                "kind": "knowledge-base",
+                "name": row.name or str(row.pk),
+                "description": row.description or "",
+                "id": str(row.pk),
+                "coreRepoId": row.core_repo_id,
+                "tag": row.tag or "",
+            }
+    except PermissionDenied:
+        pass
+    try:
+        rows = tool_query(scope).exclude(tool_tag=TAVILY_TAG).order_by("id")
+        for row in rows:
+            if not (row.tool_id and row.operation_id and row.version):
+                continue
+            try:
+                entry = _tool_entry(row)
+            except (ValidationError, KeyError, TypeError, ValueError, RecursionError):
+                continue
+            if entry is not None:
+                entries[f"tool-{row.pk}"] = entry
+    except PermissionDenied:
+        pass
+    return entries
+
+
+def check_resources(graph, workflow, scope):
+    issues = []
+    for node in iter_nodes(graph):
+        kind = node["id"].split("::", 1)[0]
+        if kind not in {"spark-llm", "knowledge-base", "plugin"}:
+            continue
+        if kind == "spark-llm" and not node["data"]["nodeParam"].get("modelId"):
+            issues.append(
+                {
+                    "nodeId": node["id"],
+                    "code": "missing_model",
+                    "message": "请为此大模型节点选择执行模型",
+                }
+            )
+            continue
+        authorized_params(node, workflow, scope)
+    return issues
