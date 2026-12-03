@@ -9,7 +9,6 @@ import type {
   ResponseResult,
   ResumeChatParams,
   WorkflowChatParams,
-  BuildFlowParams,
 } from '../types';
 import type {
   ChatGetter,
@@ -1037,28 +1036,24 @@ const handleRunDebugger = ({
   const setCanvasesDisabled = useFlowsManager.getState().setCanvasesDisabled;
   get().setSuggestProblem(() => []);
   get().buildPassRef = false;
-  const params: BuildFlowParams = {
-    id: currentFlow?.id,
-    flowId: currentFlow?.flowId,
-    name: currentFlow?.name,
-    description: currentFlow?.description,
-    data: {
-      nodes: nodes?.map(({ nodeType, ...reset }) => {
-        const node = {
-          ...reset,
-          data: {
-            ...reset?.data,
-            updatable: false,
-          },
-        };
-        Reflect.deleteProperty(node.data, 'debuggerResult');
-        return node;
-      }),
-      edges: edges?.map(({ style, animated, ...reset }) => reset),
-    },
-  };
+  // The save barrier owns graph writes. Validate the persisted draft without
+  // sending another mutable snapshot from the debugger.
   const ready =
-    regen || historyVersion ? Promise.resolve() : buildFlowAPI(params);
+    regen || historyVersion
+      ? Promise.resolve()
+      : Promise.resolve(useFlowsManager.getState().flushCurrentFlow()).then(
+          () => {
+            if (
+              generation !== historyGeneration ||
+              currentConversationScope() !== scope
+            )
+              throw new Error('工作流已切换');
+            return buildFlowAPI({
+              id: currentFlow?.id,
+              flowId: currentFlow?.flowId,
+            });
+          }
+        );
   ready
     .then(() => {
       if (

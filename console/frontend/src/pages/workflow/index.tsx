@@ -1,5 +1,4 @@
 import { useWorkflowSaveNavigation } from '@/components/workflow/hooks/use-workflow-save-navigation';
-import type { WorkflowSnapshot } from '@/components/workflow/types/domain';
 import React, { useEffect, memo } from 'react';
 import { Alert, Button, Modal, Spin } from 'antd';
 import { useMemoizedFn } from 'ahooks';
@@ -36,16 +35,13 @@ const Index = (): React.ReactElement => {
   const initFlowData = useFlowsManager(state => state.initFlowData);
   const resetFlowsManager = useFlowsManager(state => state.resetFlowsManager);
   const setFlowResult = useFlowsManager(state => state.setFlowResult);
-  const setEdgeType = useFlowsManager(state => state.setEdgeType);
   const loadingModels = useFlowsManager(state => state.loadingModels);
   const singleNodeDebuggingInfo = useFlowsManager(
     state => state.singleNodeDebuggingInfo
   );
   const currentStore = useFlowsManager(state => state.getCurrentStore());
-  const setHistorys = useFlowStore(state => state.setHistorys);
   const setNodes = useFlowStore(state => state.setNodes);
   const setNode = currentStore(state => state.setNode);
-  const setEdges = useFlowStore(state => state.setEdges);
   const zoom = useFlowStore(state => state.zoom);
   const setZoom = useFlowStore(state => state.setZoom);
 
@@ -70,33 +66,6 @@ const Index = (): React.ReactElement => {
   useEffect(() => {
     return (): void => resetFlowsManager();
   }, []);
-
-  // 设置 nodes 和 edges
-  const handleSetNodesAndEdges = useMemoizedFn((originData: string): void => {
-    const data: WorkflowSnapshot = JSON.parse(originData);
-    setNodes(
-      data.nodes.map(node => ({
-        ...node,
-        type: 'custom',
-        nodeType: node.id.split('::')[0] ?? node.nodeType,
-        selected: false,
-        data: {
-          ...node.data,
-          status: '',
-        },
-      }))
-    );
-    setEdges(data.edges);
-    setEdgeType(data.edges?.[0]?.data?.edgeType || 'curve');
-  });
-
-  // currentFlow 改变时，刷新 nodes/edges
-  useEffect(() => {
-    if (currentFlow?.data) {
-      handleSetNodesAndEdges(currentFlow.data);
-    }
-    setHistorys([]);
-  }, [currentFlow?.data, handleSetNodesAndEdges, setHistorys]);
 
   // 初始化清理
   useEffect(() => {

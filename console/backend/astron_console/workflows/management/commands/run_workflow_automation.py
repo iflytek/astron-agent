@@ -11,6 +11,7 @@ from astron_console.workflows.automation import (
     execute_claim,
     reap_abandoned,
 )
+from astron_console.workflows.models import WorkflowAuthoringTurn
 
 
 class Command(BaseCommand):
@@ -20,8 +21,12 @@ class Command(BaseCommand):
         parser.add_argument("--once", action="store_true")
 
     def handle(self, *args, **options):
+        next_cleanup = 0.0
         while True:
             close_old_connections()
+            if time.monotonic() >= next_cleanup:
+                WorkflowAuthoringTurn.remove_expired()
+                next_cleanup = time.monotonic() + 60
             reap_abandoned()
             claim_due()
             record_id = claim_pending()

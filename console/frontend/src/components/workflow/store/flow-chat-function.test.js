@@ -15,6 +15,7 @@ function harness({ stop, history, build } = {}) {
     currentFlow: { id: 'workflow', flowId: 'flow' },
     autonomousMode: true,
     flowResult: { status: 'running', timeCost: '', totalTokens: '' },
+    async flushCurrentFlow() {},
     setCanPublish() {},
     setShowNodeList() {},
     setCanvasesDisabled(value) {

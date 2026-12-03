@@ -428,14 +428,19 @@ async def test_google_stop_reaches_official_constructor(stop: str | list[str]) -
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "capture,caller", [("false", "chat_open_api"), ("true", "workflow-authoring")]
+)
 async def test_trace_is_one_child_generation_and_closes_across_tasks(
     monkeypatch: pytest.MonkeyPatch,
+    capture: str,
+    caller: str,
 ) -> None:
     for key, value in {
         "LANGFUSE_ENABLED": "true",
         "LANGFUSE_PUBLIC_KEY": "pk-test",
         "LANGFUSE_SECRET_KEY": "sk-test",
-        "LANGFUSE_CAPTURE_INPUT_OUTPUT": "false",
+        "LANGFUSE_CAPTURE_INPUT_OUTPUT": capture,
     }.items():
         monkeypatch.setenv(key, value)
     exporter = InMemorySpanExporter()
@@ -455,7 +460,10 @@ async def test_trace_is_one_child_generation_and_closes_across_tasks(
     try:
         with tracer.start_as_current_span("workflow-node") as parent:
             stream = LLMCompletion(
-                LLMCompletionInputs.model_validate(request_body()), "app"
+                LLMCompletionInputs.model_validate(
+                    request_body(meta_data={"caller": caller})
+                ),
+                "app",
             ).stream()
             await anext(stream)
             await asyncio.create_task(stream.aclose())

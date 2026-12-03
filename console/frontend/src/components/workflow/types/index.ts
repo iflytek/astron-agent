@@ -41,6 +41,8 @@ export type FlowType = {
   data?: string;
   publishedData?: string;
   originData?: string;
+  draftRevision?: number;
+  canAuthor?: boolean;
   description?: string;
   updateTime?: string;
   createTime?: string;

@@ -163,7 +163,10 @@ class LLMCompletion:
                     if finish_reason:
                         raise ValueError("Content received after model completion")
                     has_content = has_content or bool(delta.get("content"))
-                    if config.capture_input_output:
+                    if (
+                        config.capture_input_output
+                        and self.inputs.meta_data.caller != "workflow-authoring"
+                    ):
                         text = delta.get("content", "")
                         remaining = max(
                             0, config.max_attribute_length - captured_length
@@ -213,7 +216,11 @@ class LLMCompletion:
                         block.pop("base64", None)
         attributes = langfuse_observation_attributes(
             "generation",
-            input_value=trace_messages,
+            input_value=(
+                None
+                if self.inputs.meta_data.caller == "workflow-authoring"
+                else trace_messages
+            ),
             model=config.domain,
             model_parameters=self.inputs.parameters.model_dump(exclude_none=True),
             metadata={
