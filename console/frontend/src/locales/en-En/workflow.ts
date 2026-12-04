@@ -18,7 +18,8 @@ const translation = {
       outputs: 'Output fields',
       config: 'Node settings',
     },
-    replaceQuestion: 'Discard unsaved canvas changes in this tab and load the latest draft?',
+    replaceQuestion:
+      'Discard unsaved canvas changes in this tab and load the latest draft?',
     replace: 'Discard local edits and reload',
     keep: 'Keep edits',
 
@@ -29,7 +30,8 @@ const translation = {
     configure: 'Configure a model',
     instruction: 'Describe your workflow',
     followup: 'Refine this proposal',
-    placeholder: 'For example, summarize meeting decisions and group action items by owner.',
+    placeholder:
+      'For example, summarize meeting decisions and group action items by owner.',
     selected: 'Selected nodes',
     generate: 'Generate preview',
     revise: 'Refine proposal',
