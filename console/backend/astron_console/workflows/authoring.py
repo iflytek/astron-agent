@@ -178,7 +178,14 @@ def clarification_choices(plan, catalog, graph):
     keys = plan.get("choices", [])
     if not isinstance(keys, list) or len(keys) > 20 or not all(isinstance(k, str) for k in keys):
         raise ValidationError("追问选项无效")
-    labels = {key: f"{entry['name']} ({key})" for key, entry in catalog.items()}
+    labels = {}
+    for key, entry in catalog.items():
+        parts = [entry["name"]]
+        if entry.get("version"):
+            parts.append(str(entry["version"]))
+        if entry.get("operationId"):
+            parts.append(str(entry["operationId"]))
+        labels[key] = " · ".join(parts) + f" ({key})"
     labels.update(
         {n["id"]: f"{n['data'].get('label', n['id'])} ({n['id']})" for n in graph["nodes"]}
     )
@@ -189,9 +196,35 @@ def clarification_choices(plan, catalog, graph):
 
 def relevant_entries(directory, instruction, context, graph, selected):
     words = instruction.casefold()
-    # Explicit choices persist across refinements of the same proposal.
+    # Recent explicit choices take precedence over previous versions of the same resource.
     history = " ".join(turn.get("instruction", "") for turn in context) + " " + instruction
-    chosen = set(re.findall(r"\[(model-\d+|repo-\d+|tool-\d+)\]", history))
+    tokens = re.findall(r"\[(model-\d+|repo-\d+|tool-\d+)\]", history)
+    # If the newest confirmed resource disappeared, never fall back to an older contract.
+    if tokens and tokens[-1] not in directory:
+        raise ValidationError("上次选择的资源已不可用，请重新开始编排并选择可用资源。")
+    chosen_by_name = {}
+    for key in tokens:
+        if key in directory:
+            entry = directory[key]
+            chosen_by_name[(entry["kind"], entry["name"])] = key
+    clicked = set(re.findall(r"\[(model-\d+|repo-\d+|tool-\d+)\]", instruction))
+    version_matches = {}
+    for key, entry in directory.items():
+        version = str(entry.get("version", "")).casefold()
+        if (
+            version
+            and entry["name"]
+            and entry["name"].casefold() in words
+            and re.search(r"(?<![a-z0-9.])" + re.escape(version) + r"(?![a-z0-9.])", words)
+        ):
+            identity = (entry["kind"], entry["name"])
+            version_matches.setdefault(identity, set()).add(key)
+    chosen = set(chosen_by_name.values())
+    for identity, matches in version_matches.items():
+        previous = chosen_by_name.get(identity)
+        if previous not in clicked:
+            chosen.discard(previous)
+            chosen.update(matches)
     bound = set()
     for node in graph["nodes"]:
         if node["id"] not in selected:
@@ -210,10 +243,19 @@ def relevant_entries(directory, instruction, context, graph, selected):
                 and entry.get("operationId") == params.get("operationId")
                 and entry.get("version") == params.get("version")
             )
-    return {
+    candidates = {
         key: entry
         for key, entry in directory.items()
         if key in chosen or key in bound or (entry["name"] and entry["name"].casefold() in words)
+    }
+    # An explicit click resolves same-name ambiguity for this editing turn.
+    chosen_names = {
+        (candidates[k]["kind"], candidates[k]["name"]) for k in chosen if k in candidates
+    }
+    return {
+        key: entry
+        for key, entry in candidates.items()
+        if key in chosen or (entry["kind"], entry["name"]) not in chosen_names
     }
 
 
@@ -251,7 +293,9 @@ def generate(scope, model_id, instruction, context, graph, selected):
             'binding return {"kind":"find_resource",'
             '"resourceKind":"plugin|knowledge-base|spark-llm",'
             '"query":"name or fragment"} to let the user select a resource. '
-            "Use an empty query only when no specific resource name was supplied.",
+            "Use an empty query only when no specific resource name was supplied. "
+            "When a user confirms a [resource-key], use its contract and continue the previous "
+            "workflow request. For plugin inputs lacking business values, ask for those values.",
         },
         {"role": "user", "content": user_message},
     ]
@@ -288,7 +332,20 @@ def generate(scope, model_id, instruction, context, graph, selected):
                 matches = {
                     k: entry
                     for k, entry in directory.items()
-                    if entry["kind"] == resource_kind and query in entry["name"].casefold()
+                    if entry["kind"] == resource_kind
+                    and (
+                        not query
+                        or query in entry["name"].casefold()
+                        or (
+                            entry["name"].casefold() in query
+                            and (
+                                not entry.get("version")
+                                or str(entry["version"]).casefold() in query
+                            )
+                        )
+                        or query == str(entry.get("version", "")).casefold()
+                        or k == query
+                    )
                 }
                 if not matches or len(matches) > 20:
                     return "请提供更具体的可用资源名称。", None, []
