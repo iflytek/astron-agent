@@ -24,6 +24,7 @@ from astron_console.spaces.permissions import require_resource_access
 
 from . import authoring_compiler as compiler
 from .authoring_preview import business_text, missing_tool_input_question, outline_for, writing_plan
+from .authoring_resource_nodes import DISCOVERY_TEXT, RESOURCE_KEY, RESOURCE_KINDS, resource_entries
 from .authorization import EXECUTE
 from .draft_revision import DraftConflict, assign_graph, handle_conflicts, require_revision
 from .execution_context import validate_current_references
@@ -213,7 +214,7 @@ def relevant_entries(directory, instruction, context, graph, selected):
     words = instruction.casefold()
     # Recent explicit choices take precedence over previous versions of the same resource.
     history = " ".join(turn.get("instruction", "") for turn in context) + " " + instruction
-    tokens = re.findall(r"\[(model-\d+|repo-\d+|tool-\d+)\]", history)
+    tokens = re.findall(rf"\[({RESOURCE_KEY})\]", history)
     # If the newest confirmed resource disappeared, never fall back to an older contract.
     if tokens and tokens[-1] not in directory:
         raise ValidationError("上次选择的资源已不可用，请重新开始编排并选择可用资源。")
@@ -222,7 +223,7 @@ def relevant_entries(directory, instruction, context, graph, selected):
         if key in directory:
             entry = directory[key]
             chosen_by_name[(entry["kind"], entry["name"])] = key
-    clicked = set(re.findall(r"\[(model-\d+|repo-\d+|tool-\d+)\]", instruction))
+    clicked = set(re.findall(rf"\[({RESOURCE_KEY})\]", instruction))
     version_matches = {}
     for key, entry in directory.items():
         version = str(entry.get("version", "")).casefold()
@@ -245,6 +246,8 @@ def relevant_entries(directory, instruction, context, graph, selected):
         if node["id"] not in selected:
             continue
         params = node["data"].get("nodeParam", {})
+        if node["data"].get("authoringResourceKey"):
+            bound.add(node["data"]["authoringResourceKey"])
         if params.get("modelId"):
             bound.add(f"model-{params['modelId']}")
         for repo in params.get("repoList") or []:
@@ -276,21 +279,69 @@ def relevant_entries(directory, instruction, context, graph, selected):
 
 def generate(scope, model_id, instruction, context, graph, selected):
     runtime = resolve_resources(scope, {"modelId": model_id})["model_config"]
-    projection = compiler.project_graph(graph, selected)
+    code_nodes = [n for n in graph["nodes"] if n["id"].startswith("ifly-code::")]
+    code_targets = {
+        n["id"] for n in code_nodes if n["id"] in selected or f"[{n['id']}]" in instruction
+    }
+    if not code_targets:
+        named = [
+            n["id"]
+            for n in code_nodes
+            if isinstance(label := n["data"].get("label"), str) and label and label in instruction
+        ]
+        if len(named) == 1:
+            code_targets.add(named[0])
+    projection = compiler.project_graph(graph, set(selected) | code_targets)
     native = writing_plan(instruction, context, graph, selected)
     if native is not None:
         logger.info("Compiling standalone writing proposal")
         return "", public_graph(compiler.compile_plan(graph, native, {})), {}
     directory = compiler.catalog_for(scope)
+    # A confirmed operation is looked up again by its scoped identity. MCP/RPA
+    # discovery stays on demand so unrelated writing tasks never contact these services.
+    history = " ".join(str(item.get("instruction", "")) for item in context) + " " + instruction
+    # Discover only the requested families. Exact names can then be compiled on
+    # the first turn; discovery remains available for aliases via find_resource.
+    loaded = set()
+    for category, terms in {
+        "agent": ("agent", "智能体"),
+        "flow": ("子工作流", "子流程", "subworkflow"),
+        "database": ("数据表", "数据库", "database"),
+        "mcp": ("mcp",),
+        "rpa": ("rpa", "机器人"),
+    }.items():
+        if any(term in instruction.casefold() for term in terms):
+            directory.update(resource_entries(scope, category))
+            loaded.add(category)
+    keys = set(re.findall(rf"\[({RESOURCE_KEY})\]", history))
+    keys.update(
+        n["data"].get("authoringResourceKey", "") for n in graph["nodes"] if n["id"] in selected
+    )
+    for key in keys:
+        if not isinstance(key, str) or not re.fullmatch(RESOURCE_KEY, key):
+            continue
+        prefix, row_id, *_ = key.split("-")
+        category = "database" if prefix == "table" else prefix
+        if category in RESOURCE_KINDS and category not in loaded:
+            directory.update(resource_entries(scope, category, int(row_id)))
     catalog = relevant_entries(directory, instruction, context, graph, selected)
     business = {
         "instruction": instruction,
+        "enabledNodeKinds": sorted(compiler.templates()),
         "previousTurns": context,
         "graph": projection,
         "catalog": {
             key: {
                 field: entry[field]
-                for field in ("kind", "name", "description", "inputs", "outputs", "version")
+                for field in (
+                    "kind",
+                    "name",
+                    "description",
+                    "inputs",
+                    "outputs",
+                    "version",
+                    "columns",
+                )
                 if field in entry
             }
             for key, entry in catalog.items()
@@ -310,7 +361,7 @@ def generate(scope, model_id, instruction, context, graph, selected):
             "If the catalog lacks a resource necessary for an explicitly requested external "
             'action or binding return {"kind":"find_resource","outline":["...","..."],'
             '"step":"the exact business step that needs this resource",'
-            '"resourceKind":"plugin|knowledge-base|spark-llm",'
+            '"resourceKind":"plugin|knowledge-base|spark-llm|agent|flow|mcp|rpa|database",'
             '"query":"name or fragment"}. Preserve external actions in the proposed outline. '
             "Use an empty query only when no specific resource name was supplied. "
             "When a user confirms a [resource-key], use its contract and continue the previous "
@@ -347,9 +398,16 @@ def generate(scope, model_id, instruction, context, graph, selected):
                 business_text(plan, instruction, context, projection, catalog)
             if plan.get("kind") == "find_resource":
                 resource_kind = plan.get("resourceKind")
-                if resource_kind not in ("plugin", "knowledge-base", "spark-llm"):
+                if not isinstance(resource_kind, str) or resource_kind not in RESOURCE_KINDS | {
+                    "plugin",
+                    "knowledge-base",
+                    "spark-llm",
+                }:
                     raise ValidationError("待选资源类型无效")
                 query = text(plan, "query", limit=160).casefold()
+                if resource_kind in RESOURCE_KINDS and resource_kind not in loaded:
+                    directory.update(resource_entries(scope, resource_kind))
+                    loaded.add(resource_kind)
                 matches = {
                     k: entry
                     for k, entry in directory.items()
@@ -366,6 +424,10 @@ def generate(scope, model_id, instruction, context, graph, selected):
                         )
                         or query == str(entry.get("version", "")).casefold()
                         or k == query
+                        or (
+                            resource_kind in RESOURCE_KINDS
+                            and query in str(entry.get("description", "")).casefold()
+                        )
                     )
                 }
                 resource_name, default_step, next_action = {
@@ -384,6 +446,7 @@ def generate(scope, model_id, instruction, context, graph, selected):
                         "使用指定模型生成内容",
                         "可以在模型管理中添加该模型，或告诉我先留空，稍后在画布上选择。",
                     ),
+                    **DISCOVERY_TEXT,
                 }[resource_kind]
                 step = text(plan, "step", limit=250) or default_step
                 if not matches and not attempt and not (plan.get("outline") and plan.get("step")):
@@ -451,13 +514,16 @@ def generate(scope, model_id, instruction, context, graph, selected):
                             "outline": outline_for({}, context, instruction),
                         },
                     )
-            return "", public_graph(compiler.compile_plan(graph, plan, catalog)), {}
+            candidate = compiler.compile_plan(graph, plan, catalog, code_targets=code_targets)
+            return "", public_graph(candidate), {}
         except (ValueError, ValidationError) as exc:
             if attempt:
                 logger.warning("Authoring model did not produce a usable plan after repair")
                 outline = outline_for({}, context, instruction)
                 if getattr(exc, "code", None) == "missing_tool_input":
                     question = missing_tool_input_question(**exc.params)
+                elif getattr(exc, "code", None) == "missing_authoring_resource":
+                    question = exc.messages[0] + "。请告诉我想使用的资源名称，或调整这个步骤。"
                 else:
                     question = (
                         "我整理出了这些业务步骤，但还没能把它们连成可应用的工作流。"

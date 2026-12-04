@@ -46,8 +46,11 @@ function describeChange(
   const node = raw as WorkflowNode;
   const data = node.data || {};
   const params = data.nodeParam || {};
+  const nodeKind = node.id?.split('::')[0] || node.nodeType;
+  const resourceName = data.authoringResourceName;
   return {
     name: data.label,
+    code: params.code,
     model: resourceLabel(params.modelName, params.modelId ?? params.llmId),
     knowledge: knowledgeBindings(params),
     prompt: params.prompt,
@@ -62,6 +65,20 @@ function describeChange(
       ]
         .filter(Boolean)
         .join(' · '),
+    agent: params.agentId && resourceLabel(params.agentName, params.agentId),
+    childWorkflow:
+      nodeKind === 'flow' && params.flowId
+        ? [resourceLabel(resourceName, params.flowId), params.version]
+        : undefined,
+    mcp:
+      params.mcpServerId && resourceLabel(params.toolName, params.mcpServerId),
+    robot: params.projectId && [
+      resourceLabel(resourceName, params.projectId),
+      resourceLabel(undefined, params.assistantId),
+      params.version,
+    ],
+    table:
+      params.dbId && resourceLabel(params.tableName ?? undefined, params.dbId),
     inputs: data.inputs?.map(port => {
       const value = port.schema?.value;
       const from =
@@ -75,7 +92,14 @@ function describeChange(
         .join(' · ');
     }),
     outputs: data.outputs?.map(port =>
-      [port.name, port.schema?.type].filter(Boolean).join(' · ')
+      nodeKind === 'extractor-parameter'
+        ? {
+            name: port.name,
+            type: port.schema?.type,
+            description: port.schema?.description,
+            required: port.required,
+          }
+        : [port.name, port.schema?.type].filter(Boolean).join(' · ')
     ),
     config: Object.fromEntries(
       Object.entries(params).filter(([key]) =>
@@ -85,6 +109,22 @@ function describeChange(
           'promptPrefix',
           'instruction',
           'cases',
+          'intentChains',
+          'question',
+          'optionAnswer',
+          'loopVariables',
+          'maxLoopCount',
+          'termination',
+          'runMode',
+          'maxConcurrency',
+          'errorStrategy',
+          'fallbackEnabled',
+          'answerType',
+          'needReply',
+          'fallbackValue',
+          'limit',
+          'assignmentList',
+          'orderData',
           'separator',
           'content',
           'mode',
@@ -117,6 +157,17 @@ export function presentChange(
   ].filter(key => display(before[key]) !== display(after[key]));
   const rebind =
     change.action === 'changed' &&
-    fields.some(key => ['model', 'knowledge', 'tool'].includes(key));
+    fields.some(key =>
+      [
+        'model',
+        'knowledge',
+        'tool',
+        'agent',
+        'childWorkflow',
+        'mcp',
+        'robot',
+        'table',
+      ].includes(key)
+    );
   return { before, after, fields, rebind };
 }

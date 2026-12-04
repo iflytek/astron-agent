@@ -8,6 +8,8 @@ from astron_console.resources.model_views import _java_llm_id
 from astron_console.resources.models import ConfigInfo, Model
 from astron_console.resources.tavily import TAG as TAVILY_TAG
 
+from .authoring_local_nodes import needs_local_model
+from .authoring_resource_nodes import recheck_resource_bindings
 from .protocol import authorized_params, iter_nodes
 from .tool_catalog import canvas_tool
 
@@ -20,6 +22,20 @@ KINDS = {
     "if-else",
     "knowledge-base",
     "plugin",
+    "ifly-code",
+    "decision-making",
+    "iteration",
+    "loop",
+    "loop-exit",
+    "node-variable",
+    "extractor-parameter",
+    "variable-aggregation",
+    "question-answer",
+    "database",
+    "agent",
+    "flow",
+    "mcp",
+    "rpa",
 }
 
 
@@ -150,12 +166,14 @@ def catalog_for(scope):
 
 
 def check_resources(graph, workflow, scope):
+    recheck_resource_bindings(graph, scope, workflow)
     issues = []
     for node in iter_nodes(graph):
         kind = node["id"].split("::", 1)[0]
-        if kind not in {"spark-llm", "knowledge-base", "plugin"}:
+        model_node = kind == "spark-llm" or needs_local_model(node)
+        if kind not in {"knowledge-base", "plugin"} and not model_node:
             continue
-        if kind == "spark-llm" and not node["data"]["nodeParam"].get("modelId"):
+        if model_node and not node["data"]["nodeParam"].get("modelId"):
             label = node["data"].get("label") or "大模型"
             issues.append(
                 {

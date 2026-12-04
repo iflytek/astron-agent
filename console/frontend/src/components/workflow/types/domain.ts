@@ -226,6 +226,7 @@ export interface WorkflowReference {
 }
 
 export interface WorkflowNodeData extends ChatDebuggerNodeData {
+  authoringResourceName?: string;
   label?: string;
   icon?: string;
   description?: string;

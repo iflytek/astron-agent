@@ -123,7 +123,7 @@ data: {edgeType: curve}
 - 普通顶层工作流使用一个 `node-start` 和一个 `node-end`；不能遗漏到结束的可执行路径。节点在 YAML 中的顺序不决定执行顺序。
 - 数据引用不会自动创建控制连线；生产节点必须在该分支的执行路径上先于使用节点运行。
 - 条件边的 `sourceHandle` 是该节点的 case/intent ID；不能只填 `true/false`。导入文件中不要加 `intent_chain|`，这是后端转换时添加的内部前缀。
-- 互斥分支汇合时，不能让普通下游节点同时硬引用所有分支的结果。本规则暂不支持新建 `variable-aggregation` 节点。若需要单一最终值，可在同一代码节点内完成条件计算并输出统一字段，或先计算路由字段，再交给公共模型生成最终回复；若需求是分支对话，可让各分支用 message 输出结果，公共结束只引用分叉前必定产生的值。不能为了连通流程而改变用户要求的输出形式。
+- 互斥分支汇合时，普通下游节点只引用在该路径上可用的值。变量聚合器按候选顺序选取第一个非空值；给它提供可读取的同类型候选。
 - 普通连线不构造回环；循环由 `iteration` 或 `loop` 容器表达。
 
 ## 完整基础示例
@@ -298,9 +298,9 @@ nodeParam:
 
 以非空 `nodeParam.template` 发送中间消息，变量来自本节点 inputs；`outputs: []`，普通文本使用 `streamOutput: false`。固定消息可以没有输入，例如 `nodeParam: {template: 正在处理您的问题, streamOutput: false}`。它不是结束节点，后面仍须连接后续流程。
 
-### 暂不支持新建的汇聚节点
+### 变量聚合 `variable-aggregation`
 
-`variable-aggregation` 在画布中可能可见，但构建会报 `Current workflow does not support node type: variable-aggregation`。新建流程按前述汇合规则设计，不生成该节点；修改已有文件时不要无关删除，应报告其运行阻塞，并在需求范围内设计等价替代。用户无需查询实现或自行验证节点注册；此限制随本 skill 的后续维护更新。
+输入按业务优先级排列，均引用上游变量，候选类型与唯一输出一致。运行时从前向后选择首个非空值，数字 0 和布尔值 false 均有效。`nodeParam.fallbackEnabled` 和 `fallbackValue` 控制全部为空时的兜底；配置兜底时须和输出类型匹配。
 
 ## 有外部资源或容器的节点
 

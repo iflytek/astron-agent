@@ -3,6 +3,12 @@ const translation = {
     details: '完整配置',
     rebind: '资源改绑',
     field: {
+      agent: 'Agent',
+      childWorkflow: '子工作流与版本',
+      mcp: 'MCP 工具与服务',
+      robot: 'RPA 机器人与版本',
+      table: '数据表与数据库',
+      code: 'Python 代码',
       prompt: '文本模板',
       topN: '检索数量',
       score: '最低匹配分数',

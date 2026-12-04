@@ -31,6 +31,24 @@ def test_parser_preserves_main_parameters() -> None:
     assert code_node._parser_code_parameter(source) == ["name", "count"]
 
 
+@pytest.mark.asyncio
+async def test_generic_annotation_reads_only_the_declared_input() -> None:
+    node = code_node.CodeNode(
+        code="def main(rows: dict[str, int]): return rows",
+        input_identifier=["rows"],
+        output_identifier=["count"],
+        appId="app",
+        uid="user",
+        node_id="ifly-code::generic",
+    )
+    pool, span = MagicMock(), AsyncMock()
+    pool.get_variable.return_value = {"count": 3}
+    assert await node._get_actual_parameter(pool, span) == {"rows": {"count": 3}}
+    pool.get_variable.assert_called_once_with(
+        node_id=node.node_id, key_name="rows", span=span
+    )
+
+
 def test_parser_rejects_code_without_main() -> None:
     with pytest.raises(CustomException) as exc_info:
         code_node._parser_code_parameter("def helper():\n    return {}")
