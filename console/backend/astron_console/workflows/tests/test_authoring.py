@@ -243,3 +243,51 @@ class AuthoringTests(TestCase):
         self.assertEqual(
             authoring.relevant_entries(directory, "只改开始节点名称", [], self.graph, []), {}
         )
+
+    def test_tool_choice_shows_version_and_selects_confirmed_contract(self):
+        entries = {
+            f"tool-{i}": {
+                "kind": "plugin",
+                "name": "RepoReader",
+                "version": f"V{i}.0",
+                "operationId": "read",
+            }
+            for i in (1, 2)
+        }
+        choices = authoring.clarification_choices({"choices": list(entries)}, entries, self.graph)
+        self.assertIn("V2.0", choices[1]["label"])
+        catalog = authoring.relevant_entries(
+            entries,
+            "RepoReader V2.0 [tool-2]",
+            [{"instruction": "RepoReader [tool-1]"}],
+            self.graph,
+            [],
+        )
+        self.assertEqual(list(catalog), ["tool-2"])
+
+        switched = authoring.relevant_entries(
+            entries,
+            "把 RepoReader 换成 V2.0",
+            [{"instruction": "RepoReader [tool-1]"}],
+            self.graph,
+            [],
+        )
+        self.assertEqual(list(switched), ["tool-2"])
+        from django.core.exceptions import ValidationError
+
+        with self.assertRaisesMessage(ValidationError, "已不可用"):
+            authoring.relevant_entries(
+                {"tool-1": entries["tool-1"]},
+                "继续",
+                [{"instruction": "[tool-1]"}, {"instruction": "[tool-2]"}],
+                self.graph,
+                [],
+            )
+
+        entries["tool-3"] = {**entries["tool-2"], "operationId": "find"}
+        picked = authoring.relevant_entries(
+            entries, "RepoReader V2.0 read [tool-2]", [], self.graph, []
+        )
+        self.assertEqual(list(picked), ["tool-2"])
+        ambiguous = authoring.relevant_entries(entries, "RepoReader V2.0", [], self.graph, [])
+        self.assertEqual(set(ambiguous), {"tool-2", "tool-3"})
