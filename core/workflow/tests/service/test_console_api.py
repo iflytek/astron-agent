@@ -14,6 +14,7 @@ from workflow.engine.nodes.entities.node_run_result import (
     NodeRunResult,
     WorkflowNodeExecutionStatus,
 )
+from workflow.engine.nodes.pgsql.pgsql_node import PGSqlNode
 from workflow.tests.engine.dsl.base import BASE_DSL_SCHEMA
 from workflow.utils.trace_sanitization import serialize_trace_payload
 
@@ -68,6 +69,7 @@ async def test_database_validation_binds_service_application_at_engine_construct
     def check_engine(dsl: Any, span: Any) -> Any:
         engine = build(dsl, span)
         node = engine.engine_ctx.built_nodes[database["id"]].node_instance
+        assert isinstance(node, PGSqlNode)
         assert node.appId == "server-app"
         assert node.apiKey.get_secret_value() == "runtime-only-key"
         assert "runtime-only-key" not in str(node)
@@ -104,6 +106,7 @@ async def test_database_validation_binds_service_application_at_engine_construct
         )
         assert accepted.json()["code"] == 0
         assert "runtime-only-key" not in accepted.text
+        assert lookup.await_args is not None
         assert lookup.await_args.args[0] == "server-app"
 
 
