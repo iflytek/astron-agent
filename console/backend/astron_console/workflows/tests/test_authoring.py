@@ -42,7 +42,7 @@ class AuthoringTests(TestCase):
 
     def preview(self):
         with (
-            patch.object(authoring, "generate", return_value=("", self.candidate, [])),
+            patch.object(authoring, "generate", return_value=("", self.candidate, {})),
             patch.object(authoring, "validate_graph"),
         ):
             result = self.turn()
@@ -81,7 +81,13 @@ class AuthoringTests(TestCase):
     def test_clarify_refine_cancel_and_retry(self):
         request_id = str(uuid.uuid4())
         with patch.object(
-            authoring, "generate", return_value=("Which source?", None, [])
+            authoring,
+            "generate",
+            return_value=(
+                "Which source?",
+                None,
+                {"choices": [], "outline": ["Gather input", "Draft report"]},
+            ),
         ) as generate:
             for _ in range(2):
                 self.assertEqual(
@@ -92,11 +98,14 @@ class AuthoringTests(TestCase):
                 self.turn(requestId=request_id, instruction="different").status_code, 409
             )
         with (
-            patch.object(authoring, "generate", return_value=("", self.candidate, [])) as generate,
+            patch.object(authoring, "generate", return_value=("", self.candidate, {})) as generate,
             patch.object(authoring, "validate_graph"),
         ):
             child = self.turn(parentTurnId=request_id, instruction="Use the meeting notes")
-        self.assertIn({"question": "Which source?"}, generate.call_args.args[3])
+        self.assertIn(
+            {"question": "Which source?", "outline": ["Gather input", "Draft report"]},
+            generate.call_args.args[3],
+        )
         key = child.json()["data"]["turnId"]
         self.assertEqual(
             self.client.delete(f"{self.root}/turns/{key}").json()["data"]["kind"], "cancelled"
@@ -132,7 +141,7 @@ class AuthoringTests(TestCase):
         from django.core.exceptions import PermissionDenied
 
         with (
-            patch.object(authoring, "generate", return_value=("", self.candidate, [])),
+            patch.object(authoring, "generate", return_value=("", self.candidate, {})),
             patch.object(
                 authoring,
                 "validate_graph",
@@ -214,6 +223,164 @@ class AuthoringTests(TestCase):
         self.assertEqual(result.status_code, 200, result.content)
         self.flow.refresh_from_db()
         self.assertEqual(json.loads(self.flow.data), data["candidate"])
+
+    def generate_with_reply(self, instruction, reply, **fields):
+        with (
+            patch.object(authoring, "resolve_resources", return_value={"model_config": {}}),
+            patch.object(authoring.compiler, "catalog_for", return_value={}),
+            patch.object(authoring, "completion", return_value=json.dumps(reply)),
+        ):
+            result = self.turn(instruction=instruction, **fields)
+        self.assertEqual(result.status_code, 200, result.content)
+        return result.json()["data"]
+
+    def test_writing_lookups_and_questions_return_working_previews(self):
+        examples = [
+            (
+                "用户输入主题和要求，生成一个小红书文案输出",
+                {"kind": "find_resource", "resourceKind": "plugin", "query": "小红书"},
+            ),
+            (
+                "用户提供会议记录，总结会议纪要",
+                {"kind": "clarification", "question": "请提供执行模型名称。"},
+            ),
+        ]
+        for instruction, reply in examples:
+            with self.subTest(instruction=instruction):
+                data = self.generate_with_reply(instruction, reply)
+                self.assertEqual(data["kind"], "plan")
+                self.assertEqual(data["validationStatus"], "needs_binding")
+                self.assertTrue(data["applyAllowed"])
+                candidate = data["candidate"]
+                start, end, draft = candidate["nodes"]
+                self.assertEqual(draft["data"]["nodeParam"]["systemTemplate"], instruction)
+                self.assertEqual(draft["data"]["nodeParam"]["template"], "{{input}}")
+                self.assertEqual(
+                    {(e["source"], e["target"]) for e in candidate["edges"]},
+                    {(start["id"], draft["id"]), (draft["id"], end["id"])},
+                )
+                self.assertIn(draft["data"]["label"], data["issues"][0])
+                replay = self.client.get(f"{self.root}/turns/{data['turnId']}")
+                self.assertEqual(replay.json()["data"], data)
+
+    def test_external_action_stays_in_outline_and_is_never_applied(self):
+        instruction = "用户输入主题和要求，生成文案并发布到平台"
+        outline = ["接收主题和要求", "撰写文案", "将文案发布到指定账号"]
+        reply = {
+            "kind": "find_resource",
+            "resourceKind": "plugin",
+            "query": "发布",
+            "outline": outline,
+            "step": "将文案发布到指定账号",
+        }
+        data = self.generate_with_reply(instruction, reply)
+        self.assertEqual(data["kind"], "clarification")
+        self.assertEqual(data["outline"], outline)
+        self.assertIn(outline[-1], data["question"])
+        self.assertIn("工具管理", data["question"])
+        self.assertFalse(data["applyAllowed"])
+        self.assertNotIn("candidate", data)
+        path = f"{self.root}/turns/{data['turnId']}"
+        self.assertEqual(self.client.get(path).json()["data"], data)
+        self.assertEqual(
+            self.post(
+                f"{self.root}/proposals/{data['turnId']}/apply", {"expectedRevision": 0}
+            ).status_code,
+            409,
+        )
+        self.flow.refresh_from_db()
+        self.assertEqual(json.loads(self.flow.data), self.graph)
+        WorkflowAuthoringTurn.objects.filter(pk=data["turnId"]).update(validation={"choices": []})
+        self.assertEqual(self.client.get(path).json()["data"]["outline"], [])
+
+    def test_writing_recovery_never_replaces_a_previous_candidate(self):
+        previous = self.preview()
+        data = self.generate_with_reply(
+            "生成一份摘要",
+            {
+                "kind": "clarification",
+                "outline": ["保留已有流程", "在目标步骤生成摘要"],
+                "question": "摘要应该接在哪一步之后？",
+            },
+            parentTurnId=previous["turnId"],
+        )
+        self.assertEqual(data["kind"], "clarification")
+        self.assertEqual(
+            WorkflowAuthoringTurn.objects.get(pk=data["turnId"]).candidate, self.candidate
+        )
+
+    def test_reference_inputs_keep_the_lookup_before_text_generation(self):
+        for instruction, step in (
+            ("用户输入网页链接，总结该网页正文", "读取网页正文"),
+            ("用户输入订单号，生成该订单的物流摘要", "查询订单物流"),
+        ):
+            with self.subTest(instruction=instruction):
+                reply = {
+                    "kind": "find_resource",
+                    "resourceKind": "plugin",
+                    "query": step,
+                    "outline": [instruction.split("，")[0], step, "总结内容"],
+                    "step": step,
+                }
+                data = self.generate_with_reply(instruction, reply)
+                self.assertFalse(data["applyAllowed"])
+                self.assertIn(step, data["outline"])
+                self.assertIn(step, data["question"])
+
+    def test_legacy_reply_outline_includes_followup_edits_and_excludes_choice_keys(self):
+        node_id = self.graph["nodes"][0]["id"]
+        reply = {"kind": "clarification", "question": "请选择接收步骤", "choices": [node_id]}
+        for initial_steps in ([], ["接收客户邮件", "起草回信"]):
+            with self.subTest(initial_steps=initial_steps):
+                first = self.generate_with_reply(
+                    "接收客户邮件，起草回信",
+                    {**reply, **({"outline": initial_steps} if initial_steps else {})},
+                )
+                amended = self.generate_with_reply(
+                    f"审批后发送到团队群\n开始 [{node_id}]", reply, parentTurnId=first["turnId"]
+                )
+                self.assertEqual(
+                    amended["outline"], ["接收客户邮件", "起草回信", "审批后发送到团队群"]
+                )
+                picked = self.generate_with_reply(
+                    f"开始 [{node_id}]", reply, parentTurnId=amended["turnId"]
+                )
+                self.assertEqual(picked["outline"], amended["outline"])
+
+    def test_missing_or_malformed_legacy_ports_do_not_leave_a_turn_generating(self):
+        instruction = "用户输入主题和要求，生成一个小红书文案输出"
+        reply = {
+            "kind": "clarification",
+            "question": "要从哪里接收主题？",
+            "outline": ["接收主题", "生成文案"],
+        }
+        for index, side, value in (
+            (0, "outputs", None),
+            (1, "inputs", [{}]),
+            (0, "outputs", "broken"),
+        ):
+            with self.subTest(side=side, value=value):
+                graph = deepcopy(self.graph)
+                if value is None:
+                    graph["nodes"][index]["data"].pop(side)
+                else:
+                    graph["nodes"][index]["data"][side] = value
+                self.flow.data = json.dumps(graph)
+                self.flow.save(update_fields=["data"])
+                if value == "broken":
+                    with (
+                        patch.object(
+                            authoring, "resolve_resources", return_value={"model_config": {}}
+                        ),
+                        patch.object(authoring.compiler, "catalog_for", return_value={}),
+                    ):
+                        result = self.turn(instruction=instruction)
+                    self.assertEqual(result.status_code, 400)
+                    self.assertTrue(WorkflowAuthoringTurn.objects.filter(status="failed").exists())
+                else:
+                    data = self.generate_with_reply(instruction, reply)
+                    self.assertEqual(data["kind"], "clarification")
+                self.assertFalse(WorkflowAuthoringTurn.objects.filter(status="generating").exists())
 
     def test_resource_lookup_returns_distinguishable_options_without_disclosing_directory(self):
         directory = {

@@ -54,10 +54,18 @@ def project_graph(graph, selected_node_ids=()):
         if editable(n) and (not selected or n["id"] in focus):
             for side in ("inputs", "outputs"):
                 ports = []
-                for p in data.get(side, []):
+                side_ports = data.get(side, [])
+                port_error = f"请在画布上检查「{item['label']}」的输入和输出配置。"
+                if not isinstance(side_ports, list):
+                    raise ValidationError(port_error)
+                for p in side_ports:
+                    if not isinstance(p, dict) or not isinstance(p.get("schema", {}), dict):
+                        raise ValidationError(port_error)
                     schema = p.get("schema", {})
                     projected = {"name": p.get("name"), "type": schema.get("type")}
                     binding = schema.get("value") or {}
+                    if not isinstance(binding, dict):
+                        raise ValidationError(port_error)
                     ref = binding.get("content")
                     if binding.get("type") == "ref" and isinstance(ref, dict) and ref.get("nodeId"):
                         projected["from"] = [ref["nodeId"], ref.get("name")]

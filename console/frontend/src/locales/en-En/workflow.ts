@@ -37,7 +37,14 @@ const translation = {
     revise: 'Refine proposal',
     cancel: 'Cancel generation',
     discard: 'Discard proposal',
-    preview: 'Proposed changes',
+    preview: 'Workflow preview',
+    outline: 'Proposed workflow',
+    confirmation: 'Please confirm',
+    changes: 'View change details',
+    clarifyPlaceholder:
+      'Answer the question above or describe a change to the steps.',
+    revisePlaceholder:
+      'For example, add a step to polish the text before returning it.',
     added: 'Added',
     changed: 'Changed',
     removed: 'Removed',
@@ -45,7 +52,8 @@ const translation = {
     edge: 'connection',
     before: 'Before',
     after: 'After',
-    needs_binding: 'Execution resources need configuration',
+    needs_binding:
+      'You can apply this draft. Configure the resources below before running it.',
     unchecked: 'Structure checked. Engine validation pending.',
     unavailable: 'Validation service unavailable',
     invalid: 'Validation failed',

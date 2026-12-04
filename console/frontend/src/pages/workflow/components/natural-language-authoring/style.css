@@ -27,6 +27,30 @@
 .workflow-authoring-preview p {
   margin-bottom: 0.7rem;
 }
+.workflow-authoring-clarification ol {
+  list-style: decimal;
+  padding-inline-start: 1.5rem;
+  margin: 0.5rem 0 1.1rem;
+}
+.workflow-authoring-clarification li + li {
+  margin-top: 0.25rem;
+}
+.workflow-authoring-clarification p {
+  margin: 0.35rem 0 0.6rem;
+}
+.workflow-authoring-clarification,
+.workflow-authoring-preview p {
+  overflow-wrap: anywhere;
+}
+.workflow-authoring-clarification .ant-btn {
+  height: auto;
+  min-height: 32px;
+  white-space: normal;
+  text-align: start;
+}
+.workflow-authoring-clarification .ant-space-item {
+  max-width: 100%;
+}
 .workflow-authoring-diagram {
   height: clamp(160px, 24vh, 240px);
   background: #f6f8fb;
