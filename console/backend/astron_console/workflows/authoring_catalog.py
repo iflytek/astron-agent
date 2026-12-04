@@ -153,11 +153,12 @@ def check_resources(graph, workflow, scope):
         if kind not in {"spark-llm", "knowledge-base", "plugin"}:
             continue
         if kind == "spark-llm" and not node["data"]["nodeParam"].get("modelId"):
+            label = node["data"].get("label") or "大模型"
             issues.append(
                 {
                     "nodeId": node["id"],
                     "code": "missing_model",
-                    "message": "请为此大模型节点选择执行模型",
+                    "message": f"试运行前，请在「{label}」节点选择执行模型。",
                 }
             )
             continue

@@ -32,6 +32,7 @@ export interface AuthoringTurn {
     | 'superseded';
   baseRevision: number;
   summary?: string;
+  outline?: string[];
   question?: string;
   choices?: Array<{ value: string; label: string }>;
   candidate?: WorkflowSnapshot;

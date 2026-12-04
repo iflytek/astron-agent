@@ -26,6 +26,7 @@ import {
 } from '@/services/workflow-authoring';
 import { errorText } from '@/pages/agents/errors';
 import ProposalPreview from './preview';
+import ClarificationPreview from './clarification';
 import './style.css';
 
 const manager = useFlowsManager.getState;
@@ -199,7 +200,11 @@ function AuthoringDrawer({
         payload.requestId = previous.requestId;
       retry.current = payload;
       remoteId.current = payload.requestId;
-      setLastInstruction(content);
+      setLastInstruction(
+        choice
+          ? [instruction.trim(), choice.label].filter(Boolean).join('\n')
+          : content
+      );
       let result = await request.start(payload);
       while (current(ticket) && result.kind === 'generating') {
         await new Promise(resolve => window.setTimeout(resolve, 1250));
@@ -403,20 +408,11 @@ function AuthoringDrawer({
         )}
         {lastInstruction && <blockquote>{lastInstruction}</blockquote>}
         {turn?.kind === 'clarification' && (
-          <section aria-live="polite">
-            <h3>{turn.question}</h3>
-            <Space wrap>
-              {turn.choices?.map(option => (
-                <Button
-                  key={option.value}
-                  disabled={!!phase || stale || conflict}
-                  onClick={() => void send(option)}
-                >
-                  {option.label} · {option.value}
-                </Button>
-              ))}
-            </Space>
-          </section>
+          <ClarificationPreview
+            turn={turn}
+            disabled={!modelId || !!phase || stale || conflict || disabled}
+            onChoose={send}
+          />
         )}
         {turn?.kind === 'plan' && (
           <>
@@ -489,7 +485,13 @@ function AuthoringDrawer({
           value={instruction}
           disabled={!!phase}
           onChange={event => setInstruction(event.target.value)}
-          placeholder={label('placeholder')}
+          placeholder={label(
+            turn?.kind === 'clarification'
+              ? 'clarifyPlaceholder'
+              : turn?.kind === 'plan'
+                ? 'revisePlaceholder'
+                : 'placeholder'
+          )}
         />
         {!!selected.length && (
           <span>
