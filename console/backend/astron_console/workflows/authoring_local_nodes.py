@@ -18,6 +18,11 @@ query and content. For choice routing set options to [{key,text},...,{key,defaul
 Connect each option including the fallback with its branch key. To require an explicit choice,
 omit the fallback. Empty options switches to direct input. Bind any {{variables}} in the question.
 variable-aggregation: set candidates to ordered [[sourceNode,outputName], ...] of the same type.
+When users can leave candidate fields blank (e.g. preferred text then alternative text), make
+each such start field optional. For an existing primary AGENT_USER_INPUT use
+{"op":"setStartRequired","node":"start","name":"userInput","required":false}; for a new alternate
+use addOutput with required:false. If primary and alternate are custom fields, also mark the unused
+starter userInput optional. For branch outputs keep their producers' input contracts unchanged.
 Output is output (the first non-empty value); optional fallback is a literal value of that type.
 node-variable: for writing persistent workflow variables bind inputs named after the stored keys.
 To read keys set storedVariables to [[setterNode,inputName],...]; the getter exposes those names.

@@ -330,6 +330,25 @@ test('iterator removal uses the previous output index and preserves sibling inpu
   );
 });
 
+test('direct question only requires a model when extracting the answer', () => {
+  const nodeParam = {
+    question: '你想去哪座城市？',
+    answerType: 'direct',
+    directAnswer: { handleResponse: false },
+    llmIdErrMsg: 'stale',
+  };
+  const node = {
+    nodeType: 'question-answer',
+    data: { nodeParam, inputs: [], outputs: [] },
+  };
+  assert.equal(utilities.checkedNodeParams(node), true);
+  assert.equal(nodeParam.llmIdErrMsg, '');
+  nodeParam.directAnswer.handleResponse = true;
+  assert.equal(utilities.checkedNodeParams(node), false);
+  nodeParam.serviceId = 'chosen';
+  assert.equal(utilities.checkedNodeParams(node), true);
+});
+
 test('published Agent references accept API-created query/input bindings without an inline template', () => {
   for (const name of ['query', 'input']) {
     const node = {

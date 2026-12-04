@@ -224,7 +224,7 @@ nodeParam:
 
 声明 `text` string 输入、`result` string 和 `length` integer 输出，返回字典的键必须与 outputs 一致。运行时按 `main(**inputs)` 调用；使用同步 `def main(text)`，不用 `async main`、`args.params` 或 `Args/Output`。
 
-当前形参解析器会按逗号拆分参数，故推荐简单具名形参，不用默认值、`*args/**kwargs`、仅关键字标记或复杂泛型注解。不用 print 代替 return。编写普通 Python 运算即可；外部依赖、网络和文件能力须根据目标执行器确认。代码节点运行依赖平台已配置的隔离执行器，不在 DSL 中嵌入 sandbox 凭据。
+Core 用 Python AST 读取 `main` 的具名参数，支持 `rows: dict[str, int]` 等类型注解。自然语言编排生成的函数使用普通具名形参，各参数与节点输入一一对应。不用 print 代替 return。编写普通 Python 运算即可；外部依赖、网络和文件能力须根据目标执行器确认。代码节点运行依赖平台已配置的隔离执行器，不在 DSL 中嵌入 sandbox 凭据。
 
 ### 大模型 `spark-llm`
 

@@ -7,6 +7,7 @@ from workflow.engine.nodes.entities.node_run_result import (
     NodeRunResult,
     WorkflowNodeExecutionStatus,
 )
+from workflow.engine.nodes.start.start_node import StartNode
 from workflow.engine.nodes.variable_aggregation.variable_aggregation_node import (
     VariableAggregationNode,
 )
@@ -237,3 +238,37 @@ def test_registry_and_inactive_numeric_candidate() -> None:
     )
     result = asyncio.run(node.async_execute(pool, span))
     assert result.outputs == {"output": 7}
+
+
+def test_omitted_or_blank_start_input_uses_alternative() -> None:
+    dsl = build_workflow_dsl()
+    # The initial canvas uses the schema default as a display hint. Omission
+    # must not let that hint win over the supplied alternative.
+    dsl.nodes[0].data.outputs[0].output_schema["default"] = "用户本轮输入"
+    start = StartNode(
+        node_id=START_NODE_ID,
+        input_identifier=[],
+        output_identifier=["first", "second"],
+    )
+    merge = VariableAggregationNode(
+        node_id=AGGREGATION_NODE_ID,
+        input_identifier=["candidate1", "candidate2"],
+        output_identifier=["output"],
+        fallbackEnabled=True,
+        fallbackValue="缺省",
+    )
+    for values, expected in [
+        ({"second": "备选"}, "备选"),
+        ({"first": "", "second": "备选"}, "备选"),
+        ({"first": "首选", "second": "备选"}, "首选"),
+        ({}, "缺省"),
+    ]:
+        pool, span = VariablePool(dsl.nodes), Span()
+        pool.add_init_variable(START_NODE_ID, list(values), values, span)
+        started = asyncio.run(start.async_execute(pool, span))
+        assert started.status == WorkflowNodeExecutionStatus.SUCCEEDED
+        asyncio.run(
+            pool.add_variable(START_NODE_ID, start.output_identifier, started, span)
+        )
+        result = asyncio.run(merge.async_execute(pool, span))
+        assert result.outputs == {"output": expected}

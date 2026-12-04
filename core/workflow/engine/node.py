@@ -249,7 +249,12 @@ class NodeExecutionTemplate:
                 parameters = self._build_execution_parameters(span_context, **kwargs)
                 # Execute node logic
                 await span_context.add_info_events_async(
-                    {"config": str(self.node.node_instance)}
+                    {
+                        "config": json.dumps(
+                            NodeLog.safe_config(self.node.node_instance),
+                            ensure_ascii=False,
+                        )
+                    }
                 )
                 result = await self.node.node_instance.async_execute(**parameters)
                 span_context.set_attributes(_node_result_attributes(result))
@@ -705,9 +710,9 @@ class SparkFlowEngineNode(BaseModel):
             )
 
         try:
-            self.node_log.append_config_data(self.node_instance.__dict__)
+            self.node_log.append_config_data(self.node_instance)
         except Exception as err:
-            logger.error(f"Failed to append config data: {err}")
+            logger.error("Failed to append config data: {}", type(err).__name__)
 
         self.node_log.set_end()
 

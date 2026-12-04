@@ -69,6 +69,8 @@ def project_graph(graph, selected_node_ids=()):
                         raise ValidationError(port_error)
                     schema = p.get("schema", {})
                     projected = {"name": p.get("name"), "type": schema.get("type")}
+                    if kind(n) == "node-start" and side == "outputs":
+                        projected["required"] = bool(p.get("required"))
                     binding = schema.get("value") or {}
                     if not isinstance(binding, dict):
                         raise ValidationError(port_error)
@@ -412,11 +414,19 @@ def _check_scope(
     ends = {n for n in nodes if kind(nodes[n]) == prefix + "node-end"}
     if len(starts) != 1 or len(ends) != 1:
         raise ValidationError("工作流需要一个开始节点和结束节点")
+    idle_loop_end = None
     if parent:
         container = all_nodes[parent]
         _check_container_contract(container, nodes, starts[0], next(iter(ends)))
-        ends.update(n for n in nodes if kind(nodes[n]) == "loop-exit")
+        exits = {n for n in nodes if kind(nodes[n]) == "loop-exit"}
+        end = next(iter(ends))
+        if kind(container) == "loop" and exits and not incoming[end] and not outgoing[end]:
+            # A loop that always breaks has no normal return path.
+            idle_loop_end = end
+        ends.update(exits)
     for n in order:
+        if n == idle_loop_end:
+            continue
         if (not incoming[n]) != (n == starts[0]) or (not outgoing[n]) != (n in ends):
             raise ValidationError(f"请检查 {nodes[n]['data'].get('label', n)} 与起止节点之间的连线")
         if kind(nodes[n]) == "if-else" and n in changed:
@@ -432,6 +442,8 @@ def _check_scope(
     for n, node in nodes.items():
         if editable(node):
             available = upstream[n] | outer_upstream
+            if n == idle_loop_end:
+                available |= set(nodes)
             if kind(node) == "variable-aggregation":
                 # An aggregation explicitly chooses among alternative branch values.
                 # A candidate can come from any ancestor, including mutually exclusive branches.

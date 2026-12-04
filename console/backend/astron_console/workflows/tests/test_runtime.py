@@ -130,6 +130,7 @@ class RuntimeTests(TransactionTestCase):
         new = prepare_run(self.scope, self.workflow, {})
         self.assertEqual(new.resolved_agents["agent::one"]["versionId"], second_version.pk)
 
+    @override_settings(MAAS_APP_ID="new-default")
     def test_node_debug_failure_has_truthful_message_and_safe_diagnostics(self):
         sensitive = "https://user:sentinel-credential@private.example/raw-traceback"
         cases = (
@@ -149,7 +150,7 @@ class RuntimeTests(TransactionTestCase):
                     patch(
                         "httpx.AsyncClient.post",
                         new=AsyncMock(return_value=upstream, side_effect=transport_error),
-                    ),
+                    ) as request_core,
                     patch("astron_console.workflows.lifecycle.cancel_core", new=AsyncMock()),
                     self.assertLogs(
                         "astron_console.workflows.runtime_views", level="WARNING"
@@ -162,6 +163,10 @@ class RuntimeTests(TransactionTestCase):
                             "data": {"nodes": [self.graph["nodes"][1]]},
                         },
                     )
+                self.assertEqual(
+                    request_core.await_args.kwargs["headers"]["X-Consumer-Username"],
+                    self.workflow.app_id,
+                )
                 self.assertEqual(result.status_code, 502, result.content)
                 self.assertIn("未获得可展示的输出", result.json()["message"])
                 self.assertNotIn("已保留实际输出", result.json()["message"])
@@ -385,8 +390,10 @@ class RuntimeTests(TransactionTestCase):
         with self.assertRaises(PermissionDenied):
             runtime_identity({"run_id": "forged", "root_id": run.context_id})
 
+    @override_settings(MAAS_APP_ID="new-default")
     def test_core_terminal_not_node_stop_and_disconnect_preserves_partial(self):
-        async def complete(*args):
+        async def complete(path, payload, app_id):
+            self.assertEqual(app_id, self.workflow.app_id)
             yield json.dumps(
                 {
                     "code": 0,

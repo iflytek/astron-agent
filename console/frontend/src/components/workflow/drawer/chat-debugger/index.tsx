@@ -26,6 +26,7 @@ import type { ChatStoreType } from '@/components/workflow/types/zustand/chat';
 import {
   appendChatReply,
   createStartInputInitializer,
+  usesSingleTextInput,
   readConfigObject,
 } from './chat-state';
 import useChatStores from '@/store/chat-store';
@@ -116,30 +117,15 @@ const ChatFooter = ({
           loading={historyStatus === 'loading'}
           icon={<SendOutlined />}
           onClick={() => {
-            if (startNodeParams?.length === 1 || interruptChat?.interrupt) {
-              if (interruptChat?.interrupt) {
-                handleResumeChat(userInput);
-              } else {
-                const { nodes, edges } = resetNodesAndEdges();
-                handleRunDebugger(nodes, edges, [
-                  {
-                    name: startNodeParams[0]?.name || 'AGENT_USER_INPUT',
-                    type: 'string',
-                    default: userInput,
-                    description: t(
-                      'workflow.nodes.chatDebugger.userCurrentRoundInput'
-                    ),
-                    required: true,
-                    validationSchema: null,
-                    errorMsg: '',
-                    originErrorMsg: '',
-                  },
-                ]);
-              }
-            } else {
-              const { nodes, edges } = resetNodesAndEdges();
-              handleRunDebugger(nodes, edges);
+            if (interruptChat?.interrupt) {
+              handleResumeChat(userInput);
+              return;
             }
+            const { nodes, edges } = resetNodesAndEdges();
+            const inputs = usesSingleTextInput(startNodeParams)
+              ? [{ ...startNodeParams[0], default: userInput }]
+              : undefined;
+            handleRunDebugger(nodes, edges, inputs);
           }}
           disabled={!canRunChat}
         >
@@ -228,7 +214,7 @@ const useChatDebuggerEffect = (
       setStartNodeParams(
         startNode?.data?.outputs?.map(input => {
           const errorMsg =
-            input?.schema?.type === 'object'
+            input?.required && input?.schema?.type === 'object'
               ? validateInputJSON('{}', generateValidationSchema(input))
               : '';
           const allowedFileType = input?.allowedFileType?.[0];
@@ -239,9 +225,13 @@ const useChatDebuggerEffect = (
             default: allowedFileType
               ? []
               : input?.schema?.type === 'object'
-                ? '{}'
+                ? input.required
+                  ? '{}'
+                  : ''
                 : input?.schema?.type.includes('array')
-                  ? '[]'
+                  ? input.required
+                    ? '[]'
+                    : ''
                   : generateDefaultInput(input?.schema?.type),
             description:
               typeof input.schema.default === 'string'

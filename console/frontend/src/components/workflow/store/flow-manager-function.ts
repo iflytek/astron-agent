@@ -1037,7 +1037,18 @@ function checkIteratorNode({
 
   dfs();
 
+  const endsWithBreak =
+    isLoop &&
+    nodes.some(
+      node => node.nodeType === 'loop-exit' && visitedNodes.has(node.id)
+    );
   nodes.forEach(node => {
+    if (
+      endsWithBreak &&
+      node.id === endNode?.id &&
+      !edges.some(edge => edge.source === node.id || edge.target === node.id)
+    )
+      return;
     if (!visitedNodes.has(node.id))
       addErrNode({
         errNodes,

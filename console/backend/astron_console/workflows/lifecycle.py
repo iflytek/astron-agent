@@ -236,16 +236,20 @@ def sse(data, event=None):
     return prefix + "data: " + json.dumps(data, ensure_ascii=False, default=str) + "\n\n"
 
 
-def core_headers():
+def core_headers(app_id=None):
     if not settings.WORKFLOW_INTERNAL_API_KEY:
         raise ValidationError("工作流内部身份未配置")
     return {
         "X-Workflow-Internal-Key": settings.WORKFLOW_INTERNAL_API_KEY,
-        "X-Consumer-Username": settings.MAAS_APP_ID,
+        **({"X-Consumer-Username": app_id} if app_id else {}),
     }
 
 
 def core_payload(run):
+    return core_request(run)[1]
+
+
+def core_request(run):
     scope, workflow = reauthorize(run)
     from astron_console.publishing.public_files import resolve_workflow_file_inputs
     from astron_console.publishing.runtime_authorization import check_root
@@ -264,7 +268,7 @@ def core_payload(run):
             node["data"]["nodeParam"]["sandbox"]["console"] = True
     subject = grant.caller_uid if grant is not None else root.uid
     inputs = resolve_workflow_file_inputs(grant, run.inputs) if grant is not None else run.inputs
-    return {
+    return workflow.app_id, {
         "protocol": protocol,
         "chat": {
             "flow_id": str(workflow.flow_id),
@@ -278,10 +282,13 @@ def core_payload(run):
     }
 
 
-async def upstream(path, payload):
+async def upstream(path, payload, app_id):
     async with httpx.AsyncClient(timeout=httpx.Timeout(120, connect=10)) as client:
         async with client.stream(
-            "POST", settings.WORKFLOW_URL.rstrip("/") + path, json=payload, headers=core_headers()
+            "POST",
+            settings.WORKFLOW_URL.rstrip("/") + path,
+            json=payload,
+            headers=core_headers(app_id),
         ) as response:
             response.raise_for_status()
             if "text/event-stream" not in response.headers.get("content-type", ""):
@@ -375,17 +382,18 @@ async def stream_run(run, *, resume_content=None, resume_event_type="resume"):
             await sync_to_async(claim_run)(run, resume=resume_content is not None)
         yield sse(run_data(run), "run")
         if resume_content is None:
-            payload = await sync_to_async(core_payload)(run)
+            app_id, payload = await sync_to_async(core_request)(run)
             path = "/workflow/v1/console/run"
         else:
-            await sync_to_async(reauthorize)(run)
+            _, workflow = await sync_to_async(reauthorize)(run)
+            app_id = workflow.app_id
             path = "/workflow/v1/debug/resume"
             payload = {
                 "event_id": run.event_id,
                 "event_type": resume_event_type,
                 "content": resume_content,
             }
-        source = upstream(path, payload)
+        source = upstream(path, payload, app_id)
         while True:
             control = await sync_to_async(control_state)(run.pk, run.context_id)
             if control["cancelled"]:

@@ -11,6 +11,7 @@ import {
   finishFileUpload,
   isStartInputValue,
   isUploadFile,
+  usesSingleTextInput,
 } from '../chat-state';
 
 // 类型导入
@@ -136,10 +137,12 @@ const useChatInput = (
             currentInput.type.includes('array')
           ) {
             if (currentInput?.validationSchema) {
-              currentInput.errorMsg = validateInputJSON(
-                typeof value === 'string' ? value : JSON.stringify(value),
-                currentInput.validationSchema
-              );
+              const text =
+                typeof value === 'string' ? value : JSON.stringify(value);
+              currentInput.errorMsg =
+                !currentInput.required && !text.trim()
+                  ? ''
+                  : validateInputJSON(text, currentInput.validationSchema);
             }
           }
         }
@@ -180,7 +183,7 @@ function ChatInput({
   setUserInput,
   handleEnterKey,
   disabled = false,
-  singleText = startNodeParams?.length === 1,
+  singleText = usesSingleTextInput(startNodeParams),
   inputLabel = '测试运行输入',
   uploadFile,
 }: ChatInputProps): React.ReactElement {

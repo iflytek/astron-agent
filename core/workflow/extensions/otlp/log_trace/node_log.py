@@ -10,6 +10,7 @@ import time
 import uuid
 from typing import Any, Dict, Set
 
+from common.otlp.trace.langfuse import sanitize_trace_payload
 from pydantic import BaseModel, Field
 
 from workflow.extensions.otlp.log_trace.base import Usage
@@ -185,24 +186,31 @@ class NodeLog(BaseModel):
         self.data.usage.prompt_tokens = data.get("prompt_tokens", 0)
         self.data.usage.completion_tokens = data.get("completion_tokens", 0)
 
-    def append_config_data(self, data: Dict[str, Any]) -> None:
-        """
-        Add configuration data to the node log, primarily for node parameters.
+    @staticmethod
+    def safe_config(data: Any) -> dict:
+        """Only log public model fields and JSON data. Runtime objects have private state."""
 
-        :param data: Dictionary containing configuration parameters
-        """
-
-        def value_to_str(obj: Any) -> Any:
+        def public_value(obj: Any) -> Any:
+            if isinstance(obj, BaseModel):
+                return public_value(obj.model_dump())
             if isinstance(obj, dict):
-                return {k: value_to_str(v) for k, v in obj.items()}
-            elif isinstance(obj, list):
-                return [value_to_str(v) for v in obj]
-            elif hasattr(obj, "__dict__"):
-                return value_to_str(obj.__dict__)
-            else:
-                return str(obj)
+                # Custom authentication headers need not have recognizable secret names.
+                return {
+                    key: public_value(value)
+                    for key, value in obj.items()
+                    if str(key).lower() not in {"header", "headers"}
+                }
+            if isinstance(obj, (tuple, list)):
+                return [public_value(value) for value in obj]
+            if isinstance(obj, (bool, int, float, str)) or obj is None:
+                return obj
+            return type(obj).__name__
 
-        self.data.config.update(value_to_str(data))
+        result = sanitize_trace_payload(public_value(data))
+        return result if isinstance(result, dict) else {}
+
+    def append_config_data(self, data: Any) -> None:
+        self.data.config.update(self.safe_config(data))
 
     def _add_log(self, log_level: str, content: str) -> None:
         """
