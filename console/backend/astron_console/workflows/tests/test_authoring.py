@@ -332,6 +332,43 @@ class AuthoringTests(TestCase):
         WorkflowAuthoringTurn.objects.filter(pk=data["turnId"]).update(validation={"choices": []})
         self.assertEqual(self.client.get(path).json()["data"]["outline"], [])
 
+    def test_publishing_outline_uses_business_terms_and_preserves_user_names(self):
+        reply = {
+            "kind": "clarification",
+            "outline": ["用 spark-llm 节点生成小红书文案", "发布文案"],
+            "question": "请确认发布到哪个账号？",
+        }
+        data = self.generate_with_reply("根据主题撰写小红书文案并发布", reply)
+        self.assertEqual(data["outline"], ["用大模型生成小红书文案", "发布文案"])
+        self.assertEqual(data["question"], "请确认发布到哪个账号？")
+        self.assertEqual(
+            self.client.get(f"{self.root}/turns/{data['turnId']}").json()["data"], data
+        )
+        documented = "介绍 spark-llm 的用途"
+        data = self.generate_with_reply(
+            f"{documented}，然后发布介绍", {**reply, "outline": [documented, "发布介绍"]}
+        )
+        self.assertEqual(data["outline"], [documented, "发布介绍"])
+
+    def test_clarification_preserves_selected_name_and_requested_configuration(self):
+        self.graph["nodes"][0]["data"]["label"] = "spark-llm 审校"
+        self.flow.data = json.dumps(self.graph)
+        self.flow.save(update_fields=["data"])
+        reply = {
+            "kind": "clarification",
+            "outline": ["执行模型留空", "保留 spark-llm 审校，通过 spark-llm 节点生成文案"],
+            "question": "请确认 spark-llm 审校 的结果要发布到哪个账号？",
+        }
+        data = self.generate_with_reply(
+            "先别给大模型选型号，使用选中节点审稿后发布",
+            reply,
+            selectedNodeIds=[self.graph["nodes"][0]["id"]],
+        )
+        self.assertEqual(
+            data["outline"], ["执行模型留空", "保留 spark-llm 审校，通过大模型生成文案"]
+        )
+        self.assertEqual(data["question"], reply["question"])
+
     def test_writing_recovery_never_replaces_a_previous_candidate(self):
         previous = self.preview()
         data = self.generate_with_reply(

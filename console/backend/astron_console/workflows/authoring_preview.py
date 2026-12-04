@@ -20,6 +20,54 @@ TEXT_TASK = re.compile(
 CHOICE_KEY = r"(?:model-\d+|repo-\d+|tool-\d+|[\w-]+::[\w-]+)"
 SELECTION = re.compile(rf"\[{CHOICE_KEY}\]\s*$")
 INTERNAL_KEY = re.compile(rf"\s*(?:\[{CHOICE_KEY}\]|\({CHOICE_KEY}\)|\b{CHOICE_KEY}\b)")
+NODE_NAMES = {
+    "spark-llm": ("大模型", "language model"),
+    "knowledge-base": ("知识库", "knowledge base"),
+    "text-joiner": ("文本处理", "text processing"),
+    "if-else": ("条件分支", "condition"),
+    "node-start": ("开始", "start"),
+    "node-end": ("结束", "end"),
+    "plugin": ("工具", "tool"),
+    "message": ("消息", "message"),
+}
+NODE_MENTION = re.compile(
+    r"(?:(?<=[\u4e00-\u9fff])[ \t]+)?(?<![A-Za-z0-9_./-])"
+    r"(spark-llm|knowledge-base|text-joiner|if-else|node-start|node-end|"
+    r"(?:plugin|message)(?=\s*节点))(?![A-Za-z0-9_./:-])(?:[ \t]*节点)?"
+    r"(?:[ \t]+(?=[\u4e00-\u9fff]))?"
+)
+
+
+def business_text(plan, instruction, context, projection, catalog):
+    """Normalize planner-authored prose only. Keep user text and authorized names verbatim."""
+    requests = "\n".join([instruction, *(item.get("instruction", "") for item in context)])
+    names = {n["label"] for n in projection["nodes"]} | {r["name"] for r in catalog.values()}
+    names = {name for name in names if NODE_MENTION.search(name)}
+    if names:
+        name_pattern = "|".join(re.escape(name) for name in sorted(names, key=len, reverse=True))
+        protected = re.compile(f"({name_pattern})")
+    else:
+        protected = None
+    preserve = {m[1] for m in NODE_MENTION.finditer(requests)}
+
+    def clean(value):
+        locale = 0 if re.search(r"[\u4e00-\u9fff]", value) else 1
+        parts = protected.split(value) if protected else [value]
+        return "".join(
+            part
+            if part in names
+            else NODE_MENTION.sub(
+                lambda m: m[0] if m[1] in preserve else NODE_NAMES[m[1]][locale], part
+            )
+            for part in parts
+        )
+
+    for field in ("question", "step"):
+        if isinstance(plan.get(field), str):
+            plan[field] = clean(plan[field])
+    steps = plan.get("outline")
+    if isinstance(steps, list) and all(isinstance(step, str) for step in steps):
+        plan["outline"] = [clean(step) for step in steps]
 
 
 def writing_plan(instruction, context, graph, selected):
