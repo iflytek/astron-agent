@@ -167,6 +167,70 @@ def _check_ports(node, producers, required_upstream, previous_upstream, original
             raise ValidationError(f"{name} 的输入 {p.get('name')} 类型不匹配")
 
 
+def _input_sources(data):
+    sources = set()
+    for port in data.get("inputs", []):
+        value = port.get("schema", {}).get("value") or {}
+        if value.get("type") == "ref" and isinstance(value.get("content"), dict):
+            sources.add(value["content"].get("nodeId"))
+    return sources
+
+
+def _branch_return_sources(end, nodes, incoming, edges, original):
+    """Only mutually exclusive, string-valued terminal adapters have a safe empty default."""
+    route = end["data"].get("branchReturnRoute")
+    previous = original.get(end["id"], {}).get("data", {})
+    if route not in nodes and previous.get("branchReturnRoute") == route:
+        # The router, its incoming result edges and both bindings must all have been removed.
+        retained_sources = incoming[end["id"]] | _input_sources(end["data"])
+        if _input_sources(previous).isdisjoint(retained_sources):
+            del end["data"]["branchReturnRoute"]
+            return set()
+    error = "分支返回需要两条独立条件路径，每条路径直接连接一个文本结果到结束节点"
+    if route not in nodes or kind(nodes[route]) != "if-else":
+        raise ValidationError(error)
+    parents = incoming[end["id"]]
+    bindings = end["data"].get("inputs", [])
+    if len(parents) != 2 or len(bindings) != 2:
+        raise ValidationError(error)
+    replies = set()
+    heads = set()
+    for port in bindings:
+        ref = (port.get("schema", {}).get("value") or {}).get("content")
+        if not isinstance(ref, dict) or ref.get("nodeId") not in parents:
+            raise ValidationError(error)
+        reply = ref["nodeId"]
+        data = nodes[reply]["data"]
+        slots = output_slots(data.get("outputs", []), ref.get("name"))
+        if (
+            kind(nodes[reply]) != "text-joiner"
+            or len(slots) != 1
+            or slots[0]["schema"]["type"] != "string"
+            or data.get("nodeParam", {}).get("mode", 0) != 0
+            or data["outputs"][0]["schema"].get("default", "") != ""
+        ):
+            raise ValidationError(error)
+        replies.add(reply)
+        head = reply
+        while incoming[head] != {route}:
+            if len(incoming[head]) != 1:
+                raise ValidationError(error)
+            head = next(iter(incoming[head]))
+        heads.add(head)
+    branches = [(endpoints(e)[1], e.get("sourceHandle")) for e in edges if endpoints(e)[0] == route]
+    cases = {case["id"] for case in nodes[route]["data"]["nodeParam"].get("cases", [])}
+    if (
+        len(heads) != 2
+        or len(replies) != 2
+        or len(branches) != 2
+        or heads != {target for target, _ in branches}
+        or len(cases) != 2
+        or cases != {handle for _, handle in branches}
+    ):
+        raise ValidationError(error)
+    return replies
+
+
 def _topology(graph):
     nodes = {
         node["id"]: node
@@ -233,7 +297,12 @@ def check_graph(graph, changed, created, original_graph):
                 )
     for n, node in all_nodes.items():
         if n in nodes and editable(node):
-            _check_ports(node, all_nodes, upstream[n], previous.get(n), original, n in changed)
+            available = upstream[n]
+            if kind(node) == "node-end" and node["data"].get("branchReturnRoute"):
+                available = available | _branch_return_sources(
+                    node, nodes, incoming, graph["edges"], original
+                )
+            _check_ports(node, all_nodes, available, previous.get(n), original, n in changed)
             if n in changed:
                 data = node["data"]
                 names = {i.get("name") for i in data.get("inputs", [])}

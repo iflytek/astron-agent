@@ -393,6 +393,12 @@ def generate(scope, model_id, instruction, context, graph, selected):
                 "；".join(exc.messages)[:1000] if isinstance(exc, ValidationError) else "无效 JSON"
             )
             messages.append({"role": "assistant", "content": raw[:12000]})
+            if "并非来自所有分支" in diagnostic:
+                diagnostic += (
+                    "。若需要从互斥路径返回不同文本，保留业务节点的 addNode、bindResource、"
+                    "bindInput 操作，按示例使用一个 conditionalReply 的 then/otherwise 与 via。"
+                    "由它生成条件、分支连线和最终返回；从原草稿重新输出整份计划。"
+                )
             messages.append({"role": "user", "content": "修正该计划并返回完整 JSON。" + diagnostic})
 
 

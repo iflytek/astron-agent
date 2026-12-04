@@ -62,6 +62,124 @@ class AuthoringCompilerTests(TestCase):
         self.assertEqual(revised["edges"], result["edges"])
         self.assertEqual(revised["nodes"][-1]["position"], node["position"])
 
+    def test_conditional_final_text_from_constant_or_tool(self):
+        tool = {
+            "kind": "plugin",
+            "name": "工单查询",
+            "pluginId": "T",
+            "operationId": "findTicket",
+            "version": "V2.0",
+            "inputs": [{"name": "ticketId", "type": "string", "required": True}],
+            "outputs": [{"name": "status", "type": "string", "required": False}],
+            "businessInput": [],
+        }
+        ops = [
+            op("addOutput", node="start", name="ticket", type="string", required=False),
+            op("addNode", key="lookup", kind="plugin", label="查询工单"),
+            op("bindResource", node="lookup", resource="tool-3"),
+            bind("lookup", "ticketId", "start", "ticket"),
+            op(
+                "conditionalReply",
+                input=["start", "ticket"],
+                operator="empty",
+                then={"text": "请补充工单号"},
+                otherwise={"via": ["lookup"], "from": ["lookup", "status"]},
+            ),
+        ]
+        base = compile_plan(self.graph, plan(ops), {"tool-3": tool})
+        end = base["nodes"][1]
+        self.assertEqual(end["data"]["nodeParam"]["template"], "{{matched}}{{otherwise}}")
+        self.assertEqual(
+            {n["id"] for n in base["nodes"] if n["id"].startswith("text-joiner::")},
+            {p["schema"]["value"]["content"]["nodeId"] for p in end["data"]["inputs"]},
+        )
+        by_label = {n["data"]["label"]: n for n in base["nodes"]}
+        route = by_label["判断返回分支"]
+        condition, fallback = route["data"]["nodeParam"]["cases"]
+        destinations = {
+            e["sourceHandle"]: e["target"] for e in base["edges"] if e["source"] == route["id"]
+        }
+        self.assertEqual(destinations[condition["id"]], by_label["条件成立时返回"]["id"])
+        self.assertEqual(destinations[fallback["id"]], by_label["查询工单"]["id"])
+        with self.assertRaisesRegex(ValidationError, "分支返回"):
+            compile_plan(base, plan([edge("start", by_label["条件成立时返回"]["id"])]), {})
+
+    def test_follow_up_can_replace_complete_conditional_reply_with_direct_answer(self):
+        first = compile_plan(
+            self.graph,
+            plan(
+                [
+                    op(
+                        "conditionalReply",
+                        input=["start", "userInput"],
+                        operator="empty",
+                        then={"text": "补充输入"},
+                        otherwise={"from": ["start", "userInput"]},
+                    )
+                ]
+            ),
+            {},
+        )
+        end = first["nodes"][1]
+        route = end["data"]["branchReturnRoute"]
+        replies = [port["schema"]["value"]["content"]["nodeId"] for port in end["data"]["inputs"]]
+        reset_inputs = [
+            op("removeInput", node="end", input="matched"),
+            op("removeInput", node="end", input="otherwise"),
+            bind("end", "output", "start", "userInput"),
+            op("setField", node="end", field="template", value="{{output}}"),
+        ]
+        revised = compile_plan(
+            first,
+            plan(
+                [
+                    *[op("deleteNode", node=n) for n in [route, *replies]],
+                    edge("start", "end"),
+                    *reset_inputs,
+                ]
+            ),
+            {},
+        )
+        self.assertNotIn("branchReturnRoute", revised["nodes"][1]["data"])
+        self.assertIn("branchReturnRoute", end["data"])
+        self.assertEqual(len(revised["nodes"]), 2)
+        self.assertEqual(revised["nodes"][1]["data"]["inputs"][0]["name"], "output")
+        # Keep one old reply attached to the end. The graph is connected but the earlier
+        # two-way return contract has only been partially dismantled.
+        with self.assertRaisesRegex(ValidationError, "分支返回"):
+            compile_plan(
+                first,
+                plan(
+                    [
+                        op("deleteNode", node=route),
+                        op("deleteNode", node=replies[0]),
+                        edge("start", replies[1]),
+                        *reset_inputs,
+                    ]
+                ),
+                {},
+            )
+
+    def test_conditional_reply_keeps_existing_work_on_conflicting_connections(self):
+        base = compile_plan(self.graph, plan(self.minutes), {})
+        with self.assertRaisesRegex(ValidationError, "明确要替换"):
+            compile_plan(
+                base,
+                plan(
+                    [
+                        op(
+                            "conditionalReply",
+                            input=["start", "userInput"],
+                            operator="empty",
+                            then={"text": "empty"},
+                            otherwise={"text": "filled"},
+                        )
+                    ]
+                ),
+                {},
+            )
+        self.assertEqual(len(base["nodes"]), 3)
+
     def test_branch_and_typed_tool(self):
         tool = {
             "kind": "plugin",
