@@ -458,7 +458,7 @@ async def _node_debug(request, node_id, code_params=None):
 
     from astron_console.accounts.http import response
 
-    from .lifecycle import cancel_core, checkpoint, core_headers, core_payload
+    from .lifecycle import cancel_core, checkpoint, core_headers, core_request
 
     run = await sync_to_async(prepare_node)(request, node_id, code_params)
     status, error = "failed", "node_debug_failed"
@@ -471,12 +471,12 @@ async def _node_debug(request, node_id, code_params=None):
 
     heartbeat_task = asyncio.create_task(heartbeat())
     try:
-        payload = await sync_to_async(core_payload)(run)
+        app_id, payload = await sync_to_async(core_request)(run)
         async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=10)) as client:
             result = await client.post(
                 settings.WORKFLOW_URL.rstrip("/") + f"/workflow/v1/console/node/{node_id}",
                 json=payload,
-                headers=core_headers(),
+                headers=core_headers(app_id),
             )
             http_status = result.status_code
             result.raise_for_status()

@@ -21,12 +21,29 @@ For loop use setLoop {node,maxCount:1..100,variables:[{name,literal:initialValue
 or {name,from:[source,output]}],until?:{left:variableName,operator,value?:literal}}.
 For existing loops, setLoop may omit unchanged maxCount, variables and until.
 Use <key>_start.<name> as current state, bind matching inputs on <key>_end to update it, and read
-<key>.<name> after the loop. A loop-exit is terminal on one branch only; create it with parent
-equal to the loop, bind its inputs to final state values when needed, and connect the normal path
-to <key>_end. Use scoped edges only. A container cannot be nested inside another container.
-Example: to map text rows unchanged, add iteration key batch, bind batch.input from start.rows,
-connect batch_start -> batch_end, bind batch_end.output from batch_start.input, connect
-start -> batch -> end and bind end.output from batch.output. Use actual body steps for a transform.
+<key>.<name> after the loop. For an unconditional break connect the last body step directly to a loop-exit
+inside that loop, leaving <key>_end disconnected. For a conditional break connect the stop branch
+to loop-exit and connect the continuing branch to <key>_end. Never connect loop-exit onward.
+Bind the exit inputs to the final values of any changed state variables. Use scoped edges only. A container cannot be nested inside another container.
+Example operations for formatting a collection of strings, in compilation order:
+[{"op":"addOutput","node":"start","name":"rows","type":"array-string","required":true},
+{"op":"addNode","key":"batch","kind":"iteration","label":"逐项格式化"},
+{"op":"bindInput","node":"batch","input":"input","from":["start","rows"]},
+{"op":"addNode","key":"format","kind":"text-joiner","label":"格式化条目","parent":"batch"},
+{"op":"setField","node":"format","field":"template","value":"条目：{{row}}"},
+{"op":"bindInput","node":"format","input":"row","from":["batch_start","input"]},
+{"op":"bindInput","node":"batch_end","input":"output","from":["format","output"]},
+{"op":"connect","source":"batch_start","target":"format"},
+{"op":"connect","source":"format","target":"batch_end"},
+{"op":"connect","source":"start","target":"batch"},
+{"op":"connect","source":"batch","target":"end"},
+{"op":"setField","node":"end","field":"outputMode","value":0},
+{"op":"bindInput","node":"end","input":"output","from":["batch","output"]}]
+For a loop that must exit after returning its first processed state, configure a state variable
+with setLoop, connect <key>_start -> body -> loop-exit, bind the exit input with the same name
+as the state variable from the body output, and bind the outer end from the container variable.
+Use a text-joiner for a textual transformation. For a user-specified constant list, use a
+zero-input code node returning a named array-string output and bind the iteration input to it.
 """.strip()
 
 

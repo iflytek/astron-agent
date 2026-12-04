@@ -67,6 +67,11 @@ For a single model named draft, bind draft.sourceText from ["start","userInput"]
 from ["draft","answer"]. A business concept such as topic, style or copy is not a port name unless
 an addOutput operation explicitly declared it. Use the projected names for existing custom ports.
 For start business variables or named JSON model outputs use addOutput {node,name,type,required}.
+Allowed output type strings are string, integer, number, boolean, object, array-string,
+array-integer, array-number, array-boolean and array-object. Use "array-string" for a list of text.
+Use setStartRequired {node:"start",name,required} to change whether an existing start field is
+mandatory, including userInput (the initial AGENT_USER_INPUT). Mark all inputs users can omit
+required:false. On a fresh graph, if only custom inputs are used, make unused userInput optional.
 For model JSON, specify the complete JSON response contract in its instruction. String input works
 by default via AGENT_USER_INPUT. Use removeInput {node,input} to remove obsolete bindings.
 For if-else first bind inputs; setBranches {node,branches:[{key,logic:"and"|"or",
@@ -721,6 +726,7 @@ class Compiler:
                 "setBranches",
                 "removeInput",
                 "addOutput",
+                "setStartRequired",
             ),
             "未知图操作，请使用协议列出的 op；双分支返回请用 conditionalReply",
         )
@@ -754,16 +760,27 @@ class Compiler:
             _, p = endpoint_port(node, "inputs", op["input"])
             require(p is not None, "待删除输入不存在")
             node["data"]["inputs"].remove(p)
+        elif name == "setStartRequired":
+            fields(op, ("op", "node", "name", "required"))
+            require(
+                kind(node) == "node-start" and type(op["required"]) is bool,
+                "请为开始节点的输入指定是否必填",
+            )
+            key, _ = endpoint_port(node, "outputs", word(op["name"]))
+            port = next((p for p in node["data"]["outputs"] if p["name"] == key), None)
+            require(port is not None, "请指定已有的开始节点输入")
+            port["required"] = op["required"]
         elif name == "addOutput":
             fields(op, ("op", "node", "name", "type", "required"))
             typ, key = op["type"], word(op["name"])
             require(
                 kind(node) in {"node-start", "spark-llm"}
-                and isinstance(typ, str)
-                and typ in TYPES
                 and type(op["required"]) is bool
                 and not endpoint_port(node, "outputs", key)[1],
                 "输出定义无效或名称与已有字段重复",
+            )
+            require(
+                isinstance(typ, str) and typ in TYPES, "输出类型必须为 " + ", ".join(sorted(TYPES))
             )
             if kind(node) == "spark-llm":
                 node["data"]["nodeParam"]["respFormat"] = 2

@@ -3,6 +3,7 @@ import {
   readHistoryQuestion,
   workflowRetryPath,
 } from './workflow-history';
+import { usesSingleTextInput } from '../drawer/chat-debugger/chat-state';
 import type { EventSourceMessage } from '@microsoft/fetch-event-source';
 import type { WorkflowNode, WorkflowEdge } from '../types/domain';
 import type {
@@ -369,9 +370,13 @@ const clearNodeStatus = (get: ChatGetter): void => {
       default: input?.fileType
         ? []
         : input?.type === 'object'
-          ? '{}'
+          ? input.required
+            ? '{}'
+            : ''
           : input?.type?.includes('array')
-            ? '[]'
+            ? input.required
+              ? '[]'
+              : ''
             : generateDefaultInput(input?.type),
     }))
   );
@@ -946,9 +951,12 @@ const runDebugger = (obj: RunDebuggerOptions): void => {
       params.type === 'object' ||
       (!params.fileType && params.type.includes('array'))
     ) {
-      inputs[params.name] =
-        isJSON(params.default as string) &&
-        JSON.parse(params.default as string);
+      if (typeof params.default === 'string') {
+        if (!params.required && !params.default.trim()) return;
+        inputs[params.name] = JSON.parse(params.default);
+      } else {
+        inputs[params.name] = params.default;
+      }
     } else if (params.fileType && params.type === 'string') {
       const first = Array.isArray(params.default)
         ? params.default[0]
@@ -1132,8 +1140,17 @@ const canRunDebugger = (get: ChatGetter): boolean => {
     return false;
   if (
     !get().debuggering &&
-    get().startNodeParams?.length > 1 &&
+    get().startNodeParams?.length > 0 &&
+    !usesSingleTextInput(get().startNodeParams) &&
     get().startNodeParams.every((params: StartNodeType) => {
+      if (
+        !params.fileType &&
+        (params.type === 'object' || params.type.includes('array'))
+      ) {
+        if (typeof params.default !== 'string') return false;
+        if (!params.default.trim()) return !params.required;
+        return !params.errorMsg && isJSON(params.default);
+      }
       if (params?.required) {
         if (params.errorMsg) {
           return false;
@@ -1148,11 +1165,6 @@ const canRunDebugger = (get: ChatGetter): boolean => {
                 !item.loading &&
                 Boolean(item.url)
             )
-          );
-        } else if (params.type === 'object' || params.type.includes('array')) {
-          return (
-            typeof params.default === 'string' &&
-            Boolean(isJSON(params.default))
           );
         } else if (params.type === 'string') {
           return (
@@ -1179,8 +1191,12 @@ const canRunDebugger = (get: ChatGetter): boolean => {
   }
   if (
     !get().debuggering &&
-    get().startNodeParams?.length === 1 &&
-    get().userInput?.trim()
+    usesSingleTextInput(get().startNodeParams) &&
+    (get().userInput?.trim() ||
+      (!get().interruptChat?.interrupt &&
+        get().startNodeParams[0]?.type === 'string' &&
+        !get().startNodeParams[0]?.fileType &&
+        get().startNodeParams[0]?.required === false))
   ) {
     return true;
   }
@@ -1203,25 +1219,15 @@ const handleEnterKey = (
       handleResumeChat(get().userInput, get, set);
     } else {
       const { nodes, edges } = resetNodesAndEdges(get);
+      const fields = get().startNodeParams;
       handleRunDebugger({
         nodes,
         edges,
         get,
         set,
-        inputs: [
-          {
-            name: get().startNodeParams[0]?.name || 'AGENT_USER_INPUT',
-            type: 'string',
-            default: get().userInput,
-            description: i18n.t(
-              'workflow.nodes.chatDebugger.userCurrentRoundInput'
-            ),
-            required: true,
-            validationSchema: null,
-            errorMsg: '',
-            originErrorMsg: '',
-          },
-        ],
+        inputs: usesSingleTextInput(fields)
+          ? [{ ...fields[0], default: get().userInput }]
+          : undefined,
       });
     }
   } else if (e.nativeEvent.keyCode === 13 && !e.nativeEvent.shiftKey) {

@@ -1,8 +1,11 @@
+from types import SimpleNamespace
+
 from django.core.exceptions import ValidationError
 from django.test import TestCase
 
+from astron_console.spaces.permissions import ResourceScope
 from astron_console.workflows.authoring_compiler import check_resources, compile_plan, project_graph
-from astron_console.workflows.protocol import starter_graph
+from astron_console.workflows.protocol import starter_graph, to_protocol
 from astron_console.workflows.tests.test_authoring_compiler import bind, edge, op, plan
 
 
@@ -58,6 +61,41 @@ class LocalNodeTests(TestCase):
         )
         with self.assertRaises(ValidationError):
             self.compile([*ops, edge("route", "end")])
+
+    def test_optional_aggregation_candidates_retain_ports_on_existing_draft(self):
+        graph = self.compile(
+            [
+                op("addOutput", node="start", name="alternative", type="string", required=False),
+                add("merge", "variable-aggregation"),
+                field("merge", "candidates", [["start", "userInput"], ["start", "alternative"]]),
+                bind("end", "output", "merge", "output"),
+                edge("start", "merge"),
+                edge("merge", "end"),
+            ]
+        )
+        updated = self.compile(
+            [op("setStartRequired", node="start", name="userInput", required=False)], graph
+        )
+        primary = graph["nodes"][0]["data"]["outputs"][0]
+        self.assertEqual(updated["nodes"][0]["data"]["outputs"][0], {**primary, "required": False})
+        self.assertEqual(updated["nodes"][1:], graph["nodes"][1:])
+        self.assertEqual(updated["edges"], graph["edges"])
+        projected = project_graph(updated)["nodes"][0]["outputs"]
+        self.assertEqual([port["required"] for port in projected], [False, False])
+        flow = SimpleNamespace(flow_id="aggregation", name="聚合", description="", app_id="app")
+        dsl = to_protocol(updated, flow, ResourceScope("author", None, None))
+        self.assertEqual(
+            [
+                (port["name"], port["required"])
+                for port in dsl["data"]["nodes"][0]["data"]["outputs"]
+            ],
+            [("AGENT_USER_INPUT", False), ("alternative", False)],
+        )
+        for target, name in (("end", "output"), ("start", "unknown")):
+            with self.assertRaises(ValidationError):
+                self.compile(
+                    [op("setStartRequired", node=target, name=name, required=False)], graph
+                )
 
     def test_extractor_output_contract(self):
         spec = [{"name": "fruit", "type": "string", "description": "水果名称", "required": True}]

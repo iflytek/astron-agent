@@ -132,6 +132,32 @@ class ContainerAuthoringTests(TestCase):
         )
         self.assertEqual(len(no_loop["nodes"]), 2)
 
+    def test_unconditional_break_allows_only_the_unused_normal_boundary(self):
+        actions = [
+            op("addNode", key="rounds", kind="loop", label="限次处理"),
+            op("setLoop", node="rounds", maxCount=5, variables=[{"name": "count", "literal": 0}]),
+            op("addNode", key="stop", kind="loop-exit", label="立即退出", parent="rounds"),
+            op("bindInput", node="stop", input="count", literal=1),
+            edge("rounds_start", "stop"),
+            edge("start", "rounds"),
+            edge("rounds", "end"),
+            bind("end", "output", "rounds", "count"),
+        ]
+        graph = compile_plan(self.graph, plan(actions), {})
+        nodes = {n["id"].split("::")[0]: n for n in graph["nodes"]}
+        target_ids = {e["target"] for e in graph["edges"]}
+        self.assertNotIn(nodes["loop-node-end"]["id"], target_ids)
+        self.assertIn(nodes["loop-exit"]["id"], target_ids)
+        with self.assertRaises(ValidationError):
+            compile_plan(
+                self.graph,
+                plan(
+                    actions
+                    + [op("addNode", key="stray", kind="message", label="游离", parent="rounds")]
+                ),
+                {},
+            )
+
     def test_invalid_crossings_and_layout_fail_before_apply(self):
         actions = self.iteration()
         for operation in [

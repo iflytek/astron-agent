@@ -722,13 +722,21 @@ export function validateDatabaseParams(
 }
 
 function validateServiceIdParams(currentCheckNode: WorkflowNode): boolean {
-  if (currentCheckNode.nodeType === 'agent') return true;
+  if (currentCheckNode.nodeType === 'question-answer') {
+    const params = currentCheckNode.data.nodeParam;
+    if (
+      params.answerType === 'option' ||
+      !params.directAnswer?.handleResponse
+    ) {
+      params.llmIdErrMsg = '';
+      return true;
+    }
+  }
   const nodeTypesRequiringServiceId = [
     'spark-llm',
     'knowledge-pro-base',
     'question-answer',
     'decision-making',
-    'agent',
     'extractor-parameter',
   ];
 

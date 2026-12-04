@@ -92,7 +92,7 @@ function describeChange(
         .join(' · ');
     }),
     outputs: data.outputs?.map(port =>
-      nodeKind === 'extractor-parameter'
+      nodeKind === 'extractor-parameter' || nodeKind === 'node-start'
         ? {
             name: port.name,
             type: port.schema?.type,
