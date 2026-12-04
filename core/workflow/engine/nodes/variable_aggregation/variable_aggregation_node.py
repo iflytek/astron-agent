@@ -146,6 +146,7 @@ class VariableAggregationNode(BaseNode):
                     node_id=self.node_id,
                     key_name=input_key,
                     span=span,
+                    produced_only=True,
                 )
                 for input_key in self.input_identifier
             }

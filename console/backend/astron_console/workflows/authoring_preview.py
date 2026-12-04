@@ -5,6 +5,7 @@ import re
 from django.core.exceptions import ValidationError
 
 from .authoring_graph import kind
+from .authoring_resource_nodes import RESOURCE_KEY
 
 # A single, self-contained writing step on a fresh canvas uses known node ports.
 # The planner handles arbitrary language, compound workflows, edits and explicit bindings.
@@ -17,7 +18,7 @@ TEXT_TASK = re.compile(
     rf"(?P<subject>(?:{COPY_FORMAT}|会议纪要|会议摘要|会议总结|摘要|译文|草稿|标题|文章))"
     r"(?:并?(?:输出|返回)(?:结果)?)?[。！! ]*"
 )
-CHOICE_KEY = r"(?:model-\d+|repo-\d+|tool-\d+|[\w-]+::[\w-]+)"
+CHOICE_KEY = rf"(?:{RESOURCE_KEY}|[\w-]+::[\w-]+)"
 SELECTION = re.compile(rf"\[{CHOICE_KEY}\]\s*$")
 INTERNAL_KEY = re.compile(rf"\s*(?:\[{CHOICE_KEY}\]|\({CHOICE_KEY}\)|\b{CHOICE_KEY}\b)")
 NODE_NAMES = {

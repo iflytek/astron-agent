@@ -232,16 +232,28 @@ def authorized_params(node, workflow, scope, *, use_configured_sandbox=False):
                 Database.objects.filter(deleted=0), scope, "DataBaseController_getDatabaseInfo_GET"
             ),
             params.get("dbId"),
-            remote="db_id",
+            remote=None if node["data"].get("authoringResourceKey") else "db_id",
         )
         params["dbId"] = db.db_id or db.pk
+        # Core Memory uses this database's space to select shared or personal rows.
+        params["spaceId"] = str(db.space_id) if db.space_id is not None else None
+        # The canvas stores a stable input slot ID; Core binds condition values
+        # by input name. Retain legacy graphs which already store the name.
+        input_names = {
+            p.get("id"): p["name"] for p in node["data"].get("inputs", []) if p.get("id")
+        }
+        for case in params.get("cases", []):
+            for condition in case.get("conditions", []):
+                slot = condition.get("varIndex")
+                if isinstance(slot, str) and slot in input_names:
+                    condition["varIndex"] = input_names[slot]
     if kind == "mcp":
         mcp = select(
             scoped(
                 McpConfig.objects.filter(is_deleted=False), scope, "ToolBoxController_getDetail_GET"
             ),
             params.get("mcpServerId", params.get("serverId")),
-            remote="mcp_id",
+            remote=None if node["data"].get("authoringResourceKey") else "mcp_id",
         )
         params["mcpServerId"] = mcp.mcp_id or str(mcp.pk)
         params["mcpServerUrl"] = mcp.sort_link

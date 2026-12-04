@@ -456,7 +456,7 @@ class AuthoringCompilerTests(TestCase):
         self.assertEqual(result["nodes"][1]["data"]["inputs"][0]["schema"]["type"], "array-string")
         before = result["nodes"][-1]
         identifier = before["id"]
-        before["id"] = "agent::opaque"
+        before["id"] = "legacy-extension::opaque"
         before["retained"] = {"field": 9}
         for edge_item in result["edges"]:
             for field in ("source", "target"):
@@ -480,7 +480,7 @@ class AuthoringCompilerTests(TestCase):
             ops + [op("setField", node="minutes", field="url", value="arbitrary")],
             ops + [op("bindResource", node="minutes", resource="unknown")],
             ops + [edge("end", "start")],
-            ops + [op("addNode", key="code", kind="ifly-code", label="code")],
+            ops + [op("addNode", key="custom", kind="unregistered", label="custom")],
         ]
         for operations in broken:
             with self.assertRaises(ValidationError):

@@ -43,8 +43,11 @@ test('workflow preview follows connections even when the end node was created fi
   );
 });
 
-function change(oldParams, newParams) {
-  const node = nodeParam => ({ data: { label: '业务节点', nodeParam } });
+function change(oldParams, newParams, kind) {
+  const node = nodeParam => ({
+    nodeType: kind,
+    data: { label: '业务节点', nodeParam },
+  });
   return presentChange(
     {
       kind: 'node',
@@ -92,6 +95,69 @@ test('resource names shared by different bindings remain distinguishable', () =>
     assert.notEqual(display(diff.before[key]), display(diff.after[key]));
     assert.match(display(diff.after[key]), /#(2|core-two|two)/);
   }
+});
+
+test('extended resource changes stay visible even when names or ports match', () => {
+  for (const [kind, field, original, changed] of [
+    ['agent', 'agent', { agentName: '分析', agentId: 1 }, { agentId: 2 }],
+    [
+      'flow',
+      'childWorkflow',
+      { flowId: 'child', version: '1' },
+      { version: '2' },
+    ],
+    [
+      'mcp',
+      'mcp',
+      { mcpServerId: '1', toolName: 'search' },
+      { mcpServerId: '2' },
+    ],
+    [
+      'rpa',
+      'robot',
+      { projectId: 'robot', assistantId: 1, version: 1 },
+      { assistantId: 2 },
+    ],
+    ['database', 'table', { dbId: '1', tableName: 'orders' }, { dbId: '2' }],
+  ]) {
+    const diff = change(original, { ...original, ...changed }, kind);
+    assert.deepEqual(diff.fields, [field]);
+    assert.equal(diff.rebind, true);
+  }
+  assert.equal(
+    change({ flowId: 'a' }, { flowId: 'b' }, 'node-variable').rebind,
+    false
+  );
+});
+
+test('iteration policy and extractor field changes have visible before and after values', () => {
+  const before = { maxConcurrency: 2, errorStrategy: 'fail_fast' };
+  const after = { maxConcurrency: 7, errorStrategy: 'continue' };
+  const iteration = change(before, after, 'iteration');
+  assert.deepEqual(iteration.fields, ['config']);
+  assert.deepEqual(iteration.before.config, before);
+  assert.deepEqual(iteration.after.config, after);
+  const node = (description, required) => ({
+    nodeType: 'extractor-parameter',
+    data: {
+      outputs: [
+        { name: 'date', required, schema: { type: 'string', description } },
+      ],
+    },
+  });
+  const extractor = presentChange(
+    {
+      kind: 'node',
+      action: 'changed',
+      before: node('创建日期', false),
+      after: node('到期日期', true),
+    },
+    id => id
+  );
+  assert.deepEqual(extractor.fields, ['outputs']);
+  assert.match(display(extractor.before.outputs), /创建日期/);
+  assert.match(display(extractor.after.outputs), /到期日期/);
+  assert.equal(extractor.after.outputs[0].required, true);
 });
 
 test('a clarification presents its proposed steps before the question and only offers the available choices', () => {

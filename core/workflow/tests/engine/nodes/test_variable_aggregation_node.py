@@ -2,6 +2,7 @@ import asyncio
 
 from workflow.engine.entities.variable_pool import VariablePool
 from workflow.engine.entities.workflow_dsl import WorkflowDSL
+from workflow.engine.nodes.cache_node import tool_classes
 from workflow.engine.nodes.entities.node_run_result import (
     NodeRunResult,
     WorkflowNodeExecutionStatus,
@@ -216,3 +217,23 @@ def test_variable_aggregation_fails_on_invalid_runtime_payload() -> None:
     assert result.status == WorkflowNodeExecutionStatus.FAILED
     assert result.error is not None
     assert result.error.code == CodeEnum.VARIABLE_NODE_EXECUTION_ERROR.code
+
+
+def test_registry_and_inactive_numeric_candidate() -> None:
+    assert tool_classes["variable-aggregation"] is VariableAggregationNode
+    workflow = build_workflow_dsl(
+        first_type="integer", second_type="integer", output_type="integer"
+    )
+    pool = VariablePool(workflow.nodes)
+    span = Span()
+    pool.add_init_variable(START_NODE_ID, ["second"], {"second": 7}, span)
+    # The first schema has a default of zero even though the producer has never run.
+    node = VariableAggregationNode(
+        node_id=AGGREGATION_NODE_ID,
+        alias_name="汇总",
+        node_type="工具",
+        input_identifier=["candidate1", "candidate2"],
+        output_identifier=["output"],
+    )
+    result = asyncio.run(node.async_execute(pool, span))
+    assert result.outputs == {"output": 7}

@@ -3,6 +3,12 @@ const translation = {
     details: 'Full configuration',
     rebind: 'Resource binding changed',
     field: {
+      agent: 'Agent',
+      childWorkflow: 'Child workflow and version',
+      mcp: 'MCP tool and server',
+      robot: 'RPA robot and version',
+      table: 'Table and database',
+      code: 'Python code',
       prompt: 'Text template',
       topN: 'Retrieval limit',
       score: 'Minimum relevance score',

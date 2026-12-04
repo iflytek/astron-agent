@@ -45,6 +45,9 @@ from workflow.engine.nodes.question_answer.question_answer_node import (
 from workflow.engine.nodes.rpa.rpa_node import RPANode
 from workflow.engine.nodes.start.start_node import StartNode
 from workflow.engine.nodes.text_joiner.text_joiner_node import TextJoinerNode
+from workflow.engine.nodes.variable_aggregation.variable_aggregation_node import (
+    VariableAggregationNode,
+)
 
 # TODO: Implement automatic loading mechanism for dynamic node discovery
 # Registry mapping node types to their corresponding node classes
@@ -70,6 +73,7 @@ tool_classes = {
     "loop-node-end": LoopEndNode,  # Loop end node for loop termination
     "loop-exit": LoopExitNode,  # Loop exit node for early loop termination
     "text-joiner": TextJoinerNode,  # Text joining node for content concatenation
+    "variable-aggregation": VariableAggregationNode,
     "node-variable": GlobalVariablesNode,  # Global variables node for state management
     "flow": FlowNode,  # Sub-flow node for nested workflow execution
     "agent": AgentNode,  # Agent node for autonomous task execution
