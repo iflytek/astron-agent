@@ -40,6 +40,9 @@ bindInput {node,input,from:[sourceNode,outputName]} or {node,input,literal:strin
 Use actual output names or start.userInput / model.answer. A new model's primary input is input
 (alias sourceText); bind data including query/results, set user template mentioning each input via
 {{inputName}}. Text/message/end accept named inputs. Constant text needs no inputs.
+For a single model named draft, bind draft.sourceText from ["start","userInput"] and bind end.output
+from ["draft","answer"]. A business concept such as topic, style or copy is not a port name unless
+an addOutput operation explicitly declared it. Use the projected names for existing custom ports.
 For start business variables or named JSON model outputs use addOutput {node,name,type,required}.
 For model JSON, specify the complete JSON response contract in its instruction. String input works
 by default via AGENT_USER_INPUT. Use removeInput {node,input} to remove obsolete bindings.
@@ -398,6 +401,10 @@ class Compiler:
                     else:
                         port = {"id": self.uid(), "name": name, "schema": {"type": typ}}
                     port["required"] = description["required"]
+                    if description.get("description"):
+                        port["description"] = description["description"]
+                    else:
+                        port.pop("description", None)
                     if "properties" in description or "properties" in port["schema"]:
                         port["schema"]["properties"] = self.plugin_properties(
                             description.get("properties", []), port["schema"].get("properties", [])

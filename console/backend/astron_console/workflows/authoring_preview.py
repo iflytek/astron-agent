@@ -1,4 +1,4 @@
-"""User-facing proposals for incomplete planner replies."""
+"""Native writing proposals and user-facing outlines for incomplete plans."""
 
 import re
 
@@ -6,27 +6,23 @@ from django.core.exceptions import ValidationError
 
 from .authoring_graph import kind
 
-# A conservative recovery for a single, self-contained writing step on a fresh canvas.
+# A single, self-contained writing step on a fresh canvas uses known node ports.
 # The planner handles arbitrary language, compound workflows, edits and explicit bindings.
 TEXT_INPUT = r"(?:主题|要求|写作要求|关键词|受众|风格|素材|原文|正文|文本|会议记录|会议内容)"
+COPY_FORMAT = r"(?:(?:小红书|公众号|微博|短视频|社交媒体|宣传|营销|产品|活动)(?:风格)?的?)?文案"
 TEXT_TASK = re.compile(
-    rf"(?:请|帮我)?用户(?:输入|提供){TEXT_INPUT}(?:(?:和|及|、){TEXT_INPUT})*[，,。]\s*"
+    rf"(?:请|帮我)?用户(?:输入|提供)(?P<inputs>{TEXT_INPUT}(?:(?:和|及|、){TEXT_INPUT})*)[，,。]\s*"
     r"(?P<action>生成|撰写|写出|写|起草|整理|总结|改写|润色|翻译|提炼)"
     r"(?:一个|一篇|一份|一段)?"
-    r"(?P<subject>(?:[\w ·-]{0,12}文案|会议纪要|会议摘要|会议总结|摘要|译文|草稿|标题|文章))"
+    rf"(?P<subject>(?:{COPY_FORMAT}|会议纪要|会议摘要|会议总结|摘要|译文|草稿|标题|文章))"
     r"(?:并?(?:输出|返回)(?:结果)?)?[。！! ]*"
-)
-EXTERNAL_SUBJECT = re.compile(
-    r"并|然后|再|如果|分别|多个|分支|循环|上传|下载|发布|推送|发送|查询|检索|搜索|抓取|读取|"
-    r"爬取|联网|获取|调用|同步|保存|写入|创建工单|数据库|知识库|插件|工具|模型|使用|基于|"
-    r"借助|通过|依赖|根据|最新|实时|当前|今日|订单|物流|网页|链接"
 )
 CHOICE_KEY = r"(?:model-\d+|repo-\d+|tool-\d+|[\w-]+::[\w-]+)"
 SELECTION = re.compile(rf"\[{CHOICE_KEY}\]\s*$")
 INTERNAL_KEY = re.compile(rf"\s*(?:\[{CHOICE_KEY}\]|\({CHOICE_KEY}\)|\b{CHOICE_KEY}\b)")
 
 
-def recover_writing_plan(instruction, context, graph, selected):
+def writing_plan(instruction, context, graph, selected):
     if (
         selected
         or graph["edges"]
@@ -46,14 +42,19 @@ def recover_writing_plan(instruction, context, graph, selected):
             isinstance(ports, list)
             and len(ports) == 1
             and isinstance(ports[0], dict)
+            and ports[0].get("id")
             and ports[0].get("name") == name
             and isinstance(ports[0].get("schema"), dict)
             and ports[0]["schema"].get("type") == "string"
         ):
             return None
     match = TEXT_TASK.fullmatch(instruction.strip())
-    if not match or EXTERNAL_SUBJECT.search(match["subject"]):
+    if not match:
         return None
+    label = match["action"] + match["subject"]
+    prompt = (
+        f"根据用户提供的{match['inputs']}，{label}。遵循用户给出的风格和格式要求，直接返回成稿。"
+    )
     return {
         "schemaVersion": 1,
         "kind": "plan",
@@ -62,10 +63,15 @@ def recover_writing_plan(instruction, context, graph, selected):
                 "op": "addNode",
                 "key": "draft",
                 "kind": "spark-llm",
-                "label": match["action"] + match["subject"],
+                "label": label,
             },
-            {"op": "setField", "node": "draft", "field": "instruction", "value": instruction},
-            {"op": "setField", "node": "draft", "field": "template", "value": "{{input}}"},
+            {"op": "setField", "node": "draft", "field": "instruction", "value": prompt},
+            {
+                "op": "setField",
+                "node": "draft",
+                "field": "template",
+                "value": match["inputs"] + "\n{{input}}",
+            },
             {
                 "op": "bindInput",
                 "node": "draft",
@@ -100,10 +106,43 @@ def outline_for(plan, context, instruction):
         elif turn.get("instruction"):
             for line in turn["instruction"].splitlines():
                 # The editor appends its choice label and opaque key on a separate line.
-                if SELECTION.search(line):
+                if SELECTION.search(line) or (steps and line.strip() == "按这些步骤重新生成"):
                     continue
-                for part in re.split(r"[，,；;。]+", INTERNAL_KEY.sub("", line)):
+                for part in re.split(
+                    r"[，,；;。]+|(?:然后|并且|并)(?=发布|发送|推送|保存|写入)",
+                    INTERNAL_KEY.sub("", line),
+                ):
                     step = part.strip()
                     if step and step not in steps:
                         steps.append(step)
     return [s for s in steps if s] or ["确认所选步骤的输入与输出"]
+
+
+def missing_tool_input_question(step, field, description=None):
+    if isinstance(description, str) and description.strip():
+        label = description.strip()[:250]
+        return f"「{step}」需要确认“{label}”。希望每次运行时填写，还是从前一步取得？"
+    normalized = re.sub(r"[^a-z0-9]", "", str(field).casefold())
+    if normalized in {
+        "to",
+        "recipient",
+        "recipients",
+        "recipientemail",
+        "receiver",
+        "sendto",
+        "email",
+        "emailaddress",
+        "recipientaddress",
+    }:
+        return f"「{step}」还需要确定接收方。请说明要发给谁，或让用户在每次运行时填写收件人。"
+    label = {
+        "subject": "标题",
+        "body": "正文",
+        "content": "内容",
+        "query": "查询内容",
+        "keyword": "关键词",
+        "orderid": "订单号",
+        "ticketid": "工单号",
+        "channel": "发送渠道",
+    }.get(normalized)
+    return f"「{step}」需要确认“{label or field}”。希望用户每次运行时填写，还是从前一步取得？"

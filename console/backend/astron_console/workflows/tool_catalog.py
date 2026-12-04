@@ -67,7 +67,10 @@ def canvas_tool(row):
             if operation.get("operationId") != row.operation_id:
                 continue
             inputs = [
-                parameter(p["name"], p.get("schema", {}), p.get("required", False), p["in"])
+                {
+                    **parameter(p["name"], p.get("schema", {}), p.get("required", False), p["in"]),
+                    **({"description": p["description"]} if p.get("description") else {}),
+                }
                 for p in [
                     resolved(p)
                     for p in methods.get("parameters", []) + operation.get("parameters", [])

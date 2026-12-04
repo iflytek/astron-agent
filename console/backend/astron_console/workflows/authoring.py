@@ -23,7 +23,7 @@ from astron_console.resources.common import UpstreamError, number, parsed, scope
 from astron_console.spaces.permissions import require_resource_access
 
 from . import authoring_compiler as compiler
-from .authoring_preview import outline_for, recover_writing_plan
+from .authoring_preview import missing_tool_input_question, outline_for, writing_plan
 from .authorization import EXECUTE
 from .draft_revision import DraftConflict, assign_graph, handle_conflicts, require_revision
 from .execution_context import validate_current_references
@@ -276,12 +276,17 @@ def relevant_entries(directory, instruction, context, graph, selected):
 
 def generate(scope, model_id, instruction, context, graph, selected):
     runtime = resolve_resources(scope, {"modelId": model_id})["model_config"]
+    projection = compiler.project_graph(graph, selected)
+    native = writing_plan(instruction, context, graph, selected)
+    if native is not None:
+        logger.info("Compiling standalone writing proposal")
+        return "", public_graph(compiler.compile_plan(graph, native, {})), {}
     directory = compiler.catalog_for(scope)
     catalog = relevant_entries(directory, instruction, context, graph, selected)
     business = {
         "instruction": instruction,
         "previousTurns": context,
-        "graph": compiler.project_graph(graph, selected),
+        "graph": projection,
         "catalog": {
             key: {
                 field: entry[field]
@@ -338,11 +343,6 @@ def generate(scope, model_id, instruction, context, graph, selected):
             plan = json.loads(raw)
             if not isinstance(plan, dict):
                 raise ValidationError("模型输出应为一个对象")
-            if plan.get("kind") in ("find_resource", "clarification"):
-                recovered = recover_writing_plan(instruction, context, graph, selected)
-                if recovered is not None:
-                    logger.info("Recovered standalone writing proposal from %s", plan["kind"])
-                    return "", public_graph(compiler.compile_plan(graph, recovered, catalog)), {}
             if plan.get("kind") == "find_resource":
                 resource_kind = plan.get("resourceKind")
                 if resource_kind not in ("plugin", "knowledge-base", "spark-llm"):
@@ -452,9 +452,16 @@ def generate(scope, model_id, instruction, context, graph, selected):
             return "", public_graph(compiler.compile_plan(graph, plan, catalog)), {}
         except (ValueError, ValidationError) as exc:
             if attempt:
-                if isinstance(exc, ValidationError):
-                    raise
-                raise ValidationError("模型输出格式无效，请重试。") from exc
+                logger.warning("Authoring model did not produce a usable plan after repair")
+                outline = outline_for({}, context, instruction)
+                if getattr(exc, "code", None) == "missing_tool_input":
+                    question = missing_tool_input_question(**exc.params)
+                else:
+                    question = (
+                        "我整理出了这些业务步骤，但还没能把它们连成可应用的工作流。"
+                        "步骤符合预期的话，可以回复“按这些步骤重新生成”；也可以指出需要调整的步骤。"
+                    )
+                return question, None, {"choices": [], "outline": outline}
             diagnostic = (
                 "；".join(exc.messages)[:1000] if isinstance(exc, ValidationError) else "无效 JSON"
             )

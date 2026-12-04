@@ -141,6 +141,16 @@ def _check_ports(node, producers, required_upstream, previous_upstream, original
         ref = value.get("content")
         if not isinstance(ref, dict) or not ref.get("nodeId"):
             if touched and (p.get("required", True) or kind(node) != "plugin"):
+                if kind(node) == "plugin":
+                    raise ValidationError(
+                        "%(step)s 的输入 %(field)s 未绑定",
+                        code="missing_tool_input",
+                        params={
+                            "step": name,
+                            "field": p.get("name"),
+                            "description": p.get("description"),
+                        },
+                    )
                 raise ValidationError(f"{name} 的输入 {p.get('name')} 未绑定")
             continue
         source_id = ref["nodeId"]

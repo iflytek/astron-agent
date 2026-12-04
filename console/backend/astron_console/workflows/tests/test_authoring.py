@@ -234,27 +234,35 @@ class AuthoringTests(TestCase):
         self.assertEqual(result.status_code, 200, result.content)
         return result.json()["data"]
 
-    def test_writing_lookups_and_questions_return_working_previews(self):
+    def test_self_contained_writing_uses_native_ports_and_runtime_input(self):
         examples = [
-            (
-                "用户输入主题和要求，生成一个小红书文案输出",
-                {"kind": "find_resource", "resourceKind": "plugin", "query": "小红书"},
-            ),
-            (
-                "用户提供会议记录，总结会议纪要",
-                {"kind": "clarification", "question": "请提供执行模型名称。"},
-            ),
+            ("用户输入主题和要求，生成一个小红书文案输出", "主题和要求", "小红书文案"),
+            ("用户提供会议记录，总结会议纪要", "会议记录", "会议纪要"),
         ]
-        for instruction, reply in examples:
+        for instruction, source, output in examples:
             with self.subTest(instruction=instruction):
-                data = self.generate_with_reply(instruction, reply)
+                with (
+                    patch.object(
+                        authoring, "resolve_resources", return_value={"model_config": {}}
+                    ) as resolve,
+                    patch.object(authoring, "completion") as complete,
+                ):
+                    result = self.turn(instruction=instruction)
+                self.assertEqual(result.status_code, 200, result.content)
+                resolve.assert_called_once()
+                complete.assert_not_called()
+                data = result.json()["data"]
                 self.assertEqual(data["kind"], "plan")
                 self.assertEqual(data["validationStatus"], "needs_binding")
                 self.assertTrue(data["applyAllowed"])
                 candidate = data["candidate"]
                 start, end, draft = candidate["nodes"]
-                self.assertEqual(draft["data"]["nodeParam"]["systemTemplate"], instruction)
-                self.assertEqual(draft["data"]["nodeParam"]["template"], "{{input}}")
+                self.assertIn(output, draft["data"]["nodeParam"]["systemTemplate"])
+                self.assertEqual(draft["data"]["nodeParam"]["template"], source + "\n{{input}}")
+                received = draft["data"]["inputs"][0]["schema"]["value"]["content"]
+                delivered = end["data"]["inputs"][0]["schema"]["value"]["content"]
+                self.assertEqual(received["id"], start["data"]["outputs"][0]["id"])
+                self.assertEqual(delivered["id"], draft["data"]["outputs"][0]["id"])
                 self.assertEqual(
                     {(e["source"], e["target"]) for e in candidate["edges"]},
                     {(start["id"], draft["id"]), (draft["id"], end["id"])},
@@ -262,6 +270,37 @@ class AuthoringTests(TestCase):
                 self.assertIn(draft["data"]["label"], data["issues"][0])
                 replay = self.client.get(f"{self.root}/turns/{data['turnId']}")
                 self.assertEqual(replay.json()["data"], data)
+
+    def test_invalid_model_output_keeps_explicit_publication_as_outline(self):
+        broken = {
+            "schemaVersion": 1,
+            "kind": "plan",
+            "operations": [
+                {
+                    "op": "bindInput",
+                    "node": "end",
+                    "input": "output",
+                    "from": ["start", "undeclared_copy"],
+                }
+            ],
+        }
+        instruction = "用户输入主题和要求，生成文案并发布到企业账号"
+        with (
+            patch.object(authoring, "resolve_resources", return_value={"model_config": {}}),
+            patch.object(authoring.compiler, "catalog_for", return_value={}),
+            patch.object(authoring, "completion", return_value=json.dumps(broken)) as complete,
+        ):
+            result = self.turn(instruction=instruction)
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertEqual(complete.call_count, 2)
+        self.assertIn("找不到所引用的输出", complete.call_args.args[0]["messages"][-1]["content"])
+        data = result.json()["data"]
+        self.assertEqual(data["kind"], "clarification")
+        self.assertEqual(data["outline"], ["用户输入主题和要求", "生成文案", "发布到企业账号"])
+        self.assertIn("按这些步骤重新生成", data["question"])
+        self.assertNotIn("找不到所引用的输出", data["question"])
+        self.assertFalse(data["applyAllowed"])
+        self.assertNotIn("candidate", data)
 
     def test_external_action_stays_in_outline_and_is_never_applied(self):
         instruction = "用户输入主题和要求，生成文案并发布到平台"
@@ -313,6 +352,7 @@ class AuthoringTests(TestCase):
         for instruction, step in (
             ("用户输入网页链接，总结该网页正文", "读取网页正文"),
             ("用户输入订单号，生成该订单的物流摘要", "查询订单物流"),
+            ("用户输入关键词，生成从微博热搜取材的文案", "查找微博热搜"),
         ):
             with self.subTest(instruction=instruction):
                 reply = {
@@ -326,6 +366,75 @@ class AuthoringTests(TestCase):
                 self.assertFalse(data["applyAllowed"])
                 self.assertIn(step, data["outline"])
                 self.assertIn(step, data["question"])
+
+    def test_required_tool_inputs_use_public_descriptions_and_distinct_fallbacks(self):
+        from astron_console.resources.models import Tool
+
+        examples = [
+            ("recipient", "", "收件人"),
+            ("accountId", "用于发布的企业账号", "用于发布的企业账号"),
+            ("scheduledAt", "预约发送的时间", "预约发送的时间"),
+            ("accountId", "", "accountId"),
+            ("scheduledAt", "", "scheduledAt"),
+        ]
+        for index, (field, description, expected) in enumerate(examples):
+            with self.subTest(field=field, description=description):
+                tool_name = f"消息助手{index}"
+                schema = {
+                    "openapi": "3.0.0",
+                    "paths": {
+                        "/send": {
+                            "post": {
+                                "operationId": "send",
+                                "parameters": [
+                                    {
+                                        "name": field,
+                                        "in": "query",
+                                        "schema": {"type": "string"},
+                                        "required": True,
+                                        "description": description,
+                                    }
+                                ],
+                                "responses": {},
+                            }
+                        }
+                    },
+                }
+                tool = Tool.objects.create(
+                    user_id=self.user.pk,
+                    name=tool_name,
+                    tool_id=f"mail-{index}",
+                    operation_id="send",
+                    version="V1",
+                    schema=json.dumps(schema),
+                )
+                reply = {
+                    "kind": "plan",
+                    "schemaVersion": 1,
+                    "operations": [
+                        {"op": "addNode", "key": "mail", "kind": "plugin", "label": "发送邮件"},
+                        {"op": "bindResource", "node": "mail", "resource": f"tool-{tool.pk}"},
+                        {"op": "connect", "source": "start", "target": "mail"},
+                        {"op": "connect", "source": "mail", "target": "end"},
+                    ],
+                }
+                with (
+                    patch.object(authoring, "resolve_resources", return_value={"model_config": {}}),
+                    patch.object(
+                        authoring, "completion", return_value=json.dumps(reply)
+                    ) as complete,
+                ):
+                    result = self.turn(instruction=f"收集反馈，使用{tool_name}发送邮件")
+                self.assertEqual(result.status_code, 200, result.content)
+                self.assertEqual(complete.call_count, 2)
+                data = result.json()["data"]
+                self.assertEqual(data["kind"], "clarification")
+                self.assertFalse(data["applyAllowed"])
+                self.assertEqual(data["outline"], ["收集反馈", f"使用{tool_name}发送邮件"])
+                self.assertIn("发送邮件", data["question"])
+                self.assertIn(expected, data["question"])
+                if expected != field:
+                    self.assertNotIn(field, data["question"])
 
     def test_legacy_reply_outline_includes_followup_edits_and_excludes_choice_keys(self):
         node_id = self.graph["nodes"][0]["id"]
