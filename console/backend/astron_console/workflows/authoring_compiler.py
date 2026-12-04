@@ -25,8 +25,8 @@ addNode {key,kind,label}: enabled kinds node-start,node-end,text-joiner,message,
 knowledge-base,plugin. Reuse existing start/end. deleteNode {node} automatically removes edges.
 setField {node,field,value}: label for all nodes; instruction for model system prompt; template
 for model user prompt, text joiner, end or message; topN or score for knowledge; outputMode
-0 (variables) or 1 (template) for end. Branch-specific chat replies can use message nodes
-joining one end in variable mode. A text splitter takes separator for array-string output.
+0 (variables) or 1 (template) for end. Use conditionalReply for alternative final answers.
+Use message for intermediate notifications. A text splitter accepts separator for array output.
 Do not create multiple end nodes.
 bindResource {node,resource}: supply one exact catalog key, binding plugins before assigning inputs.
 bindInput {node,input,from:[sourceNode,outputName]} or {node,input,literal:string|number|boolean}.
@@ -44,7 +44,24 @@ length_ge,length_le. Existing case IDs are valid keys; reuse them for retained b
 connect/disconnect {source,target} plus branch:key for conditional edges. Delete old edge when
 inserting a step. Every control path must terminate. All value references require upstream producers
 available on every path; choose branch-specific outputs before merging. Use only published resource
-contracts. Emit real operations rather than prose promises. Do not connect/edit unsupported nodes.
+contracts.
+For a condition with different FINAL TEXT per branch, use conditionalReply. The compiler creates
+the condition, branch connections, return values, and end template. Do not add a separate router,
+message, connect to end, or bind end to a value from only one branch. Each via is an ordered list
+of already configured node keys to invoke ONLY on this branch. Each result is either literal text or
+a source output [nodeKey,portName]. after is the predecessor of the condition ("start" by default).
+For binary operators include value; for unary (empty/not_empty/null/not_null) omit value.
+Example full plan (replace illustrative tool key and field names using the supplied catalog):
+{"schemaVersion":1,"kind":"plan","operations":[
+{"op":"addOutput","node":"start","name":"ticket","type":"string","required":false},
+{"op":"addNode","key":"lookup","kind":"plugin","label":"查询工单"},
+{"op":"bindResource","node":"lookup","resource":"tool-3"},
+{"op":"bindInput","node":"lookup","input":"ticketId","from":["start","ticket"]},
+{"op":"conditionalReply","after":"start","input":["start","ticket"],"operator":"empty",
+"then":{"text":"请补充工单号"},"otherwise":{"via":["lookup"],"from":["lookup","status"]}}]}
+To return two fixed strings use {"text":"..."} in both branches. node, after, and via entries
+are strings, never objects. The condition reads input without invoking a model.
+Emit real operations rather than prose promises. Do not connect/edit unsupported nodes.
 """.strip()
 
 SYMBOL = re.compile(r"^[A-Za-z_][A-Za-z0-9_\-]{0,63}$")
@@ -492,14 +509,106 @@ class Compiler:
             )
         self.changed.update((source, target))
 
+    def conditional_reply(self, op):
+        fields(op, ("op", "input", "operator", "then", "otherwise"), ("after", "value"))
+        operator = op["operator"]
+        require(isinstance(operator, str) and operator in UNARY | BINARY, "不支持的条件运算符")
+        require(("value" in op) == (operator in BINARY), "请按比较运算符提供条件右值")
+        after, end = self.node(op.get("after", "start")), self.node("end")
+        require(kind(after) not in {"node-end", "if-else"}, "条件需要一个普通前序节点")
+        for edge in list(self.graph["edges"]):
+            src, dst = endpoints(edge)
+            if src == after["id"] or dst == end["id"]:
+                require(
+                    (src, dst) == (after["id"], end["id"]), "请明确要替换的连线后再设置分支返回"
+                )
+                self.edge({"op": "disconnect", "source": src, "target": dst})
+
+        def new_node(k, label):
+            key = "return_" + self.uid()
+            self.add({"op": "addNode", "key": key, "kind": k, "label": label})
+            return self.node(key)
+
+        route = new_node("if-else", "判断返回分支")
+        self.bind(route, {"input": "subject", "from": op["input"]})
+        condition = {"left": "subject", "operator": operator}
+        if "value" in op:
+            self.bind(route, {"input": "expected", "literal": op["value"]})
+            condition["right"] = "expected"
+        self.cases(
+            route,
+            [
+                {"key": "matched", "logic": "and", "conditions": [condition]},
+                {"key": "otherwise", "default": True},
+            ],
+        )
+        self.edge({"op": "connect", "source": after["id"], "target": route["id"]})
+        end["data"]["inputs"] = []
+        end["data"]["nodeParam"].update(
+            outputMode=1, streamOutput=False, template="{{matched}}{{otherwise}}"
+        )
+        end["data"]["branchReturnRoute"] = route["id"]
+        for name, branch in (("matched", op["then"]), ("otherwise", op["otherwise"])):
+            fields(
+                branch,
+                ("from",) if isinstance(branch, dict) and "from" in branch else ("text",),
+                ("via",),
+            )
+            via = branch.get("via", [])
+            require(isinstance(via, list) and len(via) <= 24, "分支步骤列表无效")
+            steps = [self.node(key) for key in via]
+            require(
+                all(kind(n) not in {"node-start", "node-end", "if-else", "message"} for n in steps),
+                "分支步骤须为处理节点，回复文本由分支返回操作处理",
+            )
+            reply = new_node(
+                "text-joiner", "条件成立时返回" if name == "matched" else "其他情况返回"
+            )
+            if "from" in branch:
+                self.bind(reply, {"input": "result", "from": branch["from"]})
+                prompt = "{{result}}"
+            else:
+                prompt = short(branch["text"], 16000)
+            self.set_field(reply, {"field": "template", "value": prompt})
+            output = reply["data"]["outputs"]
+            require(
+                len(output) == 1 and output[0]["schema"]["type"] == "string",
+                "文本处理模板需要一个字符串输出",
+            )
+            output[0]["schema"]["default"] = ""
+            current = route["id"]
+            for step in [*steps, reply, end]:
+                edge_op = {"op": "connect", "source": current, "target": step["id"]}
+                if current == route["id"]:
+                    edge_op["branch"] = name
+                self.edge(edge_op)
+                current = step["id"]
+            self.bind(end, {"input": name, "from": [reply["id"], output[0]["name"]]})
+
     def operation(self, op):
         require(isinstance(op, dict), "需要图操作对象")
         name = op.get("op")
+        if name == "conditionalReply":
+            return self.conditional_reply(op)
         if name == "addNode":
             return self.add(op)
         if name in ("connect", "disconnect"):
             return self.edge(op)
-        node = self.node(op.get("node"))
+        require(
+            name
+            in (
+                "deleteNode",
+                "setField",
+                "bindInput",
+                "bindResource",
+                "setBranches",
+                "removeInput",
+                "addOutput",
+            ),
+            "未知图操作，请使用协议列出的 op；双分支返回请用 conditionalReply",
+        )
+        require(isinstance(op.get("node"), str), f"{name} 的 node 字段应为节点代号字符串，如 start")
+        node = self.node(op["node"])
         self.changed.add(node["id"])
         if name == "deleteNode":
             fields(op, ("op", "node"))
@@ -541,8 +650,6 @@ class Compiler:
             node["data"]["outputs"].append(
                 {"id": self.uid(), "name": key, "schema": {"type": typ}, "required": op["required"]}
             )
-        else:
-            raise ValidationError("不支持此编排操作")
 
 
 def compile_plan(graph, plan, catalog):
