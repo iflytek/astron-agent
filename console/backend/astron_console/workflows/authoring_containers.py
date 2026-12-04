@@ -21,10 +21,12 @@ For loop use setLoop {node,maxCount:1..100,variables:[{name,literal:initialValue
 or {name,from:[source,output]}],until?:{left:variableName,operator,value?:literal}}.
 For existing loops, setLoop may omit unchanged maxCount, variables and until.
 Use <key>_start.<name> as current state, bind matching inputs on <key>_end to update it, and read
-<key>.<name> after the loop. For an unconditional break connect the last body step directly to a loop-exit
+<key>.<name> after the loop. For an unconditional break connect the last body step directly to a \
+loop-exit
 inside that loop, leaving <key>_end disconnected. For a conditional break connect the stop branch
 to loop-exit and connect the continuing branch to <key>_end. Never connect loop-exit onward.
-Bind the exit inputs to the final values of any changed state variables. Use scoped edges only. A container cannot be nested inside another container.
+Bind the exit inputs to the final values of any changed state variables. \
+Use scoped edges only. A container cannot be nested inside another container.
 Example operations for formatting a collection of strings, in compilation order:
 [{"op":"addOutput","node":"start","name":"rows","type":"array-string","required":true},
 {"op":"addNode","key":"batch","kind":"iteration","label":"逐项格式化"},
