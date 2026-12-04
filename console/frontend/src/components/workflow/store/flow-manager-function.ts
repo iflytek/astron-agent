@@ -249,7 +249,10 @@ export const removeTextNodeConfig = async (
 // Get Flow Detail
 export const getFlowDetail = (get: FlowsManagerGetter): void => {
   const id = get().currentFlow?.id;
-  if (id) void get().initFlowData(id).catch(() => undefined);
+  if (id)
+    void get()
+      .initFlowData(id)
+      .catch(() => undefined);
 };
 /** Install the authoritative response before permitting any draft saves. */
 export const adoptWorkflowDraft = (
