@@ -50,6 +50,9 @@ def _ports(parameters):
         if kind.removeprefix("array-") not in {"integer", "number", "string", "boolean", "object"}:
             raise ValidationError("工具参数类型不支持编排")
         port = {"name": item["name"], "type": kind, "required": bool(item.get("required"))}
+        description = item.get("description")
+        if isinstance(description, str) and description.strip():
+            port["description"] = description.strip()[:250]
         if children:
             port["properties"] = _ports(children)
         result.append(port)
