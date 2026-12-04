@@ -23,7 +23,7 @@ from astron_console.resources.common import UpstreamError, number, parsed, scope
 from astron_console.spaces.permissions import require_resource_access
 
 from . import authoring_compiler as compiler
-from .authoring_preview import missing_tool_input_question, outline_for, writing_plan
+from .authoring_preview import business_text, missing_tool_input_question, outline_for, writing_plan
 from .authorization import EXECUTE
 from .draft_revision import DraftConflict, assign_graph, handle_conflicts, require_revision
 from .execution_context import validate_current_references
@@ -343,6 +343,8 @@ def generate(scope, model_id, instruction, context, graph, selected):
             plan = json.loads(raw)
             if not isinstance(plan, dict):
                 raise ValidationError("模型输出应为一个对象")
+            if plan.get("kind") in ("clarification", "find_resource"):
+                business_text(plan, instruction, context, projection, catalog)
             if plan.get("kind") == "find_resource":
                 resource_kind = plan.get("resourceKind")
                 if resource_kind not in ("plugin", "knowledge-base", "spark-llm"):
