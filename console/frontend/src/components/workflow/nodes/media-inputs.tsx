@@ -1,4 +1,5 @@
 import { Button } from 'antd';
+import type { ReactElement } from 'react';
 import { v4 as uuid } from 'uuid';
 import { useNodeCommon } from '../hooks/use-node-common';
 import useFlowsManager from '../store/use-flows-manager';
@@ -8,7 +9,7 @@ import { isImagePort } from './model-ports';
 export function AddMediaInputs({
   id,
   data,
-}: NodeComponentProps): React.ReactElement | null {
+}: NodeComponentProps): ReactElement | null {
   const { handleChangeNodeParam, model } = useNodeCommon({ id, data });
   const disabled = useFlowsManager(state => state.canvasesDisabled);
   if (disabled) return null;

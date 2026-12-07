@@ -268,6 +268,9 @@ async def _discover_servers(
                 - asyncio.get_running_loop().time(),
             ),
         )
+        # Workers can turn cancellation into SDK errors while their streams close.
+        # Only publish results available before discovery entered cleanup.
+        completed_results = results.copy()
     finally:
         await _cancel_discovery_tasks(tasks, deadline)
 
@@ -285,7 +288,7 @@ async def _discover_servers(
                 ),
             )
         )
-        for index, result in enumerate(results)
+        for index, result in enumerate(completed_results)
     ]
 
 

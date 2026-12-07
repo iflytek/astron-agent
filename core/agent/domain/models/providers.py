@@ -42,6 +42,20 @@ class ModelHandle:
                     await self.http_client.aclose()
 
 
+def _create_anthropic_model(options: dict[str, Any], endpoint: str) -> BaseChatModel:
+    from langchain_anthropic import ChatAnthropic
+
+    if "stop" in options:
+        stop = options.pop("stop")
+        options["stop_sequences"] = [stop] if isinstance(stop, str) else stop
+    endpoint = re.sub(r"/v1/messages$", "", endpoint)
+    if endpoint:
+        options["base_url"] = endpoint
+    # ChatAnthropic owns its pooled transports and has no per-instance
+    # http_async_client constructor parameter.
+    return ChatAnthropic(**options)
+
+
 async def create_provider_model(
     *,
     model_name: str,
@@ -55,7 +69,6 @@ async def create_provider_model(
     max_retries: int = 2,
 ) -> ModelHandle:
     """Configure SDK adapters rather than normalizing provider HTTP/SSE by hand."""
-    from langchain_anthropic import ChatAnthropic
     from langchain_google_genai import ChatGoogleGenerativeAI
     from langchain_openai import ChatOpenAI
 
@@ -76,15 +89,7 @@ async def create_provider_model(
         options.update(parameters or {})
         endpoint = base_url.rstrip("/")
         if normalized == "anthropic":
-            if "stop" in options:
-                stop = options.pop("stop")
-                options["stop_sequences"] = [stop] if isinstance(stop, str) else stop
-            endpoint = re.sub(r"/v1/messages$", "", endpoint)
-            if endpoint:
-                options["base_url"] = endpoint
-            # ChatAnthropic owns provider-managed pooled SDK transports and has
-            # no public per-instance http_async_client constructor parameter.
-            anthropic_model = ChatAnthropic(**options)
+            anthropic_model = _create_anthropic_model(options, endpoint)
             await http_client.aclose()
             return ModelHandle(anthropic_model, model_name, normalized)
         elif normalized == "google":

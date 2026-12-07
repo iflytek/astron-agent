@@ -54,7 +54,10 @@ async def resolve_model_config(flow_id: str, model_id: str) -> dict[str, Any]:
         raise _error("Model runtime configuration request failed") from None
     if not isinstance(payload, dict) or payload.get("code") != 0:
         raise _error("Model runtime configuration is not available")
-    config = payload.get("data")
+    return _validated_model_config(payload.get("data"), model_id)
+
+
+def _validated_model_config(config: Any, model_id: str) -> dict[str, Any]:
     if (
         not isinstance(config, dict)
         or str(config.get("modelId", "")) != model_id

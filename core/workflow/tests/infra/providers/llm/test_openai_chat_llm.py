@@ -352,6 +352,7 @@ async def test_direct_sdk_for_anonymous_model_sends_no_credentials(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from unittest.mock import MagicMock
+
     import httpx
 
     model = build_openai_chat_ai()
