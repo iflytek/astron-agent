@@ -72,6 +72,7 @@ class SparkLLMNode(BaseLLMNode):
             temperature=self.temperature,
             app_id=self.appId,
             api_key=self.apiKey,
+            auth_mode=self.authMode,
             api_secret="",
             max_tokens=self.maxTokens,
             top_k=self.topK,

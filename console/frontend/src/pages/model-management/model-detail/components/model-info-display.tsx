@@ -1,10 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import {
-  ModelInfo,
-  LLMSource,
-  ShelfStatus,
-  ModelCreateType,
-} from '@/types/model';
+import { ModelInfo, LLMSource, ShelfStatus } from '@/types/model';
 import React from 'react';
 import styles from '../../model-workspace.module.scss';
 import i18next from 'i18next';
@@ -64,9 +59,6 @@ const ModelInfoDisplay: React.FC<ModelInfoDisplayProps> = ({
         <div className="min-w-0 flex-1">
           <h1>{modelDetail?.name}</h1>
           <div className={styles.detailTags}>
-            {modelDetail?.type === ModelCreateType.LOCAL && (
-              <span className={styles.tag}>本地模型</span>
-            )}
             {providerLabel && (
               <span className={styles.tag}>{providerLabel}</span>
             )}

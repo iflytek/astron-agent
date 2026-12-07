@@ -279,6 +279,9 @@ function iteratorEditor() {
       '@/components/workflow/ui': {},
       '@/components/workflow/constant': { originOutputTypeList: [] },
       '@/components/workflow/hooks/use-one-click-update': {},
+      '../nodes/model-ports': loadTypeScript(
+        '../src/components/workflow/nodes/model-ports.ts'
+      ),
       '../nodes/node-icon-source': {
         workflowNodeIconSource: (_type, source) => source,
       },

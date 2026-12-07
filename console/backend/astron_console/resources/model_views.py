@@ -1,6 +1,6 @@
 import json
 import logging
-from urllib.parse import quote
+from urllib.parse import urlsplit
 
 from django.core.exceptions import ValidationError
 from django.db import connection, transaction
@@ -12,6 +12,7 @@ from astron_console.http import api_endpoint
 
 from . import clients
 from .common import (
+    http_url,
     listing,
     number,
     owned,
@@ -163,7 +164,6 @@ def categories(request):
 
 
 @api_endpoint(["POST"])
-@upstream_errors
 def model_list(request):
     scope = scope_for(request, READ)
     payload = request.payload
@@ -173,39 +173,12 @@ def model_list(request):
             query = query.filter(name__icontains=text(payload, "name"))
         return page(query.order_by("-id"), payload, official_data)
     model_filter = payload.get("filter", 0)
-    if (
-        not isinstance(model_filter, int)
-        or isinstance(model_filter, bool)
-        or model_filter not in (0, 1, 2)
-    ):
+    if type(model_filter) is not int or model_filter not in (0, 1):
         raise ValidationError("模型筛选类型无效")
     query = listing(Model.objects.filter(is_deleted=False), scope, payload)
-    if model_filter:
-        query = query.filter(type=model_filter)
-
-    def refreshed(row):
-        if row.type == 2 and row.remark:
-            current = clients.call(
-                "RESOURCE_LOCAL_MODEL_URL", "GET", "/api/v1/modserv/" + quote(row.remark, safe="")
-            )
-            if not isinstance(current, dict):
-                raise ValidationError("模型部署状态响应无效")
-            states = {
-                "running": 1,
-                "pending": 2,
-                "failed": 3,
-                "initializing": 4,
-                "notExist": 5,
-                "notExsit": 5,
-                "terminating": 6,
-            }
-            row.status = states.get(current.get("status"), row.status)
-            if current.get("endpoint"):
-                row.url = current["endpoint"]
-            row.save(update_fields=["status", "url"])
-        return model_data(row)
-
-    return page(query, payload, refreshed)
+    if model_filter == 1:
+        query = query.filter(type=1)
+    return page(query, payload, model_data)
 
 
 @api_endpoint(["GET"])
@@ -233,20 +206,60 @@ def reveal_credential(request, pk):
 
 
 def populate(row, payload):
-    row.name = text(payload, "modelName", required=True, limit=255)
     row.domain = text(payload, "domain", required=True, limit=100)
+    row.name = text(payload, "modelName", limit=255) or row.domain
     row.desc = text(payload, "description", limit=1024)
     row.image_url = text(payload, "icon", limit=255)
     row.color = text(payload, "color", limit=100)
     row.tag = json.dumps(payload.get("tag", []), ensure_ascii=False)
     row.config = json.dumps(payload.get("config", []), ensure_ascii=False)
     for field, key in [("is_think", "isThink"), ("multi_mode", "multiMode")]:
-        value = payload.get(key, False)
+        if key not in payload:
+            continue
+        value = payload[key]
         if not isinstance(value, bool):
             raise ValidationError(f"{key}必须是布尔值")
         setattr(row, field, value)
     row.update_time = timezone.now()
-    row.full_clean(exclude=["api_key", "remark"], validate_unique=False)
+    row.full_clean(exclude=["api_key"], validate_unique=False)
+
+
+def endpoint_origin(url):
+    try:
+        parts = urlsplit(http_url(url))
+        port = parts.port
+    except ValueError as exc:
+        raise ValidationError("模型地址或端口无效") from exc
+    if parts.query:
+        raise ValidationError("模型接口地址不能包含查询参数")
+    if port is None:
+        port = 443 if parts.scheme == "https" else 80
+    return parts.scheme, parts.hostname, port
+
+
+def model_credential(row, payload, provider, endpoint):
+    mode = payload.get("authMode", row.auth_mode)
+    if mode == "none":
+        if provider != "openai":
+            raise ValidationError("无需鉴权仅适用于 OpenAI 兼容协议")
+        if payload.get("apiKey") not in (None, ""):
+            raise ValidationError("无需鉴权时请移除 API Key")
+        return mode, ""
+    if mode != "api_key":
+        raise ValidationError("模型鉴权方式无效")
+    if row.pk and payload.get("apiKeyMasked") is False:
+        if (
+            not row.api_key
+            or not row.url
+            or clients.normalize_provider(row.provider) != provider
+            or endpoint_origin(row.url) != endpoint_origin(endpoint)
+        ):
+            raise ValidationError("请为当前服务填写 API Key")
+        return mode, row.api_key
+    key = text(payload, "apiKey", required=True)
+    if key == "********":
+        raise ValidationError("请填写有效的 API Key")
+    return mode, key
 
 
 @api_endpoint(["POST"])
@@ -260,15 +273,10 @@ def save_model(request):
         row = Model(uid=scope.uid, space_id=scope.space_id, type=1, enable=True, status=1)
     populate(row, payload)
     provider = clients.normalize_provider(payload.get("provider"))
-    api_key = (
-        row.api_key
-        if row.pk and payload.get("apiKeyMasked") is False
-        else text(payload, "apiKey", required=True)
-    )
-    row.url = clients.probe_model(
-        provider, text(payload, "endpoint", required=True), api_key, row.domain
-    )
-    row.api_key = api_key
+    endpoint = text(payload, "endpoint", required=True)
+    endpoint_origin(endpoint)
+    row.auth_mode, row.api_key = model_credential(row, payload, provider, endpoint)
+    row.url = clients.probe_model(provider, endpoint, row.api_key, row.domain, row.auth_mode)
     row.provider = provider
     with transaction.atomic():
         row.save()
@@ -360,14 +368,9 @@ def ensure_unreferenced(row):
 
 
 @api_endpoint(["DELETE"])
-@upstream_errors
 def delete(request):
     row, _ = owned(request, Model, request.GET.get("modelId"), "ModelController_validateModel_GET")
     ensure_unreferenced(row)
-    if row.type == 2 and row.remark:
-        clients.call(
-            "RESOURCE_LOCAL_MODEL_URL", "DELETE", "/api/v1/modserv/" + quote(row.remark, safe="")
-        )
     row.is_deleted = True
     row.update_time = timezone.now()
     row.save(update_fields=["is_deleted", "update_time"])
@@ -376,52 +379,8 @@ def delete(request):
 
 @api_endpoint(["PUT"])
 def toggle(request, option):
-    if option not in {"enable", "disable"}:
-        raise ValidationError("未知模型操作")
     row, _ = owned(request, Model, request.GET.get("modelId"), "ModelController_switchModel_GET")
     row.enable = option == "enable"
     row.update_time = timezone.now()
     row.save(update_fields=["enable", "update_time"])
     return True
-
-
-@api_endpoint(["GET"])
-@upstream_errors
-def local_files(request):
-    scope_for(request, "ModelController_localModelList_GET")
-    return clients.call("RESOURCE_LOCAL_MODEL_URL", "GET", "/api/v1/modserv/list")
-
-
-@api_endpoint(["POST"])
-@upstream_errors
-def local_model(request):
-    payload = request.payload
-    if payload.get("id"):
-        row, scope = owned(request, Model, payload["id"], "ModelController_localModel_POST")
-    else:
-        scope = scope_for(request, "ModelController_localModel_POST")
-        row = Model(uid=scope.uid, space_id=scope.space_id, type=2, enable=True, status=2)
-    populate(row, payload)
-    row.model_path = text(payload, "modelPath", required=True, limit=100)
-    row.accelerator_count = number(payload.get("acceleratorCount"), 1, 128)
-    row.replica_count = number(payload.get("replicaCount"), 1, 128)
-    deploy = {
-        "modelName": row.model_path,
-        "resourceRequirements": {"acceleratorCount": row.accelerator_count},
-        "replicaCount": row.replica_count,
-    }
-    target = (
-        "/api/v1/modserv/" + quote(row.remark, safe="") if row.remark else "/api/v1/modserv/deploy"
-    )
-    result = clients.call(
-        "RESOURCE_LOCAL_MODEL_URL", "PUT" if row.remark else "POST", target, payload=deploy
-    )
-    if not isinstance(result, dict) or not result.get("serviceId"):
-        raise ValidationError("部署服务未返回 serviceId")
-    row.remark = result["serviceId"]
-    row.status = 2
-    row.provider = "openai"
-    with transaction.atomic():
-        row.save()
-        bind_categories(row, payload)
-    return model_data(row)

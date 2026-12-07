@@ -2,12 +2,7 @@ import { useTranslation } from 'react-i18next';
 import React from 'react';
 import styles from '../../model-workspace.module.scss';
 import ModelParamsTable from '../../components/model-params-table';
-import {
-  ModelInfo,
-  ModelConfigParam,
-  LLMSource,
-  ModelCreateType,
-} from '@/types/model';
+import { ModelInfo, ModelConfigParam, LLMSource } from '@/types/model';
 import { getModelProviderLabel } from '../../utils/provider';
 
 interface ModelConfigSectionProps {
@@ -39,20 +34,20 @@ const ModelConfigSection: React.FC<ModelConfigSectionProps> = ({
         <dl className={styles.definition}>
           <dt>Model</dt>
           <dd>{modelDetail.domain}</dd>
-          {modelDetail.type === ModelCreateType.THIRD_PARTY && (
+          <dt>{t('model.protocol')}</dt>
+          <dd>{getModelProviderLabel(modelDetail.provider)}</dd>
+          <dt>{t('model.interfaceAddress')}</dt>
+          <dd>{modelDetail.url}</dd>
+          <dt>{t('model.authMode')}</dt>
+          <dd>
+            {modelDetail.authMode === 'none'
+              ? t('model.authNone')
+              : t('model.apiKey')}
+          </dd>
+          {modelDetail.authMode !== 'none' && (
             <>
-              <dt>{t('model.providerLabel')}</dt>
-              <dd>{getModelProviderLabel(modelDetail.provider)}</dd>
-              <dt>{t('model.interfaceAddress')}</dt>
-              <dd>{modelDetail.url}</dd>
               <dt>{t('model.apiKey')}</dt>
               <dd>{maskKey(modelDetail.apiKey || '')}</dd>
-            </>
-          )}
-          {modelDetail.type === ModelCreateType.LOCAL && (
-            <>
-              <dt>{t('model.acceleratorCount')}</dt>
-              <dd>{modelDetail.acceleratorCount}</dd>
             </>
           )}
         </dl>

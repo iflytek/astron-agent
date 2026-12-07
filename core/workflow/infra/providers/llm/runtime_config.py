@@ -5,6 +5,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+from common.utils.model_auth import validate_model_auth
 
 from workflow.exception.e import CustomException
 from workflow.exception.errors.err_code import CodeEnum
@@ -65,4 +66,14 @@ async def resolve_model_config(flow_id: str, model_id: str) -> dict[str, Any]:
         or not config["domain"]
     ):
         raise _error("Model runtime configuration is invalid")
-    return {key: config[key] for key in ("provider", "api", "domain", "apiKey")}
+    mode = config.get("authMode", "api_key")
+    if mode not in {"api_key", "none"}:
+        raise _error("Model authentication mode is invalid")
+    try:
+        validate_model_auth(mode, config["provider"], config["api"], config["apiKey"])
+    except ValueError:
+        raise _error("Model authentication settings are invalid") from None
+    return {
+        **{key: config[key] for key in ("provider", "api", "domain", "apiKey")},
+        "authMode": mode,
+    }

@@ -7,6 +7,11 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
 import httpx
+from common.utils.model_auth import (
+    AnonymousModelAuth,
+    ModelAuthMode,
+    validate_model_auth,
+)
 from langchain_core.language_models import BaseChatModel
 
 
@@ -44,6 +49,7 @@ async def create_provider_model(
     provider: str,
     api_key: str,
     http_client: httpx.AsyncClient,
+    auth_mode: ModelAuthMode = "api_key",
     parameters: dict[str, Any] | None = None,
     timeout: float | None = None,
     max_retries: int = 2,
@@ -53,8 +59,10 @@ async def create_provider_model(
     from langchain_google_genai import ChatGoogleGenerativeAI
     from langchain_openai import ChatOpenAI
 
+    anonymous_sync_client = None
     try:
         normalized = provider.strip().lower() or "openai"
+        validate_model_auth(auth_mode, normalized, base_url, api_key)
         timeout = timeout or int(os.getenv("DEFAULT_LLM_TIMEOUT", "90"))
         max_tokens = os.getenv("DEFAULT_LLM_MAX_TOKEN")
         options: dict[str, Any] = {
@@ -111,6 +119,18 @@ async def create_provider_model(
                     "response_format": options.pop("response_format")
                 }
             endpoint = re.sub(r"/(?:chat/)?completions$", "", endpoint)
+            if auth_mode == "none":
+                # The SDK requires a non-empty constructor value. Both transports
+                # explicitly discard it together with ambient credentials.
+                http_client.auth = AnonymousModelAuth()
+                anonymous_sync_client = httpx.Client(
+                    auth=AnonymousModelAuth(), trust_env=False
+                )
+                options.update(
+                    api_key="unused",
+                    http_client=anonymous_sync_client,
+                    openai_proxy=None,
+                )
             model = ChatOpenAI(
                 **options,
                 base_url=endpoint or None,
@@ -128,5 +148,7 @@ async def create_provider_model(
             sync_close=model.root_client.close,
         )
     except BaseException:
+        if anonymous_sync_client is not None:
+            anonymous_sync_client.close()
         await asyncio.shield(http_client.aclose())
         raise

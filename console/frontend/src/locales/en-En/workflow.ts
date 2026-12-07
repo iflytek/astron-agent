@@ -609,6 +609,12 @@ const translation = {
       cancel: 'Cancel',
     },
     modelSelect: {
+      retainedPorts:
+        'Existing ports and connections were retained. Check the node configuration: this model does not declare the corresponding image input or reasoning output capability.',
+      loadFailed: 'Model list could not be loaded.',
+      retry: 'Retry',
+      unavailable: 'The previous model is unavailable. Select another model.',
+
       answerMode: 'Answer Mode',
       selectMoreModels: 'Select More Models',
       modelThinkingProcess: 'Model Thinking Process',

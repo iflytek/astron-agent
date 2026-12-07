@@ -92,7 +92,6 @@ function fixture(respond) {
   const context = {
     state: {
       searchInput: 'legacy',
-      filterType: 1,
       models: [],
       checkedLeaves: [],
       error: '',
@@ -217,7 +216,7 @@ test('initialization and save/delete refresh entrances all load complete lists',
   await settle();
   assert.deepEqual(f.context.state.models, all);
   assert.equal(f.calls.length, 3);
-  assert.ok(f.calls.every(c => c.params.name === '' && c.params.filter === 1));
+  assert.ok(f.calls.every(c => c.params.name === '' && c.params.filter === 0));
   const operations = f.operations().render();
   for (const refresh of [
     operations.refreshModels,
@@ -230,7 +229,7 @@ test('initialization and save/delete refresh entrances all load complete lists',
     await settle();
     assert.deepEqual(f.context.state.models, all);
     assert.equal(f.calls.length, 3);
-    assert.ok(f.calls.every(c => c.params.type === 2 && c.params.filter === 1));
+    assert.ok(f.calls.every(c => c.params.type === 2 && c.params.filter === 0));
     assert.equal(f.context.state.loading, false);
     assert.equal(f.context.state.error, '');
   }
@@ -284,7 +283,7 @@ test('refresh cancels older initializer and prevents late pages from replacing c
   assert.deepEqual(f.messages, []);
 });
 
-test('filter changes and unmount cancel pending pages without stale state updates', async () => {
+test('tab changes and unmount cancel pending pages without stale state updates', async () => {
   for (const entry of ['initializer', 'operations']) {
     const pending = deferred();
     const f = fixture(() => pending.promise);
@@ -292,8 +291,7 @@ test('filter changes and unmount cancel pending pages without stale state update
     const first = h.render();
     if (first) void first.refreshModels();
     const signal = f.calls[0].config.signal;
-    f.context.state = { ...f.context.state, filterType: 0 };
-    h.render();
+    h.render(1);
     assert.equal(signal.aborted, true);
     h.unmount();
     pending.resolve(pageData(models(205), { page: 1, pageSize: 100 }));
@@ -304,11 +302,11 @@ test('filter changes and unmount cancel pending pages without stale state update
   }
 });
 
-test('late card refresh from an old state object cannot cancel the new filter initializer', async () => {
+test('late card refresh from an old state object cannot cancel the new tab initializer', async () => {
   const pending = deferred();
   const current = models(3);
   const f = fixture(params =>
-    params.filter === 2 ? pending.promise : pageData(models(1), params)
+    params.type === 1 ? pending.promise : pageData(models(1), params)
   );
   const initializer = f.initializer();
   const operationHook = f.operations();
@@ -316,9 +314,8 @@ test('late card refresh from an old state object cannot cancel the new filter in
   const oldRefresh = operationHook.render().refreshModels;
   await settle();
 
-  f.context.state = { ...f.context.state, filterType: 2 };
-  initializer.render();
-  const currentRefresh = operationHook.render().refreshModels;
+  initializer.render(1);
+  const currentRefresh = operationHook.render(1).refreshModels;
   const currentSignal = f.calls.at(-1).config.signal;
   const callsBeforeLateCallback = f.calls.length;
   await oldRefresh();
@@ -328,10 +325,9 @@ test('late card refresh from an old state object cannot cancel the new filter in
   pending.resolve(pageData(current, { page: 1, pageSize: 100 }));
   await settle();
   assert.deepEqual(f.context.state.models, current);
-  assert.equal(f.context.state.filterType, 2);
 
   await currentRefresh();
-  assert.equal(f.calls.at(-1).params.filter, 2);
+  assert.equal(f.calls.at(-1).params.type, 1);
   assert.equal(f.calls.length, callsBeforeLateCallback + 1);
   assert.deepEqual(f.context.state.models, current);
 });

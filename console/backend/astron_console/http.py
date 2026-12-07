@@ -13,6 +13,12 @@ from astron_console.accounts.http import response
 logger = logging.getLogger(__name__)
 
 
+class ModelSelectionRequired(PermissionDenied):
+    """Safe public failure for both missing and inaccessible model bindings."""
+
+    message = "原模型已移除或无权使用，请重新选择模型"
+
+
 def error_response(message, status=400):
     return response(message=message, status=status)
 
@@ -46,6 +52,8 @@ def api_endpoint(methods, *, authenticated=True):
                         request.payload = payload
                 result = view(request, *args, **kwargs)
                 return result if isinstance(result, HttpResponseBase) else response(result)
+            except ModelSelectionRequired:
+                return error_response(ModelSelectionRequired.message, 403)
             except PermissionDenied:
                 return error_response("没有权限执行此操作", 403)
             except Http404:

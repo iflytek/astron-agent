@@ -184,6 +184,7 @@ class AgentChatAI(ChatAI):
                 "domain": self.model_name,
                 "api": _http_endpoint(self.model_url),
                 "api_key": self.api_key,
+                **({"auth_mode": "none"} if self.auth_mode == "none" else {}),
             },
             "messages": _completion_messages(messages, media),
             "parameters": effective,

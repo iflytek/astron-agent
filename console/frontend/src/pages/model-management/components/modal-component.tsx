@@ -8,34 +8,17 @@ import React, {
   JSX,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  Input,
-  Button,
-  message,
-  Select,
-  InputNumber,
-  ConfigProvider,
-  Switch,
-  Modal,
-  Alert,
-  Skeleton,
-  Segmented,
-} from 'antd';
+import { Input, Button, message, Select, Modal, Alert, Skeleton } from 'antd';
 import {
   modelCreate,
   deleteModelAPI,
   getModelDetail,
-  getLocalModelList,
-  createOrUpdateLocalModel,
   revealModelCredential,
 } from '@/services/model';
-import MoreIcons from '@/components/more-icons';
 import SavedCredentialInput from '@/components/saved-credential-input';
-import globalStore from '@/store/global-store';
 import useSpaceStore from '@/store/space-store';
 import ModelParamsTable from './model-params-table';
 import { v4 as uuid } from 'uuid';
-import tipsSvg from '@/assets/svgs/tips.svg';
 import { PlusOutlined } from '@ant-design/icons';
 import {
   ModelInfo,
@@ -44,20 +27,14 @@ import {
   ModelConfigParam,
   ModelCreateParams,
   LLMSource,
-  LocalModelFile,
-  LocalModelParams,
-  ModelCreateType,
   ModelProviderType,
 } from '@/types/model';
 import i18next from 'i18next';
-import down from '@/assets/svgs/down.svg';
-import up from '@/assets/svgs/up.svg';
-import { ResponseBusinessError } from '@/types/global';
 import {
   DEFAULT_MODEL_PROVIDER,
-  getModelProviderLabel,
   normalizeModelProvider,
 } from '../utils/provider';
+import { getEndpointModelAvatar } from '../utils/model-avatar';
 import { mapProviderToVendor } from '../utils/provider-group';
 import workspaceStyles from '../model-workspace.module.scss';
 
@@ -121,45 +98,20 @@ const validateFormData = (modelParams: ModelConfigParam[]): boolean => {
 interface BuildSubmitParamsArgs {
   modelInfo: ModelFormData;
   tags: string[];
-  botIcon: { name?: string; value?: string };
-  botColor: string;
   modelParams: ModelConfigParam[];
-  encryptedApiKey: string;
 }
 
-const buildSubmitParams = (
-  args: BuildSubmitParamsArgs
-): ModelCreateParams & {
-  endpoint: string;
-  apiKey: string;
-  description: string;
-  icon: string | undefined;
-  color: string;
-  config: Array<{
-    id?: string | number;
-    constraintType: 'switch' | 'range';
-    default: number | boolean;
-    constraintContent: Array<{ name: number | string }>;
-    name: string;
-    fieldType: 'int' | 'float' | 'boolean';
-    initialValue: number | boolean | string;
-    key: string;
-    required: boolean;
-    precision?: number;
-  }>;
-} => {
-  const { modelInfo, tags, botIcon, botColor, modelParams, encryptedApiKey } =
-    args;
+const buildSubmitParams = (args: BuildSubmitParamsArgs): ModelCreateParams => {
+  const { modelInfo, tags, modelParams } = args;
   return {
     endpoint: modelInfo?.interfaceAddress,
-    apiKey: encryptedApiKey,
-    modelName: modelInfo?.modelName,
+    authMode: modelInfo.authMode,
+    ...(modelInfo.authMode === 'api_key' && { apiKey: modelInfo.apiKEY }),
+    modelName: modelInfo.modelName.trim() || modelInfo.domain.trim(),
     description: modelInfo?.modelDesc,
     provider: normalizeModelProvider(modelInfo?.provider),
-    domain: modelInfo?.domain,
+    domain: modelInfo.domain.trim(),
     tag: tags,
-    icon: botIcon.value || '',
-    color: botColor,
     config: modelParams?.map(item => ({
       id: item?.id,
       constraintType: item?.fieldType === 'boolean' ? 'switch' : 'range',
@@ -175,8 +127,6 @@ const buildSubmitParams = (
       required: item?.required,
       precision: item?.precision,
     })),
-    isThink: modelInfo?.isThink ?? false,
-    multiMode: modelInfo?.multiMode ?? false,
   };
 };
 
@@ -246,133 +196,11 @@ const buildModelCategoryReq = (
   return modelCategoryReq;
 };
 
-// 本地模型提交处理
-const handleLocalModelSubmit = (params: {
-  selectedLocalModel: string;
-  modelInfo: ModelFormData;
-  botIcon: { name?: string; value?: string };
-  botColor: string;
-  acceleratorCount: number;
-  modelParams: ModelConfigParam[];
-  modelTypes: number[];
-  modelTypeOtherText: string;
-  languageSystemId?: number;
-  contextLengthSystemId?: number;
-  modelScenes: number[];
-  modelSceneOtherText: string;
-  categoryTree?: CategoryNode[];
-  modelId?: string;
-  setLoading: (loading: boolean) => void;
-  setCreateModal: (visible: boolean) => void;
-  getModels?: () => void;
-}): void => {
-  const {
-    selectedLocalModel,
-    modelInfo,
-    botIcon,
-    botColor,
-    acceleratorCount,
-    modelParams,
-    modelTypes,
-    modelTypeOtherText,
-    languageSystemId,
-    contextLengthSystemId,
-    modelScenes,
-    modelSceneOtherText,
-    categoryTree,
-    modelId,
-    setLoading,
-    setCreateModal,
-    getModels,
-  } = params;
-
-  // 验证本地模型必填字段
-  if (!selectedLocalModel) {
-    message.error(i18next.t('model.selectModel'));
-    return;
-  }
-
-  if (!modelInfo.modelName) {
-    message.error(
-      i18next.t('model.pleaseEnter') + i18next.t('model.modelName')
-    );
-    return;
-  }
-
-  if (!modelInfo.modelDesc) {
-    message.error(
-      i18next.t('model.pleaseEnter') + i18next.t('model.modelDescription')
-    );
-    return;
-  }
-
-  if (!validateFormData(modelParams)) return;
-
-  setLoading(true);
-  // 构建本地模型参数
-  const localModelParams: LocalModelParams = {
-    modelName: modelInfo.modelName,
-    domain: selectedLocalModel,
-    description: modelInfo.modelDesc,
-    icon: botIcon.value || '',
-    color: botColor,
-    acceleratorCount,
-    modelPath: selectedLocalModel,
-    multiMode: modelInfo?.multiMode ?? false,
-    config: modelParams?.map(item => ({
-      id: item?.id,
-      constraintType: item?.fieldType === 'boolean' ? 'switch' : 'range',
-      default: item?.default,
-      constraintContent:
-        item?.fieldType === 'boolean'
-          ? []
-          : [{ name: item?.min || 0 }, { name: item?.max || 0 }],
-      name: item?.name,
-      fieldType: item?.fieldType,
-      initialValue: item?.fieldType === 'boolean' ? false : item?.min || 0,
-      key: item?.key,
-      required: item?.required,
-      precision: item?.precision,
-    })),
-    modelCategoryReq: buildModelCategoryReq({
-      modelTypes,
-      modelTypeOtherText,
-      languageSystemId,
-      contextLengthSystemId,
-      modelScenes,
-      modelSceneOtherText,
-      categoryTree,
-    }),
-  };
-
-  if (modelId) {
-    localModelParams.id = parseInt(modelId);
-  }
-
-  createOrUpdateLocalModel(localModelParams)
-    .then(() => {
-      const successMessageKey = modelId
-        ? 'model.localModelUpdateSuccess'
-        : 'model.localModelCreateSuccess';
-      message.success(i18next.t(successMessageKey));
-      setCreateModal(false);
-      if (getModels) getModels();
-    })
-    .catch((error: ResponseBusinessError) => {
-      shouldShowRequestError(error) && message.error(error.message);
-    })
-    .finally(() => {
-      setLoading(false);
-    });
-};
-
 // 表单提交处理
 const handleSubmitForm = async (params: {
   modelParams: ModelConfigParam[];
   modelInfo: ModelFormData;
   tags: string[];
-  botIcon: { name?: string; value?: string };
-  botColor: string;
   modelId?: string;
   beforeModelKeys: string;
   modelTypes: number[];
@@ -390,8 +218,6 @@ const handleSubmitForm = async (params: {
     modelParams,
     modelInfo,
     tags,
-    botIcon,
-    botColor,
     modelId,
     beforeModelKeys,
     modelTypes,
@@ -409,21 +235,18 @@ const handleSubmitForm = async (params: {
   if (!validateFormData(modelParams)) return;
 
   try {
-    const encryptedApiKey = modelInfo?.apiKEY;
-
-    // 构建提交参数
     const submitParams = buildSubmitParams({
       modelInfo,
       tags,
-      botIcon,
-      botColor,
       modelParams,
-      encryptedApiKey,
     });
 
     if (modelId) {
       submitParams.id = parseInt(modelId);
-      submitParams.apiKeyMasked = beforeModelKeys !== modelInfo?.apiKEY;
+      if (modelInfo.authMode === 'api_key') {
+        submitParams.apiKeyMasked = beforeModelKeys !== modelInfo.apiKEY;
+        if (!submitParams.apiKeyMasked) delete submitParams.apiKey;
+      }
     }
 
     // 构建分类数据
@@ -439,7 +262,11 @@ const handleSubmitForm = async (params: {
 
     setLoading(true);
     await modelCreate(submitParams);
-    message.success(i18next.t('model.modelCreateSuccess'));
+    message.success(
+      i18next.t(
+        modelId ? 'model.modelUpdateSuccess' : 'model.modelCreateSuccess'
+      )
+    );
     setCreateModal(false);
     if (getModels) getModels();
   } catch (error) {
@@ -460,11 +287,9 @@ interface CreateModalProps {
   modelId?: string;
   categoryTree?: CategoryNode[];
   setModels?: (models: ModelInfo[]) => void;
-  filterType?: number;
   initialProvider?: ModelProviderType | string;
   initialEndpoint?: string;
   lockProvider?: boolean;
-  hideLocalModel?: boolean;
   showCategoryForm?: boolean;
 }
 
@@ -476,184 +301,16 @@ interface DeleteModalProps {
   msg?: string;
 }
 
-const SelectLocalModel = ({
-  selectedModel,
-  onModelChange,
-}: {
-  selectedModel: string;
-  onModelChange: (value: string) => void;
-}): JSX.Element => {
-  const { t } = useTranslation();
-  const [localModelOptions, setLocalModelOptions] = useState<
-    Array<{ label: string; value: string }>
-  >([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-
-  const fetchLocalModels = async (): Promise<void> => {
-    try {
-      setLoading(true);
-      setError('');
-      const models = await getLocalModelList();
-      const options = models.map((model: LocalModelFile) => ({
-        label: model.modelName,
-        value: model.modelName,
-      }));
-      setLocalModelOptions(options);
-    } catch (error) {
-      shouldShowRequestError(error) &&
-        message.error(t('model.localModelLoadFailed'));
-      setError(
-        error instanceof Error ? error.message : t('model.localModelLoadFailed')
-      );
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchLocalModels();
-  }, []);
-
-  return (
-    <div className="flex flex-col gap-2 font-normal text-sm">
-      <div className="flex items-center justify-between">
-        <div>
-          <span className="text-[#F74E43] mr-1">*</span>
-          {t('model.selectModel')}：
-          <span className="text-[#7f7f7f]">{t('model.selectModelTips')}</span>
-          <a
-            className="text-[#6356EA]"
-            href="https://github.com/iflytek/astron-xmod-shim"
-            target="_blank"
-          >
-            {t('model.referenceDocument')}
-          </a>
-        </div>
-      </div>
-      {error && (
-        <Alert
-          type="error"
-          showIcon
-          message="本地模型加载失败"
-          description={error}
-          action={<Button onClick={() => void fetchLocalModels()}>重试</Button>}
-        />
-      )}
-      <Select
-        aria-label={t('model.selectModel')}
-        placeholder={
-          loading
-            ? 'Loading...'
-            : localModelOptions.length === 0
-              ? t('model.noLocalModelsAvailable')
-              : t('model.selectModelPlaceholder')
-        }
-        allowClear
-        style={{ width: '100%' }}
-        value={selectedModel}
-        onChange={onModelChange}
-        loading={loading}
-        disabled={loading || localModelOptions.length === 0}
-        filterOption={(input: string, option?: { label?: string }) =>
-          (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
-        }
-        optionLabelProp="label"
-      >
-        {localModelOptions?.map((opt: { label: string; value: string }) => (
-          <Select.Option key={opt.value} value={opt.value} label={opt.label}>
-            {opt.label}
-          </Select.Option>
-        ))}
-      </Select>
-    </div>
-  );
-};
-
-const PerformanceConfiguration = ({
-  acceleratorCount,
-  onAcceleratorCountChange,
-}: {
-  acceleratorCount: number;
-  onAcceleratorCountChange: (value: number | null) => void;
-}): JSX.Element => {
-  const { t } = useTranslation();
-  return (
-    <div className="flex flex-col gap-2 font-normal text-sm">
-      <div className="flex items-center">
-        <span className="text-[#F74E43] mr-1">*</span>
-        {t('model.acceleratorCount')}：
-        <img
-          src={tipsSvg}
-          alt="tips"
-          className="w-4 h-4 ml-1 cursor-pointer"
-          onClick={() => {
-            window.open(
-              'https://github.com/iflytek/astron-xmod-shim',
-              '_blank'
-            );
-          }}
-        />
-      </div>
-      <ConfigProvider
-        theme={{
-          components: {
-            InputNumber: {
-              handleVisible: true,
-              handleBorderColor: 'transparent',
-            },
-          },
-        }}
-      >
-        {' '}
-        <InputNumber
-          className="w-[200px]"
-          min={0}
-          max={8}
-          step={1}
-          value={acceleratorCount}
-          precision={0}
-          onChange={onAcceleratorCountChange}
-          controls={{
-            upIcon: (
-              <img
-                src={up}
-                alt="up"
-                className="opacity-30 hover:opacity-100 w-[14px] h-[14px]"
-              />
-            ),
-            downIcon: (
-              <img
-                src={down}
-                alt="down"
-                className="opacity-30 hover:opacity-100 w-[14px] h-[14px]"
-              />
-            ),
-          }}
-        />
-      </ConfigProvider>
-    </div>
-  );
-};
-
 // 模型基本信息表单组件
 const ModelBasicForm = ({
   modelInfo,
   setModelInfo,
-  botIcon,
-  botColor,
-  setShowModal,
-  modelCreateType,
   lockProvider = false,
   modelId,
   busy,
 }: {
   modelInfo: ModelFormData;
   setModelInfo: (info: ModelFormData) => void;
-  botIcon: { name?: string; value?: string };
-  botColor: string;
-  setShowModal: (show: boolean) => void;
-  modelCreateType: ModelCreateType;
   lockProvider?: boolean;
   modelId?: string;
   busy: boolean;
@@ -661,110 +318,74 @@ const ModelBasicForm = ({
   const { t } = useTranslation();
   const spaceId = useSpaceStore(state => state.spaceId);
   const enterpriseId = useSpaceStore(state => state.enterpriseId);
-  const currentProvider = normalizeModelProvider(modelInfo?.provider);
-  // 根据供应商类型决定显示什么提示信息
-  const isAnthropicProvider = currentProvider === ModelProviderType.ANTHROPIC;
-  const isGoogleProvider = currentProvider === ModelProviderType.GOOGLE;
-  const isOpenAICompatibleProvider =
-    currentProvider === ModelProviderType.CHATGPT ||
-    currentProvider === ModelProviderType.ZHIPU ||
-    currentProvider === ModelProviderType.QWEN ||
-    currentProvider === ModelProviderType.MOONSHOT ||
-    currentProvider === ModelProviderType.DOUBAO ||
-    currentProvider === ModelProviderType.DEEPSEEK ||
-    currentProvider === ModelProviderType.MINIMAX;
+  const currentProvider = mapProviderToVendor(modelInfo.provider);
+  function updateConnection(nextEndpoint: string, nextProvider: string): void {
+    let sameOrigin = false;
+    try {
+      sameOrigin =
+        new URL(nextEndpoint).origin ===
+        new URL(modelInfo.interfaceAddress).origin;
+    } catch {
+      // An incomplete URL has no credential origin.
+    }
+    setModelInfo({
+      ...modelInfo,
+      interfaceAddress: nextEndpoint,
+      provider: nextProvider,
+      apiKEY:
+        sameOrigin && nextProvider === currentProvider ? modelInfo.apiKEY : '',
+      authMode:
+        nextProvider === ModelProviderType.OPENAI
+          ? modelInfo.authMode
+          : 'api_key',
+    });
+  }
 
-  const providerHint = isAnthropicProvider
-    ? t('model.providerHintAnthropic')
-    : isGoogleProvider
-      ? t('model.providerHintGoogle')
-      : isOpenAICompatibleProvider
-        ? t('model.providerHintOpenAI')
-        : t('model.providerHintOpenAI'); // default fallback
-
-  const modelPlaceholder = isAnthropicProvider
-    ? t('model.anthropicModelPlaceholder')
-    : isGoogleProvider
-      ? t('model.googleModelPlaceholder')
-      : isOpenAICompatibleProvider
-        ? t('model.enterModelFieldValue')
-        : t('model.enterModelFieldValue'); // default fallback
-
-  const endpointPlaceholder = isAnthropicProvider
-    ? t('model.anthropicEndpointPlaceholder')
-    : isGoogleProvider
-      ? t('model.googleEndpointPlaceholder')
-      : isOpenAICompatibleProvider
-        ? t('model.interfaceAddressPlaceholder')
-        : t('model.interfaceAddressPlaceholder'); // default fallback
   return (
     <>
-      {modelCreateType === ModelCreateType.THIRD_PARTY && (
-        <div className="flex flex-col gap-2 font-normal text-sm">
-          <div className="flex items-center justify-between">
-            <div>{t('model.providerLabel')}：</div>
-          </div>
-          <Select
-            aria-label={t('model.providerLabel')}
-            value={currentProvider}
-            disabled={lockProvider}
-            style={{ width: '100%' }}
-            options={[
-              {
-                label: t('model.providerOpenAI'),
-                value: ModelProviderType.OPENAI,
-              },
-              {
-                label: t('model.providerAnthropic'),
-                value: ModelProviderType.ANTHROPIC,
-              },
-              {
-                label: t('model.providerGoogle'),
-                value: ModelProviderType.GOOGLE,
-              },
-            ]}
-            onChange={value =>
-              setModelInfo({
-                ...modelInfo,
-                provider: value,
-              })
-            }
-          />
-          <div className="rounded-xl bg-[#F6F7FB] text-[#666] text-xs leading-5 px-3 py-2">
-            {providerHint}
-          </div>
-        </div>
-      )}
       <div className="flex flex-col gap-2 font-normal text-sm">
         <div className="flex items-center justify-between">
-          <div>
-            <span className="text-[#F74E43]">*</span> {t('model.modelName')}：
-          </div>
+          <div>{t('model.protocol')}：</div>
+        </div>
+        <Select
+          aria-label={t('model.protocol')}
+          value={currentProvider}
+          disabled={lockProvider}
+          style={{ width: '100%' }}
+          options={[
+            {
+              label: t('model.openAICompatible'),
+              value: ModelProviderType.OPENAI,
+            },
+            {
+              label: t('model.providerAnthropic'),
+              value: ModelProviderType.ANTHROPIC,
+            },
+            {
+              label: t('model.providerGoogle'),
+              value: ModelProviderType.GOOGLE,
+            },
+          ]}
+          onChange={value =>
+            updateConnection(modelInfo.interfaceAddress, value)
+          }
+        />
+      </div>
+      <div className="flex flex-col gap-2 font-normal text-sm">
+        <div className="flex items-center justify-between">
+          <div>{t('model.displayNameOptional')}</div>
         </div>
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            aria-label="选择模型图标"
-            className={`w-10 h-10 flex justify-center items-center rounded-lg mr-3 cursor-pointer shrink-0`}
-            style={{
-              background: botColor
-                ? botColor
-                : `url(${botIcon?.value || ''}) no-repeat center / cover`,
-            }}
-            onClick={e => {
-              e.stopPropagation();
-              setShowModal(true);
-            }}
-          >
-            {botColor && (
-              <img src={botIcon?.value || ''} className="w-6 h-6" alt="" />
-            )}
-          </button>
+          <img
+            src={getEndpointModelAvatar(modelInfo.interfaceAddress)}
+            alt=""
+            className="w-10 h-10 rounded-lg object-contain shrink-0"
+          />
           <Input
             aria-label={t('model.modelName')}
-            placeholder={t('common.inputPlaceholder')}
+            placeholder={modelInfo.domain || t('model.defaultsToId')}
             className="global-input w-full"
-            maxLength={50}
+            maxLength={255}
             showCount
             value={modelInfo?.modelName}
             onChange={e =>
@@ -773,137 +394,86 @@ const ModelBasicForm = ({
           />
         </div>
       </div>
-      {modelCreateType === ModelCreateType.THIRD_PARTY && (
-        <>
-          <div className="flex flex-col gap-2 font-normal text-sm">
-            <div className="flex items-center justify-between">
-              <div>
-                <span className="text-[#F74E43]">*</span> model：
-              </div>
-            </div>
-            <Input
-              maxLength={50}
-              showCount
-              aria-label="Model"
-              placeholder={modelPlaceholder}
-              className="global-input w-full"
-              value={modelInfo?.domain}
-              onChange={e =>
-                setModelInfo({ ...modelInfo, domain: e.target.value })
-              }
-            />
-          </div>
-        </>
-      )}
       <div className="flex flex-col gap-2 font-normal text-sm">
         <div className="flex items-center justify-between">
           <div>
-            <span className="text-[#F74E43]">*</span>{' '}
-            {t('model.modelDescription')} ：
+            <span className="text-[#F74E43]">*</span> {t('model.modelId')}
           </div>
         </div>
-        <div className="relative">
-          <TextArea
-            aria-label={t('model.modelDescription')}
-            placeholder={t('common.inputPlaceholder')}
-            className="global-input w-full"
-            maxLength={200}
-            style={{ height: 90 }}
-            value={modelInfo?.modelDesc}
-            onChange={e =>
-              setModelInfo({ ...modelInfo, modelDesc: e.target.value })
+        <Input
+          maxLength={100}
+          showCount
+          aria-label={t('model.modelId')}
+          placeholder={t('model.enterModelFieldValue')}
+          className="global-input w-full"
+          value={modelInfo?.domain}
+          onChange={e => setModelInfo({ ...modelInfo, domain: e.target.value })}
+        />
+      </div>
+      <div className="flex flex-col gap-2 font-normal text-sm">
+        <div className="flex items-center justify-between">
+          <div>
+            <span className="text-[#F74E43]">* </span>{' '}
+            {t('model.interfaceAddress')}：
+          </div>
+        </div>
+        <Input
+          maxLength={1024}
+          showCount
+          aria-label={t('model.interfaceAddress')}
+          placeholder={t('model.endpointHint')}
+          className="global-input w-full"
+          value={modelInfo?.interfaceAddress}
+          onChange={e => updateConnection(e.target.value, currentProvider)}
+        />
+      </div>
+      {currentProvider === ModelProviderType.OPENAI && (
+        <div className="flex flex-col gap-2 text-sm">
+          <div>{t('model.authMode')}</div>
+          <Select
+            aria-label={t('model.authMode')}
+            value={modelInfo.authMode}
+            options={[
+              { label: t('model.apiKey'), value: 'api_key' },
+              { label: t('model.authNone'), value: 'none' },
+            ]}
+            onChange={authMode =>
+              setModelInfo({ ...modelInfo, authMode, apiKEY: '' })
             }
           />
-          <div className="absolute bottom-3 right-3 ant-input-limit ">
-            {modelInfo?.modelDesc?.length} / 200
-          </div>
         </div>
-      </div>
-      {modelCreateType === ModelCreateType.THIRD_PARTY && (
-        <>
-          <div className="flex flex-col gap-2 font-normal text-sm">
-            <div className="flex items-center justify-between">
-              <div>
-                <span className="text-[#F74E43]">* </span>{' '}
-                {t('model.interfaceAddress')}：
-              </div>
-            </div>
-            <Input
-              maxLength={1024}
-              showCount
-              aria-label={t('model.interfaceAddress')}
-              placeholder={endpointPlaceholder}
-              className="global-input w-full"
-              value={modelInfo?.interfaceAddress}
-              onChange={e =>
-                setModelInfo({ ...modelInfo, interfaceAddress: e.target.value })
-              }
-            />
-          </div>
-          <div className="flex flex-col gap-2 font-normal text-sm">
-            <div className="flex items-center justify-between">
-              <div>
-                <span className="text-[#F74E43]">*</span> {t('model.apiKey')}：
-              </div>
-            </div>
-            <SavedCredentialInput
-              key={`${enterpriseId}:${spaceId}:${modelId}`}
-              aria-label={t('model.apiKey')}
-              maxLength={1024}
-              placeholder={t('common.inputPlaceholder')}
-              className="global-input w-full"
-              value={modelInfo?.apiKEY}
-              disabled={busy}
-              maskedValue="********"
-              loadSaved={
-                modelId
-                  ? signal => revealModelCredential(modelId, signal)
-                  : undefined
-              }
-              onChange={e =>
-                setModelInfo({ ...modelInfo, apiKEY: e.target.value })
-              }
-            />
-          </div>
-        </>
       )}
-      {/* isThink toggle for enabling thinking capability */}
-      <div className="flex flex-col gap-2 font-normal text-sm">
-        <div className="flex items-center justify-between">
-          <div>{t('model.thinkingCapability')}：</div>
-        </div>
-        <div className="flex items-center gap-3">
-          <Switch
-            aria-label={t('model.thinkingCapability')}
-            checked={modelInfo?.isThink}
-            onChange={checked =>
-              setModelInfo({ ...modelInfo, isThink: checked })
+      {modelInfo.authMode === 'api_key' && (
+        <div className="flex flex-col gap-2 font-normal text-sm">
+          <div className="flex items-center justify-between">
+            <div>
+              <span className="text-[#F74E43]">*</span> {t('model.apiKey')}：
+            </div>
+          </div>
+          <SavedCredentialInput
+            key={`${enterpriseId}:${spaceId}:${modelId}`}
+            aria-label={t('model.apiKey')}
+            maxLength={1024}
+            placeholder={
+              modelId
+                ? t('model.enterServiceKey')
+                : t('common.inputPlaceholder')
+            }
+            className="global-input w-full"
+            value={modelInfo?.apiKEY}
+            disabled={busy}
+            maskedValue="********"
+            loadSaved={
+              modelId
+                ? signal => revealModelCredential(modelId, signal)
+                : undefined
+            }
+            onChange={e =>
+              setModelInfo({ ...modelInfo, apiKEY: e.target.value })
             }
           />
-          <span className="text-xs text-gray-500">
-            {t('model.enableThinkingCapability')}
-          </span>
         </div>
-      </div>
-
-      {/* multiMode toggle for enabling multimodal capability */}
-      <div className="flex flex-col gap-2 font-normal text-sm">
-        <div className="flex items-center justify-between">
-          <div>{t('model.multimodalCapability')}：</div>
-        </div>
-        <div className="flex items-center gap-3">
-          <Switch
-            aria-label={t('model.multimodalCapability')}
-            checked={modelInfo?.multiMode}
-            onChange={checked =>
-              setModelInfo({ ...modelInfo, multiMode: checked })
-            }
-          />
-          <span className="text-xs text-gray-500">
-            {t('model.enableMultimodalCapability')}
-          </span>
-        </div>
-      </div>
+      )}
     </>
   );
 };
@@ -1117,7 +687,7 @@ const useModelForm = (): {
     apiKEY: '',
     domain: '',
     provider: DEFAULT_MODEL_PROVIDER,
-    isThink: false,
+    authMode: 'api_key',
   });
   const [tags, setTags] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
@@ -1132,46 +702,6 @@ const useModelForm = (): {
     loading,
     setLoading,
     beforeModelKeys,
-  };
-};
-
-// 头像管理 Hook
-const useModelAvatar = (
-  modelId?: string
-): {
-  avatarIcon: Array<{ name?: string; value?: string }>;
-  avatarColor: Array<{ name?: string }>;
-  botIcon: { name?: string; value?: string };
-  setBotIcon: (icon: { name?: string; value?: string }) => void;
-  botColor: string;
-  setBotColor: (color: string) => void;
-} => {
-  const avatarIcon = globalStore(state => state.avatarIcon);
-  const avatarColor = globalStore(state => state.avatarColor);
-  const getAvatarConfig = globalStore(state => state.getAvatarConfig);
-  const [botIcon, setBotIcon] = useState<{ name?: string; value?: string }>({});
-  const [botColor, setBotColor] = useState('');
-
-  useEffect(() => {
-    getAvatarConfig();
-  }, []);
-  useEffect(() => {
-    !modelId &&
-      avatarIcon.length > 0 &&
-      avatarIcon[0] &&
-      setBotIcon(avatarIcon[0]);
-    !modelId &&
-      avatarColor.length > 0 &&
-      setBotColor(avatarColor[0]?.name || '');
-  }, [avatarIcon, avatarColor, modelId]);
-
-  return {
-    avatarIcon,
-    avatarColor,
-    botIcon,
-    setBotIcon,
-    botColor,
-    setBotColor,
   };
 };
 
@@ -1381,8 +911,7 @@ const updateCategoryStates = (
 
 const updateBasicInfo = (
   data: ModelInfo,
-  formState: ReturnType<typeof useModelForm>,
-  avatarState: ReturnType<typeof useModelAvatar>
+  formState: ReturnType<typeof useModelForm>
 ): void => {
   formState.setModelInfo({
     modelName: data?.name || '',
@@ -1391,13 +920,10 @@ const updateBasicInfo = (
     apiKEY: data?.apiKey || '',
     domain: data?.domain || '',
     provider: normalizeModelProvider(data?.provider),
-    isThink: data?.isThink ?? false,
-    multiMode: data?.multiMode ?? false,
+    authMode: data.authMode ?? 'api_key',
   });
   formState.beforeModelKeys.current = data?.apiKey || '';
-  avatarState.setBotIcon({ name: data?.address || '', value: data?.icon });
-  avatarState.setBotColor(data?.color || '');
-  formState.setTags(data?.tags || []);
+  formState.setTags(data.tag ?? data.tags ?? []);
 };
 
 const updateModelParams = (
@@ -1419,115 +945,22 @@ const useCreateModal = (
   modelId?: string,
   categoryTree?: CategoryNode[],
   initialProvider?: ModelProviderType | string,
-  initialEndpoint?: string,
-  hideLocalModel = false
+  initialEndpoint?: string
 ): ReturnType<typeof useModelForm> &
-  ReturnType<typeof useModelAvatar> &
   ReturnType<typeof useModelParams> &
   ReturnType<typeof useModelCategories> & {
     modalRef: React.RefObject<HTMLDivElement>;
-    showModal: boolean;
-    setShowModal: (show: boolean) => void;
-    modelCreateType: ModelCreateType;
-    setModelCreateType: (type: ModelCreateType) => void;
-    selectedLocalModel: string;
-    setSelectedLocalModel: (model: string) => void;
     detailLoading: boolean;
     detailError: string;
     reloadDetail: () => void;
-    acceleratorCount: number;
-    setAcceleratorCount: (count: number) => void;
   } => {
   const modalRef = useRef<HTMLDivElement>(null);
-  const [showModal, setShowModal] = useState(false);
   const [detailLoading, setDetailLoading] = useState(Boolean(modelId));
   const [detailError, setDetailError] = useState('');
   const [detailRevision, setDetailRevision] = useState(0);
-  const [modelCreateType, setModelCreateType] = useState<ModelCreateType>(
-    hideLocalModel ? ModelCreateType.THIRD_PARTY : ModelCreateType.THIRD_PARTY
-  );
-  const [selectedLocalModel, setSelectedLocalModel] = useState<string>('');
-  const [acceleratorCount, setAcceleratorCount] = useState<number>(1);
-
   const formState = useModelForm();
-  const avatarState = useModelAvatar(modelId);
   const paramsState = useModelParams(modalRef);
   const categoryState = useModelCategories(categoryTree);
-
-  // 重置表单数据函数
-  const resetFormData = useCallback((): void => {
-    // 重置基本信息
-    formState.setModelInfo({
-      modelName: '',
-      modelDesc: '',
-      interfaceAddress: initialEndpoint || '',
-      apiKEY: '',
-      domain: '',
-      provider: mapProviderToVendor(initialProvider),
-      isThink: false,
-    });
-    formState.setTags([]);
-    formState.beforeModelKeys.current = '';
-
-    // 重置头像和颜色为默认值
-    if (avatarState.avatarIcon.length > 0 && avatarState.avatarIcon[0]) {
-      avatarState.setBotIcon(avatarState.avatarIcon[0]);
-    }
-    if (avatarState.avatarColor.length > 0) {
-      avatarState.setBotColor(avatarState.avatarColor[0]?.name || '');
-    }
-
-    // 重置模型参数为默认值
-    const { t } = formState;
-    paramsState.setModelParams([
-      {
-        id: uuid(),
-        key: 'temperature',
-        name: t('model.temperatureDescription'),
-        fieldType: 'float',
-        precision: 1,
-        min: 0,
-        max: 2,
-        required: false,
-        default: 1,
-        standard: true,
-        constraintType: 'range',
-        constraintContent: [],
-        initialValue: 1,
-      },
-    ]);
-
-    // 重置分类相关状态
-    categoryState.setModelTypes([]);
-    categoryState.setModelTypeOtherText('');
-    categoryState.setLanguageSystemId(undefined);
-    categoryState.setContextLengthSystemId(undefined);
-    categoryState.setModelScenes([]);
-    categoryState.setModelSceneOtherText('');
-
-    // 重置本地模型相关状态
-    setSelectedLocalModel('');
-    setAcceleratorCount(1);
-  }, [
-    formState,
-    avatarState,
-    paramsState,
-    categoryState,
-    initialProvider,
-    initialEndpoint,
-  ]);
-
-  // 切换模型类型并重置表单数据
-  const handleModelCreateTypeChange = useCallback(
-    (type: ModelCreateType): void => {
-      setModelCreateType(type);
-      // 只在非编辑模式下重置表单数据
-      if (!modelId) {
-        resetFormData();
-      }
-    },
-    [modelId, resetFormData]
-  );
 
   // 编辑模式数据加载
   useEffect(() => {
@@ -1537,7 +970,6 @@ const useCreateModal = (
         interfaceAddress:
           initialEndpoint || formState.modelInfo.interfaceAddress,
         provider: mapProviderToVendor(initialProvider),
-        isThink: formState.modelInfo.isThink ?? false,
       });
     }
   }, [initialProvider, initialEndpoint, modelId]);
@@ -1554,12 +986,8 @@ const useCreateModal = (
         .then(data => {
           if (!active) return;
           updateCategoryStates(data, categoryState);
-          updateBasicInfo(data, formState, avatarState);
+          updateBasicInfo(data, formState);
           updateModelParams(data, paramsState);
-          setModelCreateType(data.type);
-          if (data.type === ModelCreateType.LOCAL) {
-            setSelectedLocalModel(data.domain || '');
-          }
         })
         .catch((error: unknown) => {
           if (active)
@@ -1581,16 +1009,7 @@ const useCreateModal = (
     detailError,
     reloadDetail: (): void => setDetailRevision(value => value + 1),
     modalRef,
-    showModal,
-    setShowModal,
-    modelCreateType,
-    setModelCreateType: handleModelCreateTypeChange,
-    selectedLocalModel,
-    setSelectedLocalModel,
-    acceleratorCount,
-    setAcceleratorCount,
     ...formState,
-    ...avatarState,
     ...paramsState,
     ...categoryState,
   };
@@ -1634,27 +1053,16 @@ export function CreateModal({
   initialProvider,
   initialEndpoint,
   lockProvider = false,
-  hideLocalModel = false,
   showCategoryForm = true,
 }: CreateModalProps): JSX.Element {
   const modalState = useCreateModal(
     modelId,
     categoryTree,
     initialProvider,
-    initialEndpoint,
-    hideLocalModel
+    initialEndpoint
   );
   const { t } = useTranslation();
-  const isEditMode = !!modelId;
-  const currentProvider = normalizeModelProvider(
-    modalState.modelInfo?.provider
-  );
-  const modalTitle =
-    modalState.modelCreateType === ModelCreateType.THIRD_PARTY
-      ? t('model.addProviderModel', {
-          provider: getModelProviderLabel(currentProvider),
-        })
-      : t('model.selectLocalModel');
+  const modalTitle = t(modelId ? 'model.editModel' : 'model.addModel');
   const handleOk = (): void => {
     if (
       modalState.loading ||
@@ -1662,52 +1070,28 @@ export function CreateModal({
       modalState.detailError
     )
       return;
-    if (modalState.modelCreateType === ModelCreateType.LOCAL) {
-      handleLocalModelSubmit({
-        selectedLocalModel: modalState.selectedLocalModel,
-        modelInfo: modalState.modelInfo,
-        botIcon: modalState.botIcon,
-        botColor: modalState.botColor,
-        acceleratorCount: modalState.acceleratorCount,
-        modelParams: modalState.modelParams,
-        modelTypes: modalState.modelTypes,
-        modelTypeOtherText: modalState.modelTypeOtherText,
-        languageSystemId: modalState.languageSystemId,
-        contextLengthSystemId: modalState.contextLengthSystemId,
-        modelScenes: modalState.modelScenes,
-        modelSceneOtherText: modalState.modelSceneOtherText,
-        categoryTree,
-        modelId,
-        setLoading: modalState.setLoading,
-        setCreateModal,
-        getModels,
-      });
-    } else {
-      handleSubmitForm({
-        modelParams: modalState.modelParams,
-        modelInfo: modalState.modelInfo,
-        tags: modalState.tags,
-        botIcon: modalState.botIcon,
-        botColor: modalState.botColor,
-        modelId,
-        beforeModelKeys: modalState.beforeModelKeys.current,
-        modelTypes: modalState.modelTypes,
-        modelTypeOtherText: modalState.modelTypeOtherText,
-        languageSystemId: modalState.languageSystemId,
-        contextLengthSystemId: modalState.contextLengthSystemId,
-        modelScenes: modalState.modelScenes,
-        modelSceneOtherText: modalState.modelSceneOtherText,
-        categoryTree,
-        setLoading: modalState.setLoading,
-        setCreateModal,
-        getModels,
-      });
-    }
+    handleSubmitForm({
+      modelParams: modalState.modelParams,
+      modelInfo: modalState.modelInfo,
+      tags: modalState.tags,
+      modelId,
+      beforeModelKeys: modalState.beforeModelKeys.current,
+      modelTypes: modalState.modelTypes,
+      modelTypeOtherText: modalState.modelTypeOtherText,
+      languageSystemId: modalState.languageSystemId,
+      contextLengthSystemId: modalState.contextLengthSystemId,
+      modelScenes: modalState.modelScenes,
+      modelSceneOtherText: modalState.modelSceneOtherText,
+      categoryTree,
+      setLoading: modalState.setLoading,
+      setCreateModal,
+      getModels,
+    });
   };
   return (
     <Modal
       open
-      title={isEditMode ? `编辑 · ${modalTitle}` : modalTitle}
+      title={modalTitle}
       width={880}
       footer={null}
       maskClosable={false}
@@ -1715,17 +1099,6 @@ export function CreateModal({
       closable={!modalState.loading}
       onCancel={() => setCreateModal(false)}
     >
-      {modalState.showModal && (
-        <MoreIcons
-          icons={modalState.avatarIcon}
-          colors={modalState.avatarColor}
-          botIcon={modalState.botIcon}
-          setBotIcon={modalState.setBotIcon}
-          botColor={modalState.botColor}
-          setBotColor={modalState.setBotColor}
-          setShowModal={modalState.setShowModal}
-        />
-      )}
       <div className="text-sm" onClick={e => e.stopPropagation()}>
         {modalState.detailError && (
           <Alert
@@ -1751,79 +1124,64 @@ export function CreateModal({
           }}
           ref={modalState.modalRef}
         >
-          {!hideLocalModel && (
-            <Segmented
-              aria-label="模型接入方式"
-              disabled={isEditMode || modalState.loading}
-              value={modalState.modelCreateType}
-              options={[
-                {
-                  label: t('model.addThirdPartyModel'),
-                  value: ModelCreateType.THIRD_PARTY,
-                },
-                {
-                  label: t('model.selectLocalModel'),
-                  value: ModelCreateType.LOCAL,
-                },
-              ]}
-              onChange={value =>
-                modalState.setModelCreateType(value as ModelCreateType)
-              }
-            />
-          )}
-
-          {modalState.modelCreateType === ModelCreateType.LOCAL && (
-            <SelectLocalModel
-              selectedModel={modalState.selectedLocalModel}
-              onModelChange={modalState.setSelectedLocalModel}
-            />
-          )}
           <ModelBasicForm
             modelInfo={modalState.modelInfo}
             setModelInfo={modalState.setModelInfo}
-            botIcon={modalState.botIcon}
-            botColor={modalState.botColor}
-            setShowModal={modalState.setShowModal}
-            modelCreateType={modalState.modelCreateType}
             lockProvider={lockProvider}
             modelId={modelId}
             busy={modalState.loading || modalState.detailLoading}
           />
-          {showCategoryForm && (
-            <ModelCategoryForm
-              modelTypes={modalState.modelTypes}
-              handleTypeChange={modalState.handleTypeChange}
-              categoryOptions={modalState.categoryOptions}
-              hasOtherSelected={modalState.hasOtherSelected}
-              modelTypeOtherText={modalState.modelTypeOtherText}
-              setModelTypeOtherText={modalState.setModelTypeOtherText}
-              languageSystemId={modalState.languageSystemId}
-              setLanguageSystemId={modalState.setLanguageSystemId}
-              languageSupportOptions={modalState.languageSupportOptions}
-              contextLengthSystemId={modalState.contextLengthSystemId}
-              setContextLengthSystemId={modalState.setContextLengthSystemId}
-              contextLengthOptions={modalState.contextLengthOptions}
-              modelScenes={modalState.modelScenes}
-              handleSceneChange={modalState.handleSceneChange}
-              sceneOptions={modalState.sceneOptions}
-              hasSceneOtherSelected={modalState.hasSceneOtherSelected}
-              modelSceneOtherText={modalState.modelSceneOtherText}
-              setModelSceneOtherText={modalState.setModelSceneOtherText}
-            />
-          )}
-          {modalState.modelCreateType === ModelCreateType.LOCAL && (
-            <PerformanceConfiguration
-              acceleratorCount={modalState.acceleratorCount}
-              onAcceleratorCountChange={value =>
-                modalState.setAcceleratorCount(value ?? 0)
-              }
-            />
-          )}
-          <ModelParametersSection
-            handleAddData={modalState.handleAddData}
-            modelParams={modalState.modelParams}
-            setModelParams={modalState.setModelParams}
-          />
+          <details>
+            <summary className="cursor-pointer text-sm">
+              {t('model.moreSettings')}
+            </summary>
+            <div className="flex flex-col gap-6 pt-4">
+              <div className="flex flex-col gap-2 text-sm">
+                <label htmlFor="model-description">
+                  {t('model.modelDescription')}
+                </label>
+                <TextArea
+                  id="model-description"
+                  maxLength={1024}
+                  showCount
+                  value={modalState.modelInfo.modelDesc}
+                  onChange={event =>
+                    modalState.setModelInfo({
+                      ...modalState.modelInfo,
+                      modelDesc: event.target.value,
+                    })
+                  }
+                />
+              </div>
+              {showCategoryForm && (
+                <ModelCategoryForm
+                  modelTypes={modalState.modelTypes}
+                  handleTypeChange={modalState.handleTypeChange}
+                  categoryOptions={modalState.categoryOptions}
+                  hasOtherSelected={modalState.hasOtherSelected}
+                  modelTypeOtherText={modalState.modelTypeOtherText}
+                  setModelTypeOtherText={modalState.setModelTypeOtherText}
+                  languageSystemId={modalState.languageSystemId}
+                  setLanguageSystemId={modalState.setLanguageSystemId}
+                  languageSupportOptions={modalState.languageSupportOptions}
+                  contextLengthSystemId={modalState.contextLengthSystemId}
+                  setContextLengthSystemId={modalState.setContextLengthSystemId}
+                  contextLengthOptions={modalState.contextLengthOptions}
+                  modelScenes={modalState.modelScenes}
+                  handleSceneChange={modalState.handleSceneChange}
+                  sceneOptions={modalState.sceneOptions}
+                  hasSceneOtherSelected={modalState.hasSceneOtherSelected}
+                  modelSceneOtherText={modalState.modelSceneOtherText}
+                  setModelSceneOtherText={modalState.setModelSceneOtherText}
+                />
+              )}
+              <ModelParametersSection
+                handleAddData={modalState.handleAddData}
+                modelParams={modalState.modelParams}
+                setModelParams={modalState.setModelParams}
+              />
+            </div>
+          </details>
         </div>
         <div className="flex flex-row-reverse flex-wrap gap-3 mt-7">
           <Button
@@ -1834,16 +1192,13 @@ export function CreateModal({
             disabled={
               modalState.detailLoading ||
               Boolean(modalState.detailError) ||
-              !modalState.modelInfo?.modelName ||
-              !modalState.modelInfo?.modelDesc ||
-              (modalState.modelCreateType === ModelCreateType.THIRD_PARTY &&
-                (!modalState.modelInfo?.interfaceAddress ||
-                  !modalState.modelInfo?.apiKEY)) ||
-              (modalState.modelCreateType === ModelCreateType.LOCAL &&
-                !modalState.selectedLocalModel)
+              !modalState.modelInfo.domain.trim() ||
+              !modalState.modelInfo.interfaceAddress.trim() ||
+              (modalState.modelInfo.authMode === 'api_key' &&
+                !modalState.modelInfo.apiKEY.trim())
             }
           >
-            {modalState.t('common.submit')}
+            {modalState.t('model.verifyAndSave')}
           </Button>
           <Button
             type="text"

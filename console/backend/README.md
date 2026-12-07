@@ -87,7 +87,9 @@ Compose 使用主 `docker/astronAgent/docker-compose.yaml`。RPA 资源管理和
 
 迁移接管原空间/资源表和主键，不重新编号，不修改原 UID、不重建已有表或清理对象桶。原数据库中的 Agent、工作流、发布定义与资源归属保持不变。空间删除不级联删除这些定义。数据库操作须继续指向原 `db_info.db_id` 对应的 core 数据库；MinIO 对象保持原 key/bucket。
 
-资源服务沿用 `KNOWLEDGE_URL`、`TOOL_URL`、`SPARK_DB_URL`、`SPARK_DB_TYPE`、`LOCAL_MODEL_URL`、`RPA_URL`、`MAAS_APP_ID`/`TENANT_ID` 配置。MinIO 沿用 `OSS_ENDPOINT`、`OSS_REMOTE_ENDPOINT`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`、`OSS_BUCKET_CONSOLE`；凭据支持 `_FILE`。MCP 外部目录、授权及短链服务分别由 `RESOURCE_MCP_CATALOG_URL`、`RESOURCE_MCP_AUTH_URL`、`RESOURCE_MCP_SHORT_URL` 明确指定，未配置时相关调用返回不可用，不返回模拟结果。
+升级会永久删除旧部署管理入口创建的本地模型（个人模型表 `type=2`）。仍引用这些模型的 Agent 或工作流需选择新的模型并重新发布。已有 HTTP 推理服务可在模型管理中按协议添加。
+
+资源服务沿用 `KNOWLEDGE_URL`、`TOOL_URL`、`SPARK_DB_URL`、`SPARK_DB_TYPE`、`RPA_URL`、`MAAS_APP_ID`/`TENANT_ID` 配置。MinIO 沿用 `OSS_ENDPOINT`、`OSS_REMOTE_ENDPOINT`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`、`OSS_BUCKET_CONSOLE`；凭据支持 `_FILE`。MCP 外部目录、授权及短链服务分别由 `RESOURCE_MCP_CATALOG_URL`、`RESOURCE_MCP_AUTH_URL`、`RESOURCE_MCP_SHORT_URL` 明确指定，未配置时相关调用返回不可用，不返回模拟结果。
 
 工具页的内置目录经 Link 读取 AI Tools 当前注册的 OpenAPI 能力，不回放历史 SQL 种子。`GET /resources/tools/catalog` 返回目录；`POST /resources/tools/catalog/{id}/install` 将该能力接入当前授权空间，生成普通 HTTP 工具及版本。接入后可从 Agent 和工作流选择；草稿不进入执行目录。Link 默认使用 `http://core-aitools:18668`，独立部署可设置其 `AITOOLS_BASE_URL`。目录的 `configured` 仅表示平台账号凭据已配置，`health: unknown` 表示尚未通过真实调用验证；厂商授权和服务状态以测试调用结果为准。已废弃且未注册的 API 不进入目录。
 

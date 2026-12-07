@@ -42,6 +42,7 @@ class WorkflowAgentRunnerBuilder(BaseApiBuilder):
                 base_url=self.inputs.model_config_inputs.api,
                 provider=self.inputs.model_config_inputs.provider,
                 api_key=self.inputs.model_config_inputs.api_key,
+                auth_mode=self.inputs.model_config_inputs.auth_mode,
             )
 
             try:

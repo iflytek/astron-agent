@@ -486,3 +486,97 @@ async def test_trace_is_one_child_generation_and_closes_across_tasks(
         assert model.closed
     finally:
         provider.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_anonymous_model_omits_credentials_on_the_sdk_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import MagicMock
+
+    from agent.service.builder.base_builder import BaseApiBuilder
+    from common.otlp.trace.span import Span
+
+    monkeypatch.setenv("OPENAI_API_KEY", "ambient-api-secret")
+    monkeypatch.setenv("OPENAI_ADMIN_KEY", "ambient-admin-secret")
+    monkeypatch.setenv("OPENAI_ORG_ID", "ambient-org")
+    monkeypatch.setenv("OPENAI_PROJECT_ID", "ambient-project")
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "x-custom-key: ambient-custom-secret")
+    config = request_body()["model_config"]
+    config.update(api_key="", auth_mode="none")
+    inputs = LLMCompletionInputs.model_validate(request_body(model_config=config))
+
+    calls = []
+
+    def receive(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        assert set(request.headers) == {
+            "host",
+            "x-stainless-raw-response",
+            "content-length",
+            "content-type",
+            "accept",
+        }
+        assert request.url == "https://models.example/v1/chat/completions"
+        assert json.loads(request.content)["model"] == config["domain"]
+        return httpx.Response(
+            200,
+            json={
+                "id": "sample",
+                "object": "chat.completion",
+                "created": 1,
+                "model": config["domain"],
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "ok"},
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+        )
+
+    async def unexpected_maas(*args: Any) -> str:
+        pytest.fail("An explicitly anonymous model looked up an application credential")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(receive))
+    monkeypatch.setattr(
+        BaseApiBuilder, "_create_http_client", lambda *args, **kwargs: client
+    )
+    monkeypatch.setattr(BaseApiBuilder, "query_maas_sk", unexpected_maas)
+    builder = BaseApiBuilder(app_id="test", span=MagicMock(spec=Span))
+    model = await builder.create_model(
+        app_id="test",
+        model_name=config["domain"],
+        base_url=config["api"],
+        provider=config["provider"],
+        auth_mode=inputs.model_config_inputs.auth_mode,
+    )
+    try:
+        assert (await model.model.ainvoke("test")).content == "ok"
+        assert len(calls) == 1
+    finally:
+        await model.aclose()
+
+
+@pytest.mark.parametrize(
+    "provider,key,mode",
+    [
+        ("google", "", "none"),
+        ("anthropic", "", "none"),
+        ("openai", "stale", "none"),
+        ("openai", "", "api_key"),
+        ("openai", "", "unknown"),
+    ],
+)
+def test_reject_invalid_model_auth(provider: str, key: str, mode: str) -> None:
+    from agent.api.schemas.workflow_agent_inputs import (
+        CustomCompletionModelConfigInputs,
+    )
+
+    config = request_body()["model_config"]
+    config.update(provider=provider, auth_mode=mode, api_key=key)
+    with pytest.raises(ValidationError):
+        LLMCompletionInputs.model_validate(request_body(model_config=config))
+    with pytest.raises(ValidationError):
+        CustomCompletionModelConfigInputs.model_validate(config)

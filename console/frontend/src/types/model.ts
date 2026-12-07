@@ -44,11 +44,7 @@ export enum LLMSource {
   OFFICIAL = 1, // 官方模型
 }
 
-// 模型类型枚举
-export enum ModelCreateType {
-  THIRD_PARTY = 1, // 第三方模型
-  LOCAL = 2, // 本地模型
-}
+export type ModelAuthMode = 'api_key' | 'none';
 
 export enum ModelProviderType {
   OPENAI = 'openai',
@@ -61,12 +57,6 @@ export enum ModelProviderType {
   MOONSHOT = 'moonshot',
   CHATGPT = 'chatgpt',
   DOUBAO = 'doubao',
-}
-
-export enum LocalModelStatus {
-  RUNNING = 1, // 运行中
-  PENDING = 2, // 待发布
-  FAILED = 3, // 发布失败
 }
 
 // 模型操作类型
@@ -127,7 +117,7 @@ export interface ModelInfo {
   serverId: string;
   domain: string;
   patchId: string;
-  type: ModelCreateType;
+  authMode?: ModelAuthMode;
   config: string; // JSON 字符串，解析后为 ModelConfigParam[]
   source: number;
   url: string;
@@ -135,7 +125,6 @@ export interface ModelInfo {
   licChannel: string;
   llmSource: LLMSource;
   llmId: number;
-  status: LocalModelStatus;
   info: string | null;
   icon: string;
   tag: string[];
@@ -156,7 +145,6 @@ export interface ModelInfo {
   shelfStatus: ShelfStatus;
   shelfOffTime: string | null;
   tags?: string[];
-  acceleratorCount: number;
 }
 
 // 模型列表响应数据
@@ -195,14 +183,12 @@ export interface ModelFormData {
   sceneCustom?: CategoryNode[];
   pid?: number;
   customName?: string;
-  isThink?: boolean;
-  multiMode?: boolean;
+  authMode: ModelAuthMode;
 }
 
 // 模型卡片组件属性
 export interface ModelCardProps {
   model: ModelInfo;
-  filterType?: number;
   onEdit?: (model: ModelInfo) => void;
   onDelete?: (model: ModelInfo) => void;
   onToggleShelf?: (model: ModelInfo) => void;
@@ -212,7 +198,6 @@ export interface ModelCardProps {
 export interface ModelCardListProps {
   models: ModelInfo[];
   showCreateCard?: boolean;
-  filterType?: number;
   loading?: boolean;
   onCreateModel?: () => void;
   onEditModel?: (model: ModelInfo) => void;
@@ -315,11 +300,12 @@ export interface ConfigObject {
 // 模型创建参数
 export interface ModelCreateParams {
   endpoint: string; // 接口地址
-  apiKey: string; // API密钥
+  apiKey?: string; // API密钥
   modelName: string; // 模型名称
   description: string; // 模型描述
   tag: string[]; // 标签
-  icon: string; // 图标
+  provider?: string;
+  authMode: ModelAuthMode;
   domain: string; // 模型的model_id
   config?: ConfigObject[]; // 模型配置参数
   id?: number; // 更新模型的时候必传
@@ -350,25 +336,4 @@ export interface ModelUsageData {
   Total: number;
   L1: number;
   L2: number;
-}
-
-// 本地模型文件信息
-export interface LocalModelFile {
-  modelName: string; // 模型的domain，在新增版本模型的时候此参数赋值给domain
-  modelPath: string; // 此字段为debug方便，前端不展示
-}
-
-// 本地模型创建/编辑参数
-export interface LocalModelParams {
-  modelName: string; // 模型名称
-  domain: string; // 模型domain
-  description: string; // 模型描述
-  icon: string; // 图标
-  color: string; // 颜色
-  id?: number; // 编辑时必传
-  modelCategoryReq?: ModelCategoryReq; // 模型分类请求参数
-  acceleratorCount: number; // 加速器数量
-  modelPath: string; // 模型路径
-  config?: ConfigObject[]; // 模型配置参数
-  multiMode?: boolean; // 是否具备多模态能力
 }

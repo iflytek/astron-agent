@@ -64,6 +64,13 @@ async def test_console_node_uses_only_authorized_fixed_runtime(
         ParamKey.ConsoleContext, {"run_id": "run", "root_id": "root"}
     )
     payload = {
+        "model_config": {
+            "provider": "openai",
+            "domain": "self-hosted",
+            "api": "http://models/v1",
+            "api_key": "",
+            "auth_mode": "none",
+        },
         "meta_data": {"agent_id": "9", "version_id": "fixed"},
         "messages": [{"role": "user", "content": "current"}],
     }

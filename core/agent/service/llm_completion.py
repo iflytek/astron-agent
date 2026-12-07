@@ -110,13 +110,16 @@ class LLMCompletion:
             )
             return
         handle: ModelHandle | None = None
-        client = httpx.AsyncClient(timeout=self.inputs.timeout)
+        client = httpx.AsyncClient(
+            timeout=self.inputs.timeout, trust_env=config.auth_mode != "none"
+        )
         try:
             handle = await create_provider_model(
                 model_name=config.domain,
                 base_url=config.api,
                 provider=config.provider,
                 api_key=config.api_key,
+                auth_mode=config.auth_mode,
                 http_client=client,
                 parameters=self.inputs.parameters.model_dump(exclude_none=True),
                 timeout=self.inputs.timeout,

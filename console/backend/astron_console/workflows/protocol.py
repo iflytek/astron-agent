@@ -4,7 +4,13 @@ import copy
 
 from django.core.exceptions import PermissionDenied, ValidationError
 
-from astron_console.agents.resource_resolution import repo_query, scoped, select, tool_query
+from astron_console.agents.resource_resolution import (
+    repo_query,
+    scoped,
+    select,
+    select_model,
+    tool_query,
+)
 from astron_console.knowledge.models import Database, Document
 from astron_console.resources.clients import normalize_provider
 from astron_console.resources.common import parsed
@@ -176,7 +182,7 @@ def authorized_params(node, workflow, scope, *, use_configured_sandbox=False):
         or (kind == "question-answer" and params.get("directAnswer", {}).get("handleResponse"))
         or (kind != "agent" and params.get("modelId"))
     ):
-        model = select(
+        model = select_model(
             scoped(
                 Model.objects.filter(is_deleted=False, enable=True),
                 scope,
@@ -184,7 +190,9 @@ def authorized_params(node, workflow, scope, *, use_configured_sandbox=False):
             ),
             params.get("modelId"),
         )
-        if not model.url or not model.api_key:
+        if kind == "knowledge-pro-base" and model.auth_mode == "none":
+            raise ValidationError("知识库 Pro 节点需要带凭据的模型，请重新选择模型")
+        if not model.url or not model.credentials_ready:
             raise ValidationError("节点模型未配置")
         params.update(
             modelId=model.pk,

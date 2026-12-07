@@ -3,7 +3,7 @@
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models import Q
 
-from astron_console.http import api_endpoint
+from astron_console.http import ModelSelectionRequired, api_endpoint
 from astron_console.knowledge import storage
 from astron_console.knowledge.models import Document, Repo, SkillFile
 from astron_console.knowledge.skill_packages import (
@@ -55,6 +55,15 @@ def select(query, value, *keys, remote=None):
         # Missing and unauthorized references share the same public failure.
         raise PermissionDenied("资源不存在或未授权")
     return row
+
+
+def select_model(query, model_id):
+    if model_id in (None, "", 0):
+        raise ModelSelectionRequired
+    try:
+        return select(query, model_id)
+    except PermissionDenied:
+        raise ModelSelectionRequired from None
 
 
 def tool_query(scope):
@@ -128,9 +137,9 @@ def resolve_resources(scope, definition, *, runtime=True, check_ready=False):
     model = None
     if model_id not in (None, "", 0):
         query = scoped(Model.objects.filter(is_deleted=False), scope, "ModelController_list_POST")
-        model = select(query, model_id)
+        model = select_model(query, model_id)
         if require_ready:
-            if not model.enable or not model.api_key or not model.url:
+            if not model.enable or not model.credentials_ready or not model.url:
                 raise ValidationError("模型未启用或配置不完整")
             provider = normalize_provider(model.provider)
     elif require_ready:
@@ -241,7 +250,8 @@ def resolve_resources(scope, definition, *, runtime=True, check_ready=False):
             "provider": provider,
             "domain": model.domain,
             "api": model.url,
-            "api_key": model.api_key,
+            "api_key": model.api_key or "",
+            **({"auth_mode": "none"} if model.auth_mode == "none" else {}),
         },
         "plugin": plugin,
         "sandbox": agent_sandbox_selection(scope),

@@ -1,0 +1,188 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import React from 'react';
+import * as jsxRuntime from 'react/jsx-runtime';
+import { act, create } from 'react-test-renderer';
+import ts from 'typescript';
+
+function load(file, dependencies) {
+  const source = readFileSync(
+    new URL('../src/' + file, import.meta.url),
+    'utf8'
+  );
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2020,
+      jsx: ts.JsxEmit.ReactJSX,
+      esModuleInterop: true,
+    },
+  });
+  const exports = {};
+  new Function('require', 'exports', outputText)(
+    name =>
+      ({ react: React, 'react/jsx-runtime': jsxRuntime, ...dependencies })[
+        name
+      ] ?? {},
+    exports
+  );
+  return exports;
+}
+
+let portId = 0;
+const ports = load('components/workflow/nodes/model-ports.ts', {
+  uuid: { v4: () => 'generated-' + ++portId },
+});
+
+test('capability changes preserve bound port IDs, position and values even for legacy names', () => {
+  const text = {
+    id: 'plain',
+    name: 'query',
+    schema: { value: { type: 'literal', content: 'keep me' } },
+  };
+  const image = {
+    id: 'old-image',
+    name: 'SYSTEM_IMAGE',
+    schema: {
+      value: { type: 'ref', content: { nodeId: 'upstream', id: 'file' } },
+    },
+  };
+  const reasoning = {
+    id: 'old-reasoning',
+    name: 'REASONING_CONTENT',
+    schema: { type: 'string' },
+  };
+  const data = { inputs: [text, image], outputs: [reasoning] };
+  const before = structuredClone(data);
+  for (const selected of [
+    { multiMode: true, isThink: true },
+    { multiMode: false, isThink: false },
+    {},
+  ]) {
+    ports.applyModelPorts(data, selected, 'reason');
+    assert.deepEqual(data, before);
+  }
+});
+
+test('only explicit capabilities create new model ports and switching models is idempotent', () => {
+  const data = { inputs: [{ id: 'old', name: 'query' }], outputs: [] };
+  for (const serviceId of ['image_understanding', 'xdeepseekr1']) {
+    ports.applyModelPorts(data, { serviceId }, 'reason');
+    assert.deepEqual(data, {
+      inputs: [{ id: 'old', name: 'query' }],
+      outputs: [],
+    });
+  }
+  ports.applyModelPorts(data, { multiMode: true, isThink: true }, 'reason');
+  const before = structuredClone(data);
+  assert.deepEqual(
+    data.inputs.map(item => item.name),
+    ['SYSTEM_IMAGE', 'query']
+  );
+  assert.equal(data.outputs[0].name, 'REASONING_CONTENT');
+  ports.applyModelPorts(data, { multiMode: true, isThink: true }, 'reason');
+  assert.deepEqual(data, before);
+});
+
+test('agent retains missing model ID during load/failure and asks for reselection after a successful list', () => {
+  const Picker = load('pages/agents/agent-model-picker.tsx', {
+    antd: { Select: 'select' },
+  }).default;
+  const changes = [];
+  const props = {
+    modelId: 22,
+    modelName: 'former',
+    busy: false,
+    onChange: value => changes.push(value),
+  };
+  let tree;
+  function render(extra) {
+    const element = React.createElement(Picker, { ...props, ...extra });
+    act(() => {
+      if (tree) tree.update(element);
+      else tree = create(element);
+    });
+    return tree.root.findByType('select').props;
+  }
+  for (const loading of [true, false]) {
+    assert.equal(render({ loading }).value, 22);
+    assert.equal(tree.root.findAllByProps({ role: 'alert' }).length, 0);
+  }
+  const choice = render({
+    loading: false,
+    models: [{ id: 23, name: 'replacement' }],
+  });
+  assert.equal(choice.options[0].disabled, true);
+  assert.equal(choice.value, 22);
+  assert.match(
+    tree.root.findByProps({ role: 'alert' }).children.join(''),
+    /重新选择/
+  );
+  assert.deepEqual(changes, []);
+  act(() => choice.onChange(23));
+  assert.deepEqual(changes, [23]);
+  act(() => tree.unmount());
+});
+
+test('workflow picker keeps the stored reference and distinguishes loading, failed and ready catalogs', () => {
+  const nodeParam = { llmId: 44, modelName: 'former' };
+  const candidates = [{ id: 22, llmId: 44, name: 'different', tag: [] }];
+  const calls = [];
+  const store = {
+    currentFlow: { appId: 'app' },
+    setModels: id => calls.push(id),
+    getCurrentStore: () => () => () => {},
+  };
+  function Select(props) {
+    return React.createElement('select', props);
+  }
+  Select.Option = 'option';
+  const Picker = load(
+    'components/workflow/nodes/components/model-select/index.tsx',
+    {
+      ahooks: { useMemoizedFn: fn => fn },
+      'react-i18next': { useTranslation: () => ({ t: key => key }) },
+      antd: { Button: 'button', Tooltip: 'aside' },
+      '../../model-ports': ports,
+      '../../model-avatar': { workflowModelAvatar: () => '' },
+      '@ant-design/icons': { SlidersOutlined: () => null },
+      '@/store/user-store': () => ({}),
+      '@/components/workflow/store/use-flows-manager': selector =>
+        selector(store),
+      '@/components/workflow/hooks/use-node-common': {
+        useNodeCommon: () => ({
+          models: candidates,
+          nodeParam,
+          model: ports.selectedWorkflowModel(candidates, nodeParam.modelId),
+        }),
+      },
+      '@/components/workflow/ui': { FlowSelect: Select },
+    }
+  ).default;
+  let tree;
+  function render(status, appId = 'app') {
+    store.modelCatalog = { appId, status };
+    const element = React.createElement(Picker, {
+      id: 'spark-llm',
+      data: { nodeParam },
+    });
+    act(() => {
+      if (tree)
+        tree.update(React.cloneElement(element, { data: { nodeParam } }));
+      else tree = create(element);
+    });
+    return tree.root.findAllByProps({ role: 'alert' });
+  }
+  assert.equal(render('loading').length, 0);
+  assert.equal(render('ready', 'another-app').length, 0);
+  assert.match(render('error')[0].children[0], /loadFailed/);
+  const retry = tree.root.findAllByType('button').at(-1);
+  act(() => retry.props.onClick());
+  assert.deepEqual(calls, ['app']);
+  assert.match(render('ready')[0].children.join(''), /unavailable/);
+  assert.equal(tree.root.findByType('select').props.value, 'former');
+  assert.equal(nodeParam.modelId, undefined);
+  assert.equal(nodeParam.llmId, 44);
+  act(() => tree.unmount());
+});

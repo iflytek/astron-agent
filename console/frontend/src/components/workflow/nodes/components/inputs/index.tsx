@@ -177,7 +177,9 @@ function RemoveButton({
     useNodeCommon({ id, data });
   if (!allowNoInputParams || canvasesDisabled) return null;
 
-  const isImageParam = item?.customParameterType === 'image_understanding';
+  const isImageParam =
+    item?.customParameterType === 'image_understanding' &&
+    data.nodeParam.multiMode === true;
   return (
     <Tooltip title={isImageParam ? '图片参数不可删除' : '删除参数'}>
       <Button

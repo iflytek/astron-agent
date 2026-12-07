@@ -155,7 +155,6 @@ MAAS_APP_ID = os.environ.get("MAAS_APP_ID") or TENANT_ID
 RESOURCE_APP_ID = MAAS_APP_ID
 RESOURCE_ADMIN_UID = os.environ.get("ADMIN_UID", "9999")
 RESOURCE_TOOL_URL = os.environ.get("TOOL_URL") or "http://127.0.0.1:18888"
-RESOURCE_LOCAL_MODEL_URL = os.environ.get("LOCAL_MODEL_URL") or "http://127.0.0.1:33778"
 RESOURCE_RPA_URL = os.environ.get("RPA_URL") or "https://newapi.iflyrpa.com"
 RESOURCE_RPA_EXEC_URL = os.environ.get("TOOL_RPA_URL") or "http://127.0.0.1:17198"
 RESOURCE_MCP_CATALOG_URL = os.environ.get("RESOURCE_MCP_CATALOG_URL", "")

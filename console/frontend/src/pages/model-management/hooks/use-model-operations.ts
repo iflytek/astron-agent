@@ -26,23 +26,20 @@ export const useModelOperations = (
 } => {
   const { state, actions, modelRequest } = useModelContext();
   const ownedRequest = useRef<AbortController | null>(null);
-  const activeScope = useRef<{ type: ModelType; filter: number } | null>(null);
+  const activeModelType = useRef<ModelType | null>(null);
   useEffect(() => {
-    activeScope.current = { type: modelType, filter: state.filterType };
+    activeModelType.current = modelType;
     return (): void => {
-      activeScope.current = null;
+      activeModelType.current = null;
       ownedRequest.current?.abort();
     };
-  }, [modelType, state.filterType]);
+  }, [modelType]);
 
   // 刷新模型列表
   const refreshModels = useCallback(async (): Promise<void> => {
-    // A completed card action may still hold a callback from an old filter or
+    // A completed card action may still hold a callback from an old tab or
     // an unmounted page. It must not cancel the current initialization.
-    if (
-      activeScope.current?.type !== modelType ||
-      activeScope.current.filter !== state.filterType
-    ) {
+    if (activeModelType.current !== modelType) {
       return;
     }
     modelRequest.current?.abort();
@@ -56,7 +53,7 @@ export const useModelOperations = (
       const records = await getAllModels(
         {
           type: modelType,
-          filter: modelType === 2 ? (state.filterType ?? 0) : 0,
+          filter: 0,
         },
         controller.signal
       );
@@ -83,7 +80,7 @@ export const useModelOperations = (
     } finally {
       if (!controller.signal.aborted) actions.setLoading(false);
     }
-  }, [modelType, state.filterType, actions, modelRequest]);
+  }, [modelType, actions, modelRequest]);
 
   // 快速筛选即将下架的模型
   const handleQuickFilter = useCallback((): void => {

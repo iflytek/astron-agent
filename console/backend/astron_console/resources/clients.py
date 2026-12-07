@@ -57,23 +57,50 @@ def normalize_provider(provider):
     raise ValidationError("不支持的模型协议")
 
 
-def probe_model(provider, endpoint, api_key, domain):
+def anonymous_request(request):
+    # The OpenAI SDK also imports custom headers from the process environment.
+    # A self-hosted endpoint should receive only the headers needed to send JSON.
+    framing = httpx.Request(request.method, request.url, content=request.content)
+    request.headers.clear()
+    request.headers.update(framing.headers)
+    request.headers["Content-Type"] = "application/json"
+    request.headers["Accept"] = "application/json"
+
+
+def probe_model(provider, endpoint, api_key, domain, auth_mode="api_key"):
     """Use vendor SDKs for a real minimal inference before saving credentials."""
     http_url(endpoint)
-    if not api_key or not domain:
-        raise ValidationError("模型名称和 API Key 必填")
+    if not domain or (auth_mode == "api_key" and not api_key):
+        raise ValidationError("请填写模型 ID 和 API Key")
+    if auth_mode not in {"api_key", "none"} or (auth_mode == "none" and provider != "openai"):
+        raise ValidationError("模型协议不支持此鉴权方式")
     parts = urlsplit(endpoint)
     path = parts.path.rstrip("/")
     try:
         if provider == "openai":
-            from openai import OpenAI
+            from openai import OpenAI, omit
 
             if path.endswith("/chat/completions"):
                 path = path[: -len("/chat/completions")]
             base = urlunsplit((parts.scheme, parts.netloc, path, "", ""))
-            with OpenAI(api_key=api_key, base_url=base, timeout=30, max_retries=0) as client:
+            anonymous = auth_mode == "none"
+            options = (
+                {"api_key": "", "admin_api_key": "", "organization": "", "project": ""}
+                if anonymous
+                else {"api_key": api_key}
+            )
+            hooks = {"request": [anonymous_request]} if anonymous else {}
+            with (
+                httpx.Client(follow_redirects=False, event_hooks=hooks) as http_client,
+                OpenAI(
+                    **options, base_url=base, timeout=30, max_retries=0, http_client=http_client
+                ) as client,
+            ):
                 result = client.chat.completions.create(
-                    model=domain, messages=[{"role": "user", "content": "Hi"}], max_tokens=8
+                    model=domain,
+                    messages=[{"role": "user", "content": "Hi"}],
+                    max_tokens=8,
+                    extra_headers={"Authorization": omit} if anonymous else None,
                 )
             if not result.choices:
                 raise UpstreamError("模型返回内容为空")

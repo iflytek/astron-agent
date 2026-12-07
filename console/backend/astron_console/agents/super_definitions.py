@@ -65,7 +65,7 @@ def model_query(scope):
 
 
 def model_availability(model):
-    if not model.enable or not model.api_key or not model.url:
+    if not model.enable or not model.credentials_ready or not model.url:
         return "模型未启用或配置不完整"
     try:
         normalize_provider(model.provider)
@@ -80,7 +80,7 @@ def model_unavailability(scope, model_id):
     try:
         return model_availability(select(model_query(scope), model_id))
     except PermissionDenied:
-        return "模型不存在或当前空间无权访问"
+        return "原模型已移除或无权使用，请重新选择模型"
 
 
 def member_data(agent, scope):

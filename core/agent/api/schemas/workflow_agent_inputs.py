@@ -1,6 +1,7 @@
 from typing import Any, Dict, List, Union
 
-from pydantic import BaseModel, Field, SecretStr, StrictBool
+from common.utils.model_auth import ModelAuthMode, validate_model_auth
+from pydantic import BaseModel, Field, SecretStr, StrictBool, model_validator
 
 from agent.api.schemas.base_inputs import BaseInputs
 
@@ -10,6 +11,13 @@ class CustomCompletionModelConfigInputs(BaseModel):
     api: str
     provider: str = Field(default="")
     api_key: str = Field(default="", repr=False)
+    # An omitted mode preserves MaaS lookup for legacy Agent clients.
+    auth_mode: ModelAuthMode | None = None
+
+    @model_validator(mode="after")
+    def check_credentials(self) -> "CustomCompletionModelConfigInputs":
+        validate_model_auth(self.auth_mode, self.provider, self.api, self.api_key)
+        return self
 
 
 class CustomCompletionInstructionInputs(BaseModel):

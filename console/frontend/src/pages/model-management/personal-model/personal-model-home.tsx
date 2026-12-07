@@ -14,9 +14,7 @@ const PersonalModelContent: React.FC = () => {
   useModelInitializer(2);
   const operations = useModelOperations(2);
   const filters = useModelFilters();
-  const filtered = Boolean(
-    state.searchInput || state.filterType || state.showShelfOnly
-  );
+  const filtered = Boolean(state.searchInput || state.showShelfOnly);
   return (
     <div className={styles.page}>
       <div className={styles.inner}>
@@ -27,8 +25,6 @@ const PersonalModelContent: React.FC = () => {
           setSearchInput={filters.handleSearchInputChange}
           refreshModels={operations.handleQuickFilter}
           onReload={() => void operations.refreshModels()}
-          filterType={state.filterType}
-          setFilterType={filters.handleFilterTypeChange}
           setShowShelfOnly={operations.handleCloseQuickFilter}
         />
         {state.error && (
@@ -51,7 +47,6 @@ const PersonalModelContent: React.FC = () => {
           <ModelCardList
             models={filters.filteredModels}
             keyword={state.searchInput}
-            filterType={state.filterType}
             setModels={operations.setModels}
             refreshModels={operations.refreshModels}
             showShelfOnly={state.showShelfOnly}
@@ -69,7 +64,6 @@ const PersonalModelContent: React.FC = () => {
                 <Button
                   onClick={() => {
                     actions.setSearchInput('');
-                    actions.setFilterType(0);
                     operations.handleCloseQuickFilter();
                   }}
                 >

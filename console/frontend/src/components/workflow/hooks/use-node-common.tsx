@@ -2,6 +2,7 @@ import { workflowNodeIconSource } from '../nodes/node-icon-source';
 import { syncIteratorEndInputs } from '../utils/iterator-outputs';
 import type { CheckboxProps } from 'antd';
 import React, { useCallback, useMemo, useState } from 'react';
+import { selectedWorkflowModel } from '../nodes/model-ports';
 import type { WorkflowNode, WorkflowNodeData } from '../types/domain';
 import { cloneDeep } from 'lodash';
 import { useMemoizedFn } from 'ahooks';
@@ -770,7 +771,9 @@ const useNodeModels = ({
   const extractorParameterModels = useFlowsManager(
     state => state.extractorParameterModels
   );
+  const knowledgeProModels = useFlowsManager(state => state.knowledgeProModels);
   const models = useMemo(() => {
+    if (id?.startsWith('knowledge-pro-base')) return knowledgeProModels;
     if (id?.startsWith('spark-llm')) {
       return sparkLlmModels;
     }
@@ -784,10 +787,18 @@ const useNodeModels = ({
       return extractorParameterModels;
     }
     return [];
-  }, [id, sparkLlmModels, questionAnswerModels]);
-  const model = useMemo(() => {
-    return models?.find(item => item?.llmId === data?.nodeParam?.llmId);
-  }, [data?.nodeParam?.llmId, models]);
+  }, [
+    id,
+    sparkLlmModels,
+    questionAnswerModels,
+    decisionMakingModels,
+    extractorParameterModels,
+    knowledgeProModels,
+  ]);
+  const model = useMemo(
+    () => selectedWorkflowModel(models, data?.nodeParam?.modelId),
+    [models, data?.nodeParam?.modelId]
+  );
   const isThinkModel = useMemo(() => {
     return model?.isThink === true || data?.nodeParam?.isThink === true;
   }, [model?.isThink, data?.nodeParam?.isThink]);

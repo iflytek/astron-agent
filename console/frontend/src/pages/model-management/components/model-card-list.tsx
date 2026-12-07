@@ -13,7 +13,6 @@ interface Props {
   /* 是否展示「新建模型」卡片，默认 false */
   showCreate?: boolean;
   keyword: string;
-  filterType?: number;
   setModels?: (value: ModelInfo[]) => void;
   refreshModels: () => void;
   showShelfOnly: boolean;
@@ -23,7 +22,6 @@ function ModelCardList({
   models,
   showCreate = false,
   keyword,
-  filterType,
   setModels,
   refreshModels,
   showShelfOnly,
@@ -68,7 +66,6 @@ function ModelCardList({
           <ModelCard
             key={model.id}
             model={model}
-            filterType={filterType}
             categoryTree={categoryTree}
             getModels={refreshModels}
             showShelfOnly={showShelfOnly}
@@ -83,7 +80,6 @@ function ModelCardList({
           modelId={modelId?.toString() || ''}
           categoryTree={categoryTree}
           setModels={setModels}
-          filterType={filterType}
         />
       )}
     </div>

@@ -586,6 +586,12 @@ const translation = {
       cancel: '取消',
     },
     modelSelect: {
+      retainedPorts:
+        '已保留原有端口和连线。当前模型未声明对应的图片输入或推理输出能力，请确认节点配置。',
+      loadFailed: '模型列表加载失败。',
+      retry: '重试',
+      unavailable: '原模型已不可用，请重新选择模型。',
+
       answerMode: '回答模式',
       selectMoreModels: '选择更多模型',
       modelThinkingProcess: '模型思考过程',

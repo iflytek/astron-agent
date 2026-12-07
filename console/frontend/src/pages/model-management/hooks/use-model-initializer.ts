@@ -95,7 +95,7 @@ export const useModelInitializer = (
           {
             type: modelType,
             name: '',
-            filter: modelType === 2 ? state.filterType : 0,
+            filter: 0,
           },
           controller.signal
         );
@@ -132,7 +132,7 @@ export const useModelInitializer = (
 
     void loadData();
     return (): void => controller.abort();
-  }, [modelType, state.filterType, actions, modelRequest]);
+  }, [modelType, actions, modelRequest]);
 
   // 从sessionStorage恢复状态（仅官方模型）
   useEffect(() => {

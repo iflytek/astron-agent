@@ -65,6 +65,8 @@ def models(request):
     rows = scoped(
         Model.objects.filter(is_deleted=False, enable=True), scope, "ModelController_list_POST"
     )
+    if request.GET.get("nodeType") == "knowledge-pro-base":
+        rows = rows.exclude(auth_mode="none")
     return {
         "workflow": [
             {

@@ -209,7 +209,6 @@ const OfficialModelContent: React.FC = () => {
           initialProvider={selectedCard.provider}
           initialEndpoint={selectedCard.endpoint}
           lockProvider={false}
-          hideLocalModel={true}
           showCategoryForm={false}
         />
       )}

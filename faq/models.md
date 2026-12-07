@@ -11,12 +11,6 @@
 2. 接口地址: 填对应的 API 地址。
 3. API 密钥: 填对应的 Key。
 
-## 添加本地模型报错 IP 在黑名单？
-
-默认配置可能禁止连接私有网段。
-- 解决方法: 进入数据库，删除或清空 config_info  表中 category =
-'NETWORK_SEGMENT_BLACK_LIST'  的记录。
-
 ## 显示“消耗 0 token”调试成功的情况？
 
 通过open ai 的sdk调用，有的模型确实不返回token消耗，如下所示，usage为null。
@@ -31,8 +25,7 @@
 - 使用宿主机的局域网 IP（如 192.168.x.x ）或 Docker 的特殊 DNS
 host.docker.internal （视 Docker 版本和系统而定）。
 
-2. 黑名单限制：默认配置可能禁止连接私有网段（如 192.168.x.x ）。如果遇到拦截，需要修改
-数据库表 config_info  (或 config_info_en ) 中的黑名单配置。
+2. 在模型管理中添加服务地址和模型 ID。OpenAI 兼容服务未启用认证时，选择“无需鉴权”。旧部署入口创建的记录随升级删除，如仍在使用对应的推理服务，请重新添加并在 Agent 或工作流中选用新记录。
 
 ## 图片理解/OCR 插件报错？
 

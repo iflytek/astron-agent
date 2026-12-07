@@ -16,6 +16,7 @@ class Model(models.Model):
     url = models.CharField(max_length=1024, null=True, blank=True)
     domain = models.CharField(max_length=100, null=True, blank=True)
     api_key = models.CharField(max_length=1024, null=True, blank=True)
+    auth_mode = models.CharField(max_length=12, default="api_key", db_default="api_key")
     sub_type = models.BigIntegerField(null=True, blank=True)
     content = models.TextField(null=True, blank=True)
     is_deleted = StoredBooleanField(default=False)
@@ -32,12 +33,15 @@ class Model(models.Model):
     space_id = models.BigIntegerField(null=True, blank=True)
     enable = StoredBooleanField(null=True, blank=True, default=True)
     status = models.IntegerField(null=True, blank=True)
-    accelerator_count = models.IntegerField(null=True, blank=True)
-    replica_count = models.IntegerField(null=True, blank=True)
-    model_path = models.CharField(max_length=100, null=True, blank=True)
     provider = models.CharField(max_length=32, null=True, blank=True)
     is_think = StoredBooleanField(default=False)
     multi_mode = StoredBooleanField(default=False)
+
+    @property
+    def credentials_ready(self):
+        if self.auth_mode == "none":
+            return (self.provider or "openai").lower() == "openai" and not self.api_key
+        return self.auth_mode == "api_key" and bool(self.api_key)
 
     class Meta:
         db_table = "model"

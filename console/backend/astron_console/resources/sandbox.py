@@ -95,7 +95,7 @@ def model_runtime(request):
     if workflow.space_id is None:
         query = query.filter(uid=workflow.uid)
     model = query.first()
-    if model is None:
+    if model is None or not model.credentials_ready:
         raise Http404
     return no_store(
         {
@@ -103,7 +103,8 @@ def model_runtime(request):
             "provider": normalize_provider(model.provider),
             "api": model.url,
             "domain": model.domain,
-            "apiKey": model.api_key,
+            "apiKey": model.api_key or "",
+            "authMode": model.auth_mode,
         }
     )
 

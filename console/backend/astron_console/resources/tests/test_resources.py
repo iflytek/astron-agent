@@ -86,20 +86,12 @@ class ResourceTests(TransactionTestCase):
         self.assertEqual(self.write("post", url, {}).status_code, 403)
 
     def test_model_list_filters_before_pagination_and_retains_search(self):
-        local = Model.objects.create(
-            uid=self.user.pk, name="Retained local", type=2, remark="deployment"
-        )
+        other = Model.objects.create(uid=self.user.pk, name="Retained second", type=1)
         Model.objects.create(uid=self.user.pk, name="Unmatched", type=1)
-        cases = [(0, [local.pk, self.model.pk]), (1, [self.model.pk]), (2, [local.pk])]
-        for model_filter, expected in cases:
-            with (
-                self.subTest(model_filter=model_filter),
-                patch(
-                    "astron_console.resources.clients.call", return_value={"status": "running"}
-                ) as call,
-            ):
+        with patch("astron_console.resources.clients.call") as upstream:
+            for model_filter in (0, 1):
                 found = []
-                for current in range(1, len(expected) + 1):
+                for current in (1, 2):
                     result = self.write(
                         "post",
                         "/api/model/list",
@@ -113,67 +105,40 @@ class ResourceTests(TransactionTestCase):
                     )
                     self.assertEqual(result.status_code, 200, result.content)
                     data = result.json()["data"]
-                    self.assertEqual((data["total"], data["pages"]), (len(expected), len(expected)))
+                    self.assertEqual((data["total"], data["pages"]), (2, 2))
                     found.extend(row["id"] for row in data["records"])
-                self.assertEqual(found, expected)
-                self.assertEqual(call.call_count, 0 if model_filter == 1 else 1)
+                self.assertEqual(found, [other.pk, self.model.pk])
+            upstream.assert_not_called()
 
-    def test_third_party_list_does_not_depend_on_local_model_service(self):
-        Model.objects.create(uid=self.user.pk, name="Local", type=2, remark="deployment")
-        with patch(
-            "astron_console.resources.clients.call", side_effect=UpstreamError("unavailable")
-        ) as call:
-            result = self.write("post", "/api/model/list", {"type": 2, "filter": 1})
-            self.assertEqual(result.status_code, 200, result.content)
-            self.assertEqual(
-                [row["id"] for row in result.json()["data"]["records"]], [self.model.pk]
-            )
-            call.assert_not_called()
-            for model_filter in (0, 2):
-                result = self.write("post", "/api/model/list", {"type": 2, "filter": model_filter})
-                self.assertEqual(result.status_code, 502, result.content)
+    def test_retired_deployment_routes_are_absent(self):
+        self.assertEqual(self.client.get("/api/model/local-model/list").status_code, 404)
+        self.assertEqual(self.write("post", "/api/model/local-model", {}).status_code, 404)
 
-    def test_model_type_filters_preserve_personal_and_space_ownership(self):
+    def test_model_list_preserves_personal_and_space_ownership(self):
         SpacePermission.objects.update_or_create(
             permission_key="ModelController_list_POST", defaults={"owner": True}
         )
         space = Space.objects.create(name="Own space", uid=self.user.pk)
         SpaceMember.objects.create(space_id=space.pk, uid=self.user.pk, role=1)
         foreign_space = Space.objects.create(name="Foreign space", uid=self.other.pk)
-        expected = {None: {1: self.model.pk}, space.pk: {}}
-        for model_type in (1, 2):
-            if model_type == 2:
-                expected[None][2] = Model.objects.create(uid=self.user.pk, type=2).pk
-            expected[space.pk][model_type] = Model.objects.create(
-                uid=self.other.pk, space_id=space.pk, type=model_type
-            ).pk
-            Model.objects.create(uid=self.other.pk, type=model_type)
-            Model.objects.create(uid=self.user.pk, space_id=foreign_space.pk, type=model_type)
-            Model.objects.create(uid=self.user.pk, type=model_type, is_deleted=True)
-        for scope, types in expected.items():
-            headers = {} if scope is None else {"HTTP_SPACE_ID": str(scope)}
-            for model_filter in (0, 1, 2):
-                with self.subTest(scope=scope, model_filter=model_filter):
-                    result = self.write(
-                        "post", "/api/model/list", {"type": 2, "filter": model_filter}, **headers
-                    )
-                    self.assertEqual(result.status_code, 200, result.content)
-                    ids = {row["id"] for row in result.json()["data"]["records"]}
-                    expected_ids = (
-                        set(types.values()) if model_filter == 0 else {types[model_filter]}
-                    )
-                    self.assertEqual(ids, expected_ids)
-        for model_filter in (0, 1, 2):
+        shared = Model.objects.create(uid=self.other.pk, space_id=space.pk, type=1)
+        Model.objects.create(uid=self.other.pk, type=1)
+        Model.objects.create(uid=self.user.pk, space_id=foreign_space.pk, type=1)
+        Model.objects.create(uid=self.user.pk, type=1, is_deleted=True)
+        for model_filter in (0, 1):
+            payload = {"type": 2, "filter": model_filter}
+            for scope, expected in [(None, self.model), (space.pk, shared)]:
+                headers = {} if scope is None else {"HTTP_SPACE_ID": str(scope)}
+                result = self.write("post", "/api/model/list", payload, **headers)
+                self.assertEqual(result.status_code, 200, result.content)
+                self.assertEqual([r["id"] for r in result.json()["data"]["records"]], [expected.pk])
             result = self.write(
-                "post",
-                "/api/model/list",
-                {"type": 2, "filter": model_filter},
-                HTTP_SPACE_ID=str(foreign_space.pk),
+                "post", "/api/model/list", payload, HTTP_SPACE_ID=str(foreign_space.pk)
             )
             self.assertEqual(result.status_code, 403)
 
     def test_model_filter_validation_and_official_branch(self):
-        for value in (-1, 3, "1", None, True, 1.5, [], {}):
+        for value in (-1, 2, 3, "1", None, True, 1.5, [], {}):
             with self.subTest(value=value):
                 result = self.write("post", "/api/model/list", {"type": 2, "filter": value})
                 self.assertEqual(result.status_code, 400, result.content)
@@ -230,6 +195,62 @@ class ResourceTests(TransactionTestCase):
             "apiKeyMasked": False,
         }
 
+    def test_openai_probe_reaches_http_server_without_ambient_credentials(self):
+        import os
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from threading import Thread
+
+        from astron_console.resources.clients import probe_model
+
+        received = []
+
+        class Receiver(BaseHTTPRequestHandler):
+            def do_POST(self):
+                received.append(
+                    (
+                        self.path,
+                        self.headers,
+                        json.loads(self.rfile.read(int(self.headers["Content-Length"]))),
+                    )
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(
+                    b'{"choices":[{"index":0,"message":{"role":"assistant","content":"ok"}}]}'
+                )
+
+            def log_message(self, *_):
+                pass
+
+        with (
+            HTTPServer(("127.0.0.1", 0), Receiver) as server,
+            patch.dict(
+                os.environ,
+                {
+                    "OPENAI_API_KEY": "ambient",
+                    "OPENAI_ADMIN_KEY": "ambient-admin",
+                    "OPENAI_CUSTOM_HEADERS": "Authorization: Bearer masked\nX-Api-Key: custom",
+                    "OPENAI_PROJECT_ID": "ambient-project",
+                },
+            ),
+        ):
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base = f"http://127.0.0.1:{server.server_port}/gateway/v1"
+                self.assertEqual(
+                    probe_model("openai", base, "", "local-model", "none"),
+                    base + "/chat/completions",
+                )
+            finally:
+                server.shutdown()
+                thread.join()
+        path, headers, body = received[0]
+        self.assertEqual((path, body["model"]), ("/gateway/v1/chat/completions", "local-model"))
+        for name in ("Authorization", "X-Api-Key", "OpenAI-Organization", "OpenAI-Project"):
+            self.assertNotIn(name, headers)
+
     def test_model_probe_failure_does_not_save(self):
         with patch(
             "astron_console.resources.clients.probe_model",
@@ -251,10 +272,48 @@ class ResourceTests(TransactionTestCase):
         self.model.refresh_from_db()
         self.assertEqual((self.model.uid, self.model.api_key), ("legacy-owner", "retained-secret"))
 
+    def test_change_origin_requires_fresh_key_before_probe(self):
+        payload = {**self.model_payload(), "endpoint": "https://different.test/v1"}
+        with patch("astron_console.resources.clients.probe_model") as probe:
+            result = self.write("post", "/api/model", payload)
+            self.assertEqual(result.status_code, 400, result.content)
+            probe.assert_not_called()
+        self.model.refresh_from_db()
+        self.assertEqual(self.model.api_key, "retained-secret")
+
+    def test_no_auth_preserves_capabilities_clears_old_key_and_defaults_name(self):
+        Model.objects.filter(pk=self.model.pk).update(is_think=True, multi_mode=True)
+        payload = {**self.model_payload(), "authMode": "none", "modelName": "", "apiKey": ""}
+        with patch(
+            "astron_console.resources.clients.probe_model", return_value=self.model.url
+        ) as probe:
+            result = self.write("post", "/api/model", payload)
+            self.assertEqual(result.status_code, 200, result.content)
+        probe.assert_called_once_with("openai", payload["endpoint"], "", self.model.domain, "none")
+        self.model.refresh_from_db()
+        self.assertTrue(self.model.credentials_ready)
+        self.assertTrue(self.model.multi_mode and self.model.is_think)
+        self.assertEqual((self.model.name, self.model.api_key), (self.model.domain, ""))
+        self.assertEqual(result.json()["data"]["authMode"], "none")
+        self.assertFalse(result.json()["data"]["apiKeyMasked"])
+
+    def test_no_auth_rejects_other_protocols_or_supplied_key(self):
+        with patch("astron_console.resources.clients.probe_model") as probe:
+            for changes in (
+                {"apiKey": "unused"},
+                {"provider": "anthropic"},
+                {"provider": "google"},
+            ):
+                payload = {**self.model_payload(), "authMode": "none", "apiKey": "", **changes}
+                self.assertEqual(self.write("post", "/api/model", payload).status_code, 400)
+            probe.assert_not_called()
+
     def test_official_supplier_endpoint_survives_personal_list_and_detail(self):
         endpoint = "https://api.deepseek.com/v1/chat/completions"
         payload = {
             **self.model_payload(),
+            "apiKey": "new-endpoint-key",
+            "apiKeyMasked": True,
             "provider": "deepseek",
             "endpoint": "https://api.deepseek.com/v1",
         }
@@ -831,6 +890,45 @@ class ResourceTests(TransactionTestCase):
 
 
 class RetainedResourceMigrationTests(TransactionTestCase):
+    def test_retirement_removes_only_owned_model_records_and_unambiguous_links(self):
+        from importlib import import_module
+
+        from django.apps import apps
+
+        from astron_console.resources.models import CustomCategoryRelation, ModelCategoryRelation
+        from astron_console.spaces.models import EnterprisePermission
+
+        keep = Model.objects.create(type=1, remark="retained note", api_key="ordinary-key")
+        unique = Model.objects.create(type=2, enable=False, is_deleted=True)
+        collision = Model.objects.create(type=2, enable=True)
+        official = OfficialModel.objects.create(id=collision.pk, type=2)
+        agent = Agent.objects.create(uid="owner", model_id=collision.pk)
+        for pk in (unique.pk, collision.pk, keep.pk):
+            ModelCategoryRelation.objects.create(model_id=pk, category_id=10)
+            CustomCategoryRelation.objects.create(model_id=pk, custom_id=12)
+        keys = ["ModelController_localModelList_GET", "ModelController_localModel_POST"]
+        for table in (SpacePermission, EnterprisePermission):
+            for key in keys:
+                table.objects.get_or_create(permission_key=key)
+        migration = import_module(
+            "astron_console.resources.migrations.0004_retire_deployment_models"
+        )
+        for _ in range(2):
+            with connection.schema_editor() as editor:
+                migration.retire_deployments(apps, editor)
+        self.assertFalse(Model.objects.filter(type=2).exists())
+        self.assertTrue(OfficialModel.objects.filter(pk=official.pk).exists())
+        keep.refresh_from_db()
+        self.assertEqual((keep.remark, keep.api_key), ("retained note", "ordinary-key"))
+        agent.refresh_from_db()
+        self.assertEqual(agent.model_id, collision.pk)
+        for table in (ModelCategoryRelation, CustomCategoryRelation):
+            self.assertEqual(
+                set(table.objects.values_list("model_id", flat=True)), {keep.pk, collision.pk}
+            )
+        for table in (SpacePermission, EnterprisePermission):
+            self.assertFalse(table.objects.filter(permission_key__in=keys).exists())
+
     def test_missing_columns_are_added_without_losing_unmapped_legacy_data(self):
         from importlib import import_module
 
