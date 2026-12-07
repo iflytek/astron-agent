@@ -73,6 +73,12 @@ Console 签名密钥在首次启动时自动生成到 `console_signing_secrets` 
 
 新用户访问 `/register` 注册，没有默认管理员密码。已有用户保留 UID，由管理员核实身份后发放重设密码链接。
 
+#### Workflow 请求路径与可选的 Kafka 日志
+
+在 Compose 部署中，客户端将工作流请求发送到 nginx 网关。`/workflow/v1/chat/completions`、`/workflow/v1/resume` 和 `/workflow/v1/stop` 三个公开接口均先通过 Console 子请求鉴权，再由 nginx 转发到 `console-hub:8080`。Console 调用 `core-workflow` 执行工作流。排查流式请求时，可依次查看 nginx、Console 和 Workflow 中同一请求的记录。
+
+Kafka 执行日志默认关闭（`KAFKA_ENABLE=0`）。如需启用，请先准备服务容器可达的 Kafka broker，将 `KAFKA_SERVERS` 设为容器可达的 broker 通告地址，再设置 `KAFKA_ENABLE=1` 并重建相关服务容器。示例地址 `kafka:29092` 需要单独提供 broker。在 `docker/astronAgent` 目录下执行 `docker compose config --services` 可查看本次部署的服务清单，执行 `docker compose logs nginx console-hub core-workflow` 可查看请求经过的三个服务的日志。
+
 ### 第四步：启动 astronAgent 核心服务（必要部署步骤）
 
 #### 4.1 启动 astronAgent 服务
