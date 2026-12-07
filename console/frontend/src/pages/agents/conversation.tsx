@@ -1,4 +1,10 @@
 import {
+  AgentMedia,
+  validateAttachments,
+  attachmentSupport,
+} from '@/components/agent-media';
+import { MediaGeneration } from '@/components/media-generation';
+import {
   Fragment,
   useCallback,
   useEffect,
@@ -23,7 +29,6 @@ import {
 import MarkdownRender from '@/components/markdown-render';
 import agentAvatar from '@/assets/imgs/avatars/agent-chat-avatar.svg';
 import agentDebugIcon from '@/assets/imgs/avatars/agent-debug-robot-icon.svg';
-import { downloadFileWithHeaders } from '@/utils/http';
 import {
   createAgentSession,
   deleteAgentSession,
@@ -106,17 +111,11 @@ function Attachment({ agentId, file }: { agentId: number; file: AgentFile }) {
       </span>
     );
   return (
-    <button
-      onClick={() =>
-        downloadFileWithHeaders(
-          `/console-api/agents/${agentId}/files/${file.id}`,
-          file.name
-        )
-      }
-    >
-      {file.direction === 'output' ? '下载生成文件：' : <PaperClipOutlined />}
-      {file.name}
-    </button>
+    <AgentMedia
+      file={file}
+      url={`/console-api/agents/${agentId}/files/${file.id}`}
+      preview={file.direction === 'output'}
+    />
   );
 }
 
@@ -413,9 +412,12 @@ function SessionMessages({
   const [historyError, setHistoryError] = useState('');
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [historyRevision, setHistoryRevision] = useState(0);
-  const [files, setFiles] = useState<
-    Array<{ id: string; name: string; size: number }>
-  >([]);
+  const [files, setFiles] = useState<AgentFile[]>([]);
+  const capabilities =
+    session.kind === 'debug'
+      ? agent.mediaCapabilities
+      : agent.chatMediaCapabilities;
+  const attachmentState = attachmentSupport(files, capabilities);
   const stream = useRef<AbortController | null>(null);
   const runId = useRef('');
   const alive = useRef(true);
@@ -575,6 +577,13 @@ function SessionMessages({
       (!previous && !question.trim())
     )
       return;
+    const supported = previous
+      ? attachmentSupport(inputFiles(previous), capabilities)
+      : attachmentState;
+    if (supported.blocked) {
+      setError(supported.message);
+      return;
+    }
     if (previous && needsFileUpload(previous)) {
       setQuestion(previous.question);
       setFiles([]);
@@ -763,6 +772,7 @@ function SessionMessages({
     setUploading(true);
     setError('');
     try {
+      validateAttachments(selected, files);
       for (const file of Array.from(selected)) {
         const uploaded = await uploadAgentFile(agent.id, file);
         if (!alive.current) return;
@@ -861,31 +871,37 @@ function SessionMessages({
                           }}
                         />
                       )}
-                      {run.status !== 'running' && (
-                        <Button
-                          type="text"
-                          size="small"
-                          icon={<ReloadOutlined />}
-                          aria-label={
-                            needsFileUpload(run)
-                              ? '重新上传文件后再回答'
-                              : '重新回答'
-                          }
-                          title={
-                            needsFileUpload(run)
-                              ? '重新上传文件后再回答'
-                              : '重新回答'
-                          }
-                          disabled={
-                            busy ||
-                            stopping ||
-                            loading ||
-                            running ||
-                            !historyLoaded
-                          }
-                          onClick={() => void send(run)}
-                        />
-                      )}
+                      {run.status !== 'running' &&
+                        !run.files?.some(
+                          file =>
+                            file.direction === 'output' &&
+                            (file.contentType?.startsWith('image/') ||
+                              file.contentType?.startsWith('audio/'))
+                        ) && (
+                          <Button
+                            type="text"
+                            size="small"
+                            icon={<ReloadOutlined />}
+                            aria-label={
+                              needsFileUpload(run)
+                                ? '重新上传文件后再回答'
+                                : '重新回答'
+                            }
+                            title={
+                              needsFileUpload(run)
+                                ? '重新上传文件后再回答'
+                                : '重新回答'
+                            }
+                            disabled={
+                              busy ||
+                              stopping ||
+                              loading ||
+                              running ||
+                              !historyLoaded
+                            }
+                            onClick={() => void send(run)}
+                          />
+                        )}
                     </div>
                   )
                 }
@@ -917,9 +933,11 @@ function SessionMessages({
                           file={file}
                         />
                       ))}
-                    {!run.answer && run.status !== 'running' && (
-                      <p className="agents-muted">本次执行未生成文本回答。</p>
-                    )}
+                    {!run.answer &&
+                      !run.files?.some(file => file.direction === 'output') &&
+                      run.status !== 'running' && (
+                        <p className="agents-muted">本次执行未生成文本回答。</p>
+                      )}
                     {run.status === 'running' && !busy && (
                       <p className="agents-muted">
                         运行尚未结束，可在会话历史中刷新，或停止生成。
@@ -951,6 +969,22 @@ function SessionMessages({
           {steeringError}
         </div>
       )}
+      <MediaGeneration
+        operations={
+          session.kind === 'debug'
+            ? (['image', 'speech'] as const).filter(
+                k => agent.generationModels?.[k]
+              )
+            : agent.currentGenerationOperations
+        }
+        endpoint={() => `/agents/${agent.id}/sessions/${session.id}/generate`}
+        disabled={busy || running || stopping || loading || !historyLoaded}
+        onResult={() => {
+          void refresh().catch(reason => {
+            if (alive.current) setError(errorText(reason));
+          });
+        }}
+      />
       <AgentComposer
         value={question}
         onChange={value => {
@@ -966,6 +1000,7 @@ function SessionMessages({
         sendDisabled={
           loading ||
           !historyLoaded ||
+          attachmentState.blocked ||
           uploading ||
           stopping ||
           steering ||
@@ -978,8 +1013,10 @@ function SessionMessages({
             run => run.status === 'running' && !run.id.startsWith('pending-')
           )
         }
+        attachmentHint={attachmentState.message}
         uploading={uploading}
         files={files}
+        mediaUrl={file => `/console-api/agents/${agent.id}/files/${file.id}`}
         fileInput={fileInput}
         uploadDisabled={busy || stopping || running}
         onUpload={selected => void upload(selected)}

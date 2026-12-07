@@ -27,7 +27,15 @@ const catalog = '/space/super-agents';
 function getDraft(agent: SuperAgent): Draft {
   const { name, description, modelId, members, revision, timeoutSeconds } =
     agent;
-  return { name, description, modelId, members, revision, timeoutSeconds };
+  return {
+    name,
+    description,
+    modelId,
+    members,
+    revision,
+    timeoutSeconds,
+    generationModels: agent.generationModels,
+  };
 }
 
 function comparable(value: Draft) {
@@ -35,6 +43,7 @@ function comparable(value: Draft) {
     value.name,
     value.description,
     value.modelId,
+    value.generationModels,
     value.timeoutSeconds,
     value.members.map(member => [
       member.agentId,
@@ -83,6 +92,14 @@ function reapplyEdits(
       original.description === local.description
         ? next.description
         : local.description,
+    generationModels: Object.fromEntries(
+      (['image', 'speech'] as const).map(key => [
+        key,
+        original.generationModels?.[key] === local.generationModels?.[key]
+          ? next.generationModels?.[key]
+          : local.generationModels?.[key],
+      ])
+    ),
     modelId: original.modelId === local.modelId ? next.modelId : local.modelId,
     timeoutSeconds:
       original.timeoutSeconds === local.timeoutSeconds
@@ -325,6 +342,8 @@ function Workspace({ id, chat }: WorkspaceProps): ReactElement {
           <SuperConversation
             id={id}
             kind="chat"
+            mediaCapabilities={saved.chatMediaCapabilities}
+            generationOperations={saved.currentGenerationOperations}
             ready={saved.chatReady ?? saved.ready}
             disabledReason={
               saved.currentVersionId == null
@@ -455,6 +474,10 @@ function Workspace({ id, chat }: WorkspaceProps): ReactElement {
             <SuperConversation
               id={id}
               kind="debug"
+              mediaCapabilities={saved.mediaCapabilities}
+              generationOperations={(['image', 'speech'] as const).filter(
+                k => saved.generationModels?.[k]
+              )}
               ready={saved.ready}
               disabledReason={readiness(saved)}
               agentName={saved.name}

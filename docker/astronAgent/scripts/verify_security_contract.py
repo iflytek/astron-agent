@@ -41,6 +41,15 @@ WORKFLOW_PLACEHOLDER = "CHANGE_ME_WORKFLOW_INTERNAL_API_KEY"
 
 GENERATED_CREDENTIALS = (
     {
+        "volume": "link_resource_secrets",
+        "init_target": "/secrets/link",
+        "consumer_target": "/app/secrets/link",
+        "consumers": {
+            name: {"LINK_RESOURCE_KEY_FILE": "/app/secrets/link/resource-key"}
+            for name in ("core-link", "console-hub")
+        },
+    },
+    {
         "volume": "console_signing_secrets",
         "init_target": "/secrets/console",
         "consumer_target": "/app/secrets/console",
@@ -890,6 +899,7 @@ def exercise_shell_credential_lifecycle(config: Mapping[str, Any]) -> None:
             root / "runtime" / "sandbox-runtime-credential-token",
         )
         script = command[2].replace("$$", "$")
+        script = script.replace("/secrets/link", str(root / "link"))
         script = script.replace("/secrets/workflow", str(workflow_directory))
         script = script.replace("/secrets/tenant", str(tenant_directory))
         script = script.replace("/secrets/artifact", str(root / "artifact"))

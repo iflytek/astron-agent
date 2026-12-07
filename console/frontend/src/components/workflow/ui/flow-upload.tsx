@@ -1,4 +1,6 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import http from '@/utils/http';
+import type { UploadPolicy } from '../types/drawer/chat-debugger';
 import { Upload, message, type UploadProps } from 'antd';
 import useFlowsManager from '@/components/workflow/store/use-flows-manager';
 import { v4 as uuid } from 'uuid';
@@ -9,6 +11,10 @@ import uploadAct from '@/assets/imgs/knowledge/icon_zhishi_upload_act.png';
 
 interface FlowUploadProps {
   multiple?: boolean;
+  field: string;
+  removeFile: (fileId: string) => void;
+  nodeId?: string;
+  publicPolicy?: UploadPolicy;
   uploadType?: string[];
   uploadComplete?: (event: ProgressEvent<EventTarget>, fileId: string) => void;
   handleFileUpload: (file: File, fileId: string) => void;
@@ -19,6 +25,10 @@ interface FlowUploadProps {
 
 const FlowUpload: React.FC<FlowUploadProps> = ({
   multiple = false,
+  field,
+  removeFile,
+  nodeId,
+  publicPolicy,
   uploadType = [],
   uploadComplete = (): void => {},
   handleFileUpload,
@@ -26,19 +36,52 @@ const FlowUpload: React.FC<FlowUploadProps> = ({
   disabled,
   maxSize,
 }): React.ReactElement => {
-  const currentFlow = useFlowsManager(state => state.currentFlow);
+  const flowId = useFlowsManager(state => state.currentFlow?.flowId);
+  const version = useFlowsManager(state =>
+    state.historyVersion ? state.historyVersionData?.versionNum : undefined
+  );
+  const [canvasPolicy, setCanvasPolicy] = useState<UploadPolicy>();
+  const published = Boolean(uploadFile);
+  useEffect(() => {
+    if (published || !flowId) return;
+    let active = true;
+    setCanvasPolicy(undefined);
+    http
+      .get<unknown, UploadPolicy>('/workflow/upload-formats', {
+        params: { flowId, field, nodeId, version },
+      })
+      .then(policy => {
+        if (active) setCanvasPolicy(policy);
+      })
+      .catch(() => {
+        if (active)
+          setCanvasPolicy({
+            extensions: [],
+            maxMiB: 0,
+            error: '无法读取输入格式，请保存工作流并重新打开调试。',
+          });
+      });
+    return () => {
+      active = false;
+    };
+  }, [flowId, field, nodeId, version, published]);
+  const policy = uploadFile ? publicPolicy : canvasPolicy;
+  const extensions = policy?.extensions ?? uploadType;
+  const limit = policy?.maxMiB ?? maxSize;
+  const unavailable =
+    disabled || Boolean(policy?.error) || (!uploadFile && !canvasPolicy);
 
   const beforeUpload = (file: File): boolean => {
     if (!file.size) {
       message.error('上传文件不能为空！');
       return false;
-    } else if (file.size > maxSize * 1024 * 1024) {
-      message.error(`上传文件大小不能超出${maxSize}M！`);
+    } else if (file.size > limit * 1024 * 1024) {
+      message.error(`上传文件大小不能超出${limit}M！`);
       return false;
     }
     const infoArr = file.name.split('.');
     const type = infoArr?.pop()?.toLowerCase();
-    const isValid = uploadType.includes(type || '');
+    const isValid = extensions.includes(type || '');
     if (!isValid) message.error('文件格式不正确');
     return isValid;
   };
@@ -63,6 +106,7 @@ const FlowUpload: React.FC<FlowUploadProps> = ({
                     ? String(reason.message)
                     : '文件上传失败'
                 );
+          removeFile(fileId);
           event.onError?.(error);
           message.error(error.message);
         });
@@ -71,34 +115,44 @@ const FlowUpload: React.FC<FlowUploadProps> = ({
     const url = getFixedUrl('/workflow/upload-file');
     const form = new FormData();
     form.append('files', file);
-    form.append('flowId', currentFlow?.flowId || '');
+    form.append('flowId', String(flowId || ''));
+    form.append('field', field);
+    if (nodeId) form.append('nodeId', nodeId);
+    if (version) form.append('version', version);
     const xhr = new XMLHttpRequest();
     xhr.open('post', url);
     xhr.setRequestHeader('X-CSRFToken', getCsrfToken());
-    xhr.onload = (event: ProgressEvent<EventTarget>): void => {
-      uploadComplete(event, fileId);
+    const reject = (detail: string): void => {
+      removeFile(fileId);
+      message.error(detail);
+      event.onError?.(new Error(detail));
+    };
+    xhr.onerror = () => reject('上传连接失败，请重试');
+    xhr.onload = (responseEvent: ProgressEvent<EventTarget>): void => {
+      if (xhr.status < 200 || xhr.status >= 300) {
+        let detail = '上传失败，请重试';
+        try {
+          detail = JSON.parse(xhr.responseText).message || detail;
+        } catch {
+          /* non-JSON proxy error */
+        }
+        reject(detail);
+        return;
+      }
+      uploadComplete(responseEvent, fileId);
+      event.onSuccess?.({});
     };
     xhr.send(form);
-  };
-
-  const handleDrop = (event: React.DragEvent<HTMLDivElement>): boolean => {
-    const file = event?.dataTransfer?.files?.[0];
-    const infoArr = file?.name?.split('.');
-    const type = infoArr?.pop();
-    const isValid = uploadType?.includes(type || '');
-    if (!isValid) message.error('文件格式不正确');
-    return isValid;
   };
 
   const fileProps = {
     name: 'file',
     showUploadList: false,
-    accept: uploadType.map(item => `.${item}`).join(','),
+    accept: extensions.map(item => `.${item}`).join(','),
     beforeUpload,
     customRequest: fileUpload,
     multiple,
-    disabled,
-    onDrop: handleDrop,
+    disabled: unavailable,
   };
 
   return (
@@ -109,7 +163,10 @@ const FlowUpload: React.FC<FlowUploadProps> = ({
           拖拽文件至此，或者<span className="text-[#6356EA]">选择文件</span>
         </div>
         <span className="text-desc mt-2">
-          文件支持{uploadType?.join('、')}格式，大小不超过{maxSize}MB
+          {policy?.error ||
+            (!uploadFile && !canvasPolicy
+              ? '正在读取输入格式…'
+              : `支持 ${extensions.join('、')}，最多 ${limit} MiB`)}
         </span>
       </div>
     </Dragger>

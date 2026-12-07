@@ -1,5 +1,8 @@
 import asyncio
+import base64
+import io
 import json
+import wave
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -7,6 +10,7 @@ from asgiref.sync import async_to_sync, sync_to_async
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import RequestFactory, TransactionTestCase, override_settings
 from django.urls import include, path
+from PIL import Image
 
 from astron_console.accounts.models import User, UserProfile
 from astron_console.agents import conversations
@@ -223,6 +227,28 @@ class ConversationTests(TransactionTestCase):
                 )
                 self.assertNotIn("Unreceived input", payload["messages"][0]["content"])
                 next_run.delete()
+
+    def test_retry_of_legacy_run_checks_original_mcp_target(self):
+        from django.core.exceptions import ValidationError
+
+        from astron_console.resources.models import McpConfig
+
+        mcp = McpConfig.objects.create(uid=self.owner.pk, sort_link="https://first.invalid/mcp")
+        run = AgentRun.objects.create(
+            session=self.session,
+            status="completed",
+            question="saved",
+            definition={**definition(self.agent), "mcpServerIds": [mcp.pk]},
+        )
+        McpConfig.objects.filter(pk=mcp.pk).update(
+            sort_link="https://updated.invalid/mcp", target_revision=2
+        )
+        request = RequestFactory().post("/")
+        request.user = self.owner
+        request.payload = {"regenerateId": run.pk}
+        with self.assertRaisesMessage(ValidationError, "MCP 服务地址已变更"):
+            conversations.prepare(request, self.agent.pk, self.session.pk)
+        self.assertEqual(AgentRun.objects.filter(session=self.session).count(), 1)
 
     def test_regeneration_history_retains_only_steering_not_already_replayed(self):
         original = AgentRun.objects.create(
@@ -517,6 +543,51 @@ class ConversationTests(TransactionTestCase):
             self.assertNotIn("personality", run.definition)
         version.refresh_from_db()
         self.assertEqual(version.definition, stored)
+
+    def test_uploaded_media_preserves_bytes_order_and_authorized_history(self):
+        png = io.BytesIO()
+        Image.new("RGB", (2, 1), (19, 47, 211)).save(png, format="PNG")
+        wav = io.BytesIO()
+        with wave.open(wav, "wb") as audio:
+            audio.setparams((1, 1, 8000, 3, "NONE", "not compressed"))
+            audio.writeframes(bytes((7, 11, 113)))
+        sources = {"sample.wav": wav.getvalue(), "pixel.png": png.getvalue()}
+        file_ids = []
+        url = f"/agents/{self.agent.pk}/files"
+
+        def put_input(key, stream, size, mime, bucket):
+            self.assertEqual(stream.read(), sources[key.split("/")[-1]])
+
+        with patch("astron_console.agents.files.storage.put", side_effect=put_input) as put:
+            rejected = self.client.post(url, {"file": SimpleUploadedFile("bad.png", b"not a png")})
+            self.assertEqual(rejected.status_code, 400)
+            put.assert_not_called()
+            for name, data in sources.items():
+                result = self.client.post(url, {"file": SimpleUploadedFile(name, data)}).json()
+                file_ids.append(result["data"]["id"])
+        request = RequestFactory().post("/")
+        request.user = self.owner
+        request.payload = {"message": "Identify these", "files": file_ids}
+
+        def stored(key, bucket, *, limit):
+            data = sources[key.split("/")[-1]]
+            self.assertEqual(len(data), limit)
+            return data
+
+        with patch("astron_console.agents.media.storage.read", side_effect=stored):
+            run, payload, _, _ = conversations.prepare(request, self.agent.pk, self.session.pk)
+            self.assertEqual([item["id"] for item in run.files], file_ids)
+            content = payload["messages"][-1]["content"]
+            self.assertEqual([part["type"] for part in content], ["text", "audio", "image"])
+            for part, source in zip(content[1:], sources.values(), strict=True):
+                self.assertEqual(base64.b64decode(part["base64"]), source)
+            AgentRun.objects.filter(pk=run.pk).update(status="completed", answer="observed")
+            self.assertEqual(conversations.history_for(self.session)[0]["content"], content)
+            AgentFile.objects.filter(pk=file_ids[0]).update(uid=self.other.pk)
+            from django.core.exceptions import ValidationError
+
+            with self.assertRaises(ValidationError):
+                conversations.history_for(self.session)
 
     def test_prepare_rejects_spoofed_config_and_other_user_file(self):
         url = f"/agents/{self.agent.pk}/sessions/{self.session.pk}/stream"

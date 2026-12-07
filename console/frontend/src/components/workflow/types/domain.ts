@@ -190,6 +190,9 @@ export interface WorkflowNodeParameters extends AgentNodeParam {
   reasoningTemplate?: string;
   source?: string | null;
   modelName?: string;
+  size?: string;
+  voice?: string;
+  format?: 'mp3' | 'wav';
   modelEnabled?: boolean;
   modelId?: number;
   url?: string;

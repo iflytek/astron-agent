@@ -3,7 +3,7 @@
 import json
 from unittest.mock import patch
 
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.test import TestCase, override_settings
 
 from astron_console.accounts.models import User, UserProfile
@@ -55,6 +55,64 @@ class ToolMcpLifecycleTests(TestCase):
             sort_link="https://example.com/mcp?token=secret",
             mcp_id="stable-connection",
             **kwargs,
+        )
+
+    def test_changed_mcp_target_requires_republishing_agent_and_workflow(self):
+        from astron_console.workflows.execution_context import freeze_graph
+        from astron_console.workflows.protocol import authorized_params
+
+        row = self.mcp()
+        model = {"modelId": self.model.pk, "mcpServerIds": [row.pk]}
+        graph = {
+            "nodes": [{"id": "mcp::test", "data": {"nodeParam": {"mcpServerId": row.pk}}}],
+            "edges": [],
+        }
+        definition = snapshot_references(self.scope, model)
+        node = freeze_graph(self.scope, graph)["nodes"][0]
+        workflow = Workflow(app_id="fixture")
+        with patch(
+            "astron_console.resources.clients.call",
+            return_value={"servers": [{"server_status": 0}]},
+        ):
+            response = self.write(
+                "put",
+                f"/resources/mcp/{row.pk}",
+                {"name": "Rebound", "serverUrl": "https://new.example/mcp"},
+            )
+        self.assertEqual(response.status_code, 200, response.content)
+        for pinned in [definition, {**model, "mcpTargetRevisions": {}}]:
+            with self.assertRaisesMessage(ValidationError, "地址已变更"):
+                resolve_resources(self.scope, pinned)
+        with self.assertRaisesMessage(ValidationError, "地址已变更"):
+            authorized_params(node, workflow, self.scope, execution=True)
+        latest = freeze_graph(self.scope, graph)["nodes"][0]
+        self.assertEqual(
+            authorized_params(latest, workflow, self.scope, execution=True)["mcpServerUrl"],
+            "https://new.example/mcp",
+        )
+        current = snapshot_references(self.scope, model)
+        self.assertEqual(
+            resolve_resources(self.scope, current)["plugin"]["mcp_server_urls"],
+            ["https://new.example/mcp"],
+        )
+
+    def test_registered_tool_grants_cover_only_persisted_methods_and_paths(self):
+        from astron_console.resources.tools import registered_endpoints
+
+        schema = {
+            "servers": [{"url": "http://fixture.test/base/"}],
+            "paths": {
+                "/status": {"get": {"operationId": "read"}},
+                "/process/{id}": {"post": {"operationId": "write"}, "parameters": []},
+            },
+        }
+        row = Tool(schema=json.dumps(schema))
+        self.assertEqual(
+            registered_endpoints(row),
+            [
+                ("http", "GET", "http://fixture.test/base/status"),
+                ("http", "POST", "http://fixture.test/base/process/{id}"),
+            ],
         )
 
     def test_mcp_edit_keeps_identity_and_masked_parameters_without_registration(self):

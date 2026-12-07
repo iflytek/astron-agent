@@ -155,6 +155,13 @@ spec:
         image: "{{ $.Values.global.imageRegistry }}/{{ $serviceConfig.image }}:{{ $.Values.global.astronAgentVersion }}"
         imagePullPolicy: {{ $.Values.global.imagePullPolicy }}
         env:
+        {{- if eq $serviceName "coreLink" }}
+        - name: LINK_RESOURCE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "astron-agent.fullname" $ }}-link-resource
+              key: key
+        {{- end }}
         - name: SERVICE_PORT
           value: {{ $serviceConfig.service.port | quote }}
         {{- range $key, $value := $serviceConfig.env }}

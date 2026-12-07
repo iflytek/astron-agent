@@ -128,7 +128,9 @@ def skill_payload(row, packages):
     }
 
 
-def resolve_resources(scope, definition, *, runtime=True, check_ready=False):
+def resolve_resources(
+    scope, definition, *, runtime=True, check_ready=False, with_capabilities=False
+):
     """Check execution prerequisites without constructing runtime payloads when requested."""
     require_ready = runtime or check_ready
     if require_ready and definition.get("legacyDatasetIds"):
@@ -136,7 +138,11 @@ def resolve_resources(scope, definition, *, runtime=True, check_ready=False):
     model_id = definition.get("modelId")
     model = None
     if model_id not in (None, "", 0):
-        query = scoped(Model.objects.filter(is_deleted=False), scope, "ModelController_list_POST")
+        query = scoped(
+            Model.objects.filter(operation="chat", is_deleted=False),
+            scope,
+            "ModelController_list_POST",
+        )
         model = select_model(query, model_id)
         if require_ready:
             if not model.enable or not model.credentials_ready or not model.url:
@@ -145,6 +151,10 @@ def resolve_resources(scope, definition, *, runtime=True, check_ready=False):
     elif require_ready:
         # Do not silently switch a retained Agent to a different model.
         raise ValidationError("请为Agent选择已授权的模型")
+    if definition.get("generationModels"):
+        from astron_console.resources.generation import generation_bindings
+
+        generation_bindings(scope, definition["generationModels"])
     plugin = {
         "tools": [],
         "mcp_server_urls": [],
@@ -153,6 +163,9 @@ def resolve_resources(scope, definition, *, runtime=True, check_ready=False):
         "skills": [],
         "workflow_ids": [],
     }
+    if definition.get("generationModels"):
+        plugin["generation_operations"] = list(definition["generationModels"])
+    link_resources = []
     tools = refs(definition.get("tools"))
     if tools:
         query = tool_query(scope)
@@ -171,6 +184,9 @@ def resolve_resources(scope, definition, *, runtime=True, check_ready=False):
                         {"tool_id": row.tool_id, "version": row.version, "api_key": token}
                     )
                 elif runtime:
+                    from astron_console.resources.tools import registered_endpoints
+
+                    link_resources.extend(registered_endpoints(row))
                     plugin["tools"].append({"tool_id": row.tool_id, "version": row.version})
     mcp = refs(definition.get("mcpServerIds"))
     if mcp:
@@ -179,11 +195,15 @@ def resolve_resources(scope, definition, *, runtime=True, check_ready=False):
         )
         for value in mcp:
             row = select(query, value, "mcpId", "mcp_id", remote="mcp_id")
+            revisions = definition.get("mcpTargetRevisions")
+            if revisions is not None and revisions.get(str(row.pk), 1) != row.target_revision:
+                raise ValidationError("MCP 服务地址已变更，请重新保存并发布版本")
             if require_ready:
                 if not row.sort_link:
                     raise ValidationError("MCP尚未配置服务地址")
                 url = http_url(row.sort_link)
                 if runtime:
+                    link_resources.append(("mcp", url))
                     plugin["mcp_server_urls"].append(url)
     # Retained direct MCP endpoints are resolved only from an authorized definition.
     for value in refs(definition.get("mcpServerUrls")):
@@ -192,6 +212,11 @@ def resolve_resources(scope, definition, *, runtime=True, check_ready=False):
         url = http_url(value)
         if runtime:
             plugin["mcp_server_urls"].append(url)
+    if link_resources:
+        from astron_console.resources.link_access import grant
+
+        if token := grant(link_resources):
+            plugin["link_grant_token"] = token
     skills = refs(definition.get("skills"))
     if skills:
         query = scope_queryset(SkillFile.objects.filter(deleted=False), scope)
@@ -245,7 +270,10 @@ def resolve_resources(scope, definition, *, runtime=True, check_ready=False):
                 plugin["workflow_ids"].append(str(workflow.flow_id))
     if not runtime:
         return {}
+    from astron_console.resources.model_trials import capabilities
+
     return {
+        **({"mediaCapabilities": capabilities(model)} if with_capabilities else {}),
         "model_config": {
             "provider": provider,
             "domain": model.domain,
@@ -280,7 +308,7 @@ def resources(request, agent_id):
         (
             "models",
             lambda: scoped(
-                Model.objects.filter(is_deleted=False, enable=True),
+                Model.objects.filter(operation="chat", is_deleted=False, enable=True),
                 scope,
                 "ModelController_list_POST",
             ),
@@ -358,6 +386,9 @@ def snapshot_references(scope, definition, *, adopt_legacy_mcp=True, check_ready
             )
         identifiers.append(row.pk)
     result["mcpServerIds"] = list(dict.fromkeys(identifiers))
+    if identifiers:
+        revisions = dict(query.filter(pk__in=identifiers).values_list("pk", "target_revision"))
+        result["mcpTargetRevisions"] = {str(key): rev for key, rev in revisions.items()}
     result["mcpServerUrls"] = []
     # Keep only authorized workflow identities; runtime resolves the fixed dependency graph.
     result["workflows"] = [reference(x, "flowId", "flow_id") for x in refs(result.get("workflows"))]

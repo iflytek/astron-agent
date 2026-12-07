@@ -181,6 +181,7 @@ class ParamKey(str, Enum):
     Uid = "uid"
     AppId = "app_id"
     Ext = "ext"
+    GenerationBranch = "generation_branch"
     ConsoleContext = "console_context"
 
 

@@ -27,6 +27,12 @@ host.docker.internal （视 Docker 版本和系统而定）。
 
 2. 在模型管理中添加服务地址和模型 ID。OpenAI 兼容服务未启用认证时，选择“无需鉴权”。旧部署入口创建的记录随升级删除，如仍在使用对应的推理服务，请重新添加并在 Agent 或工作流中选用新记录。
 
+## 如何让 Agent 和工作流调用局域网的 HTTP 工具和 MCP 服务？
+
+部署时将承载业务工具的独立网段填入 Compose 的 `TOOL_BUSINESS_NETWORKS` 或 Helm 的 `coreLink.env.toolBusinessNetworks`，例如 `192.168.50.0/24`。填写实际路由可达的业务子网，并将平台控制面和管理服务放在该网段之外。多个网段用逗号分隔。
+
+有登记权限的成员在工具管理中填写业务 IP 或内部域名，保存后可以直接调试，并在 Agent 或工作流中选择该工具。域名由 Link 容器解析。HTTP 工具的路径、MCP 的服务发现和调用共用部署网段配置。普通模型的地址由模型执行服务访问。
+
 ## 图片理解/OCR 插件报错？
 
 1. 在 .env 中配置讯飞开放平台的 PLATFORM_APP_ID, PLATFORM_API_KEY, PLATFORM_API_SECRET。

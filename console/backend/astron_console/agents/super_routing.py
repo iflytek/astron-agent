@@ -17,6 +17,8 @@ ROUTING_RULES = (
     'To delegate, use {"action":"dispatch","message":"","tasks":[{"taskId":"search",'
     '"agentId":123,"task":"Find news with sources","reason":"Research","dependsOn":[]}]}. '
     "Use a listed available agentId and a new ASCII taskId. Combine related work for one member. "
+    "For tasks that need attachments include fileIds in source order. Use only listed IDs and "
+    "choose a member whose inputTypes include their types. Only that task receives those files. "
     "Only delegate tasks that can start now. Delegate independent work together. "
     "For dependent work, first delegate the prerequisite only. After seeing its result, decide "
     "whether to delegate the next task, change the assignment, gather more facts or ask the user. "
@@ -43,7 +45,7 @@ class Decision:
     status: str = "completed"
 
 
-def parse_decision(output, members, tasks, active, queued, results):
+def parse_decision(output, members, tasks, active, queued, results, files=None):
     source = output.strip()
     if source.startswith("```json") and source.endswith("```"):
         source = source[7:-3].strip()
@@ -85,7 +87,7 @@ def parse_decision(output, members, tasks, active, queued, results):
     assigned = {tasks[task_id]["agentId"] for task_id in active}
     seen = set(tasks)
     for assignment in assignments:
-        item = checked_assignment(assignment, members, seen, assigned, results)
+        item = checked_assignment(assignment, members, seen, assigned, results, files or {})
         checked.append(item)
         assigned.add(item["agentId"])
         seen.add(item["taskId"])
@@ -101,12 +103,13 @@ def valid_ids(items, allowed, *, limit):
     )
 
 
-def checked_assignment(assignment, members, seen, assigned, results):
+def checked_assignment(assignment, members, seen, assigned, results, files):
     if not isinstance(assignment, dict):
         raise ValueError("Invalid member task")
     task = dict(assignment)
     if "text" in task and "task" not in task:
         task["task"] = task.pop("text")
+    file_ids = task.pop("fileIds", [])
     if task.keys() != {"taskId", "agentId", "task", "reason", "dependsOn"}:
         raise ValueError("Invalid member task fields")
     task_id, agent_id = task["taskId"], task["agentId"]
@@ -124,6 +127,13 @@ def checked_assignment(assignment, members, seen, assigned, results):
         or not valid_ids(task["dependsOn"], results, limit=MAX_TASKS)
     ):
         raise ValueError("Task ID must be new and inputs must reference finished results")
+    if not valid_ids(file_ids, files, limit=10):
+        raise ValueError("Select only available fileIds")
+    for file_id in file_ids:
+        if files[file_id]["type"] not in members[agent_id].get("inputTypes", ()):
+            raise ValueError("The selected member cannot process this attachment type")
+    if file_ids:
+        task["fileIds"] = file_ids
     if not all(
         isinstance(task[key], str) and 1 <= len(task[key].strip()) <= limit
         for key, limit in (("task", 32000), ("reason", 500))

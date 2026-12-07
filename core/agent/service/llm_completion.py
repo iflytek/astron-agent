@@ -17,6 +17,7 @@ from common.otlp.trace.langfuse import (
 from common.otlp.trace.trace import Trace
 from langchain_core.messages import AIMessageChunk, BaseMessageChunk
 from loguru import logger
+from openai import BadRequestError
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 
@@ -25,6 +26,26 @@ from agent.domain.models.providers import ModelHandle, create_provider_model
 from agent.service.anthropic_completion import anthropic_completion
 
 _END = object()
+
+
+def unsupported_input(exc: Exception) -> str | None:
+    """Distinguish explicit modality refusal from authentication, invalid bytes or availability."""
+    if not isinstance(exc, BadRequestError) or not isinstance(exc.body, dict):
+        return None
+    for kind in ("image", "audio"):
+        if exc.code in {f"unsupported_{kind}_input", f"{kind}_input_not_supported"}:
+            return kind
+        message = str(exc.body.get("message", "")).lower()
+        if any(
+            phrase in message
+            for phrase in (
+                f"model does not support {kind}",
+                f"model doesn't support {kind}",
+                f"{kind} input is not supported by this model",
+            )
+        ):
+            return kind
+    return None
 
 
 def _finish_reason(chunk: AIMessageChunk) -> str | None:
@@ -263,11 +284,15 @@ class LLMCompletion:
                     config.provider,
                     type(exc).__name__,
                 )
+                unsupported = unsupported_input(exc)
                 await queue.put(
                     "data: "
                     + json.dumps(
                         {
                             "code": 1,
+                            **(
+                                {"unsupportedInput": unsupported} if unsupported else {}
+                            ),
                             "message": "Model completion failed",
                             "id": self.request_id,
                         }

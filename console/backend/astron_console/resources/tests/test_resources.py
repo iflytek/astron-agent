@@ -157,7 +157,7 @@ class ResourceTests(TransactionTestCase):
         self.assertEqual(
             self.client.get("/api/model/detail", {"modelId": self.model.pk}).status_code, 403
         )
-        with patch("astron_console.resources.clients.probe_model") as probe:
+        with patch("astron_console.agents.copywriting.completion") as probe:
             result = self.write("post", "/api/model", {"id": self.model.pk, "modelName": "stolen"})
         self.assertEqual(result.status_code, 403)
         probe.assert_not_called()
@@ -195,86 +195,87 @@ class ResourceTests(TransactionTestCase):
             "apiKeyMasked": False,
         }
 
-    def test_openai_probe_reaches_http_server_without_ambient_credentials(self):
-        import os
-        from http.server import BaseHTTPRequestHandler, HTTPServer
-        from threading import Thread
+    def test_save_model_does_not_trigger_inference(self):
+        payload = self.model_payload()
+        with patch("astron_console.agents.copywriting.completion") as completion:
+            result = self.write("post", "/api/model", payload)
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertIsNone(result.json()["data"]["verifiedAt"])
+        self.assertEqual(result.json()["data"]["capabilities"]["textOutput"], "unknown")
+        completion.assert_not_called()
 
-        from astron_console.resources.clients import probe_model
+    def test_trial_multiturn_media_and_config_bound_evidence(self):
+        import io
 
-        received = []
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.utils import timezone
+        from PIL import Image
 
-        class Receiver(BaseHTTPRequestHandler):
-            def do_POST(self):
-                received.append(
-                    (
-                        self.path,
-                        self.headers,
-                        json.loads(self.rfile.read(int(self.headers["Content-Length"]))),
-                    )
-                )
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(
-                    b'{"choices":[{"index":0,"message":{"role":"assistant","content":"ok"}}]}'
-                )
+        buffer = io.BytesIO()
+        Image.new("RGB", (1, 1), (2, 3, 5)).save(buffer, "PNG")
+        turns = [
+            {"role": "user", "text": "describe", "fileIndexes": [0]},
+            {"role": "assistant", "text": "a pixel"},
+            {"role": "user", "text": "compare", "fileIndexes": [1]},
+        ]
 
-            def log_message(self, *_):
-                pass
-
-        with (
-            HTTPServer(("127.0.0.1", 0), Receiver) as server,
-            patch.dict(
-                os.environ,
+        def post():
+            return self.client.post(
+                "/model/chat-trial",
                 {
-                    "OPENAI_API_KEY": "ambient",
-                    "OPENAI_ADMIN_KEY": "ambient-admin",
-                    "OPENAI_CUSTOM_HEADERS": "Authorization: Bearer masked\nX-Api-Key: custom",
-                    "OPENAI_PROJECT_ID": "ambient-project",
+                    "modelId": self.model.pk,
+                    "messages": json.dumps(turns),
+                    "files": [SimpleUploadedFile(f"{i}.png", buffer.getvalue()) for i in range(2)],
                 },
-            ),
-        ):
-            thread = Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            try:
-                base = f"http://127.0.0.1:{server.server_port}/gateway/v1"
-                self.assertEqual(
-                    probe_model("openai", base, "", "local-model", "none"),
-                    base + "/chat/completions",
-                )
-            finally:
-                server.shutdown()
-                thread.join()
-        path, headers, body = received[0]
-        self.assertEqual((path, body["model"]), ("/gateway/v1/chat/completions", "local-model"))
-        for name in ("Authorization", "X-Api-Key", "OpenAI-Organization", "OpenAI-Project"):
-            self.assertNotIn(name, headers)
+            )
 
-    def test_model_probe_failure_does_not_save(self):
-        with patch(
-            "astron_console.resources.clients.probe_model",
-            side_effect=UpstreamError("probe failed"),
-        ):
-            result = self.write("post", "/api/model", self.model_payload())
-        self.assertEqual(result.status_code, 502, result.content)
+        async def inference(payload, **kwargs):
+            self.assertEqual(payload["messages"][1], {"role": "assistant", "content": "a pixel"})
+            self.assertEqual(payload["messages"][2]["content"][1]["mime_type"], "image/png")
+            return "both pixels match"
+
+        with patch("astron_console.agents.copywriting.completion", new=inference):
+            result = post()
+        self.assertEqual(result.status_code, 200, result.content)
         self.model.refresh_from_db()
-        self.assertEqual(self.model.name, "Retained model")
+        self.assertEqual(
+            self.model.capability_evidence, {"textOutput": "supported", "imageInput": "supported"}
+        )
+
+        async def stale(payload, **kwargs):
+            await Model.objects.filter(pk=self.model.pk).aupdate(
+                update_time=timezone.now(), capability_evidence={}
+            )
+            return "stale"
+
+        with patch("astron_console.agents.copywriting.completion", new=stale):
+            self.assertEqual(post().status_code, 400)
+        self.model.refresh_from_db()
+        self.assertEqual(self.model.capability_evidence, {})
+
+        from astron_console.agents.copywriting import UnsupportedInput
+
+        with patch(
+            "astron_console.agents.copywriting.completion", side_effect=UnsupportedInput("image")
+        ):
+            self.assertEqual(post().status_code, 400)
+        self.model.refresh_from_db()
+        self.assertEqual(self.model.capability_evidence, {"imageInput": "unsupported"})
 
     def test_model_unchanged_key_loaded_server_side(self):
         with patch(
-            "astron_console.resources.clients.probe_model",
+            "astron_console.agents.copywriting.completion",
             return_value="https://example.com/v1/chat/completions",
         ) as probe:
             result = self.write("post", "/api/model", self.model_payload())
         self.assertEqual(result.status_code, 200, result.content)
-        self.assertEqual(probe.call_args.args[2], "retained-secret")
+        probe.assert_not_called()
         self.model.refresh_from_db()
         self.assertEqual((self.model.uid, self.model.api_key), ("legacy-owner", "retained-secret"))
 
     def test_change_origin_requires_fresh_key_before_probe(self):
         payload = {**self.model_payload(), "endpoint": "https://different.test/v1"}
-        with patch("astron_console.resources.clients.probe_model") as probe:
+        with patch("astron_console.agents.copywriting.completion") as probe:
             result = self.write("post", "/api/model", payload)
             self.assertEqual(result.status_code, 400, result.content)
             probe.assert_not_called()
@@ -285,11 +286,11 @@ class ResourceTests(TransactionTestCase):
         Model.objects.filter(pk=self.model.pk).update(is_think=True, multi_mode=True)
         payload = {**self.model_payload(), "authMode": "none", "modelName": "", "apiKey": ""}
         with patch(
-            "astron_console.resources.clients.probe_model", return_value=self.model.url
+            "astron_console.agents.copywriting.completion", return_value=self.model.url
         ) as probe:
             result = self.write("post", "/api/model", payload)
             self.assertEqual(result.status_code, 200, result.content)
-        probe.assert_called_once_with("openai", payload["endpoint"], "", self.model.domain, "none")
+        probe.assert_not_called()
         self.model.refresh_from_db()
         self.assertTrue(self.model.credentials_ready)
         self.assertTrue(self.model.multi_mode and self.model.is_think)
@@ -298,7 +299,7 @@ class ResourceTests(TransactionTestCase):
         self.assertFalse(result.json()["data"]["apiKeyMasked"])
 
     def test_no_auth_rejects_other_protocols_or_supplied_key(self):
-        with patch("astron_console.resources.clients.probe_model") as probe:
+        with patch("astron_console.agents.copywriting.completion") as probe:
             for changes in (
                 {"apiKey": "unused"},
                 {"provider": "anthropic"},
@@ -317,10 +318,10 @@ class ResourceTests(TransactionTestCase):
             "provider": "deepseek",
             "endpoint": "https://api.deepseek.com/v1",
         }
-        with patch("astron_console.resources.clients.probe_model", return_value=endpoint) as probe:
+        with patch("astron_console.agents.copywriting.completion", return_value=endpoint) as probe:
             saved = self.write("post", "/api/model", payload)
         self.assertEqual(saved.status_code, 200, saved.content)
-        self.assertEqual(probe.call_args.args[0], "openai")
+        probe.assert_not_called()
         listing = self.write("post", "/api/model/list", {"type": 2})
         detail = self.client.get("/api/model/detail", {"modelId": self.model.pk, "llmSource": 0})
         self.assertEqual(listing.status_code, 200, listing.content)

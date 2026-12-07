@@ -17,6 +17,8 @@ RESOURCE_LISTS = ("tools", "skills", "mcpServerIds", "repoIds", "workflows")
 def approved_refs(frozen):
     return {
         "modelId": frozen.get("modelId"),
+        "mcpTargetRevisions": frozen.get("mcpTargetRevisions", {}),
+        "generationModels": frozen.get("generationModels", {}),
         **{key: sorted({str(value) for value in refs(frozen.get(key))}) for key in RESOURCE_LISTS},
     }
 
@@ -36,6 +38,11 @@ def authorized_member(scope, frozen, allowed):
         not set(current[key]).issubset(original.get(key, [])) for key in RESOURCE_LISTS
     ):
         raise PermissionDenied("成员使用了发布时未授权的资源")
+    for resource, revision in current["mcpTargetRevisions"].items():
+        if revision != original.get("mcpTargetRevisions", {}).get(resource, 1):
+            raise PermissionDenied("成员 MCP 地址已变更，请重新发布超级 Agent")
+    if current["generationModels"] != original.get("generationModels", {}):
+        raise PermissionDenied("成员生成模型授权已变更")
     approved = allowed.get("dependencies")
     if not isinstance(approved, dict) or not all(
         isinstance(approved.get(key), dict) for key in ("agents", "workflows")
@@ -59,6 +66,7 @@ def draft(agent):
         "botDesc": agent.bot_desc or "",
         "avatar": agent.avatar or "",
         "modelId": agent.model_id,
+        "generationModels": config.get("generationModels", {}),
         "members": config.get("members", []),
         "timeoutSeconds": config.get("timeoutSeconds"),
     }

@@ -44,6 +44,17 @@ export enum LLMSource {
   OFFICIAL = 1, // 官方模型
 }
 
+export type GenerationOperation = 'image' | 'speech';
+export type ModelPurpose = 'chat' | GenerationOperation;
+export type GenerationModels = Partial<Record<GenerationOperation, number>>;
+export type CapabilityState = 'unknown' | 'supported' | 'unsupported';
+export type ModelCapabilities = Partial<
+  Record<
+    'textOutput' | 'reasoning' | 'imageInput' | 'audioInput',
+    CapabilityState
+  >
+>;
+
 export type ModelAuthMode = 'api_key' | 'none';
 
 export enum ModelProviderType {
@@ -110,6 +121,9 @@ export type CategoryTreeResponse = CategoryNode[];
 
 // 模型信息
 export interface ModelInfo {
+  operation?: ModelPurpose;
+  capabilities?: ModelCapabilities;
+  verifiedAt?: string | null;
   id: number;
   name: string;
   provider?: ModelProviderType | string | null;
@@ -158,6 +172,8 @@ export interface ModelListData {
 
 // 模型筛选参数
 export interface ModelFilterParams {
+  operation?: ModelPurpose;
+
   type: ModelType; // 模型类型：0-全部，1-公共模型，2-个人模型
   page: number; // 页码
   filter: LLMSource; // 筛选类型：0-全部；1-自定义模型
@@ -167,6 +183,8 @@ export interface ModelFilterParams {
 
 // 模型创建/编辑表单数据
 export interface ModelFormData {
+  operation?: ModelPurpose;
+
   modelName: string;
   modelDesc: string;
   interfaceAddress: string;
@@ -299,6 +317,8 @@ export interface ConfigObject {
 
 // 模型创建参数
 export interface ModelCreateParams {
+  operation?: ModelPurpose;
+
   endpoint: string; // 接口地址
   apiKey?: string; // API密钥
   modelName: string; // 模型名称

@@ -274,6 +274,8 @@ coreLink:
     # Empty values derive this release's AI Tools URL and its four exact tool paths.
     aitoolsBaseUrl: ""
     privateEndpointAllowList: ""
+    # Comma-separated, routed business LANs isolated from platform and management services.
+    toolBusinessNetworks: ""
     mysqlHost: ""
     mysqlPort: 3306
     mysqlUser: root

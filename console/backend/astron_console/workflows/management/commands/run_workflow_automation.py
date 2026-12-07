@@ -5,6 +5,7 @@ import time
 from django.core.management.base import BaseCommand
 from django.db import close_old_connections
 
+from astron_console.resources.generation import purge_expired_trials
 from astron_console.workflows.automation import (
     claim_due,
     claim_pending,
@@ -26,6 +27,7 @@ class Command(BaseCommand):
             close_old_connections()
             if time.monotonic() >= next_cleanup:
                 WorkflowAuthoringTurn.remove_expired()
+                purge_expired_trials()
                 next_cleanup = time.monotonic() + 60
             reap_abandoned()
             claim_due()

@@ -70,6 +70,134 @@ class RuntimeTests(TransactionTestCase):
             data=json.dumps(self.graph),
         )
 
+    def test_canvas_upload_binds_user_workflow_and_typed_input(self):
+        from django.core.exceptions import PermissionDenied, ValidationError
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        from astron_console.workflows.lifecycle import resolve_canvas_uploads
+
+        start = self.graph["nodes"][0]
+        start["data"]["outputs"].append(
+            {"name": "x", "fileType": "file", "allowedFileType": ["txt"]}
+        )
+        self.workflow.data = json.dumps(self.graph)
+        self.workflow.save(update_fields=["data"])
+        with (
+            patch("astron_console.publishing.public_files.ensure_workflow_input_bucket"),
+            patch("astron_console.publishing.public_files.storage.put"),
+        ):
+            result = self.client.post(
+                "/workflow/upload-file",
+                {
+                    "flowId": self.workflow.flow_id,
+                    "field": "x",
+                    "files": SimpleUploadedFile("a.txt", b"Hello"),
+                },
+            )
+        self.assertEqual(result.status_code, 200, result.content)
+        token = result.json()["data"][0]
+        from types import SimpleNamespace
+
+        run = SimpleNamespace(
+            inputs={"x": token},
+            graph={
+                "nodes": [
+                    {
+                        "id": "node-start::1",
+                        "data": {
+                            "outputs": [
+                                {"name": "x", "fileType": "file", "allowedFileType": ["txt"]}
+                            ]
+                        },
+                    }
+                ],
+                "edges": [],
+            },
+            kind="workflow",
+            uid=self.scope.uid,
+            workflow_id=self.workflow.pk,
+            space_id=None,
+        )
+        with patch(
+            "astron_console.publishing.public_files.signed_workflow_file_url",
+            return_value="private",
+        ) as sign:
+            self.assertEqual(resolve_canvas_uploads(run, self.scope), {"x": "private"})
+            self.assertEqual(sign.call_count, 1)
+            run.uid = "other"
+            with self.assertRaises(PermissionDenied):
+                resolve_canvas_uploads(run, self.scope)
+            run.uid = self.scope.uid
+            run.graph["nodes"][0]["data"]["outputs"][0]["allowedFileType"] = ["image"]
+            with self.assertRaises(ValidationError):
+                resolve_canvas_uploads(run, self.scope)
+            self.assertEqual(sign.call_count, 1)
+
+    def test_model_input_policy_intersects_formats_and_checks_upload_before_storage(self):
+        from types import SimpleNamespace
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        from astron_console.publishing.public_files import publication_input_policy
+
+        start, agent = self.graph["nodes"][:2]
+        start["data"]["outputs"].append(
+            {"name": "clip", "fileType": "file", "allowedFileType": ["audio"]}
+        )
+        params = {"flowId": self.workflow.flow_id, "field": "clip"}
+
+        def save_graph():
+            self.workflow.data = json.dumps(self.graph)
+            self.workflow.save(update_fields=["data"])
+
+        save_graph()
+        self.assertIn(
+            "flac", self.client.get("/workflow/upload-formats", params).json()["data"]["extensions"]
+        )
+        agent["data"]["inputs"] = [
+            {
+                "name": "SYSTEM_AUDIO",
+                "fileType": "audio",
+                "schema": {
+                    "value": {"type": "ref", "content": {"nodeId": start["id"], "name": "clip"}}
+                },
+            }
+        ]
+        save_graph()
+        policy = self.client.get("/workflow/upload-formats", params).json()["data"]
+        self.assertEqual(policy["extensions"], ["mp3", "wav"])
+        self.assertEqual(
+            self.client.get(
+                "/workflow/upload-formats",
+                {**params, "field": "SYSTEM_AUDIO", "nodeId": agent["id"]},
+            ).json()["data"],
+            policy,
+        )
+        candidate = SimpleNamespace(
+            definition={
+                "graph": self.graph,
+                "executionSnapshots": {
+                    "agents": {str(self.agent.pk): {"versionId": self.version.pk}}
+                },
+            },
+            owner_uid=self.scope.uid,
+            space_id=None,
+        )
+        self.assertEqual(publication_input_policy(candidate, "clip"), policy)
+        with patch("astron_console.publishing.public_files.storage.put") as put:
+            for name in ("file.flac", "fake.wav"):
+                response = self.client.post(
+                    "/workflow/upload-file",
+                    {**params, "files": SimpleUploadedFile(name, b"wrong format")},
+                )
+                self.assertEqual(response.status_code, 400)
+            put.assert_not_called()
+        self.model.provider = "anthropic"
+        self.model.save(update_fields=["provider"])
+        policy = self.client.get("/workflow/upload-formats", params).json()["data"]
+        self.assertEqual(policy["extensions"], [])
+        self.assertIn("不兼容", policy["error"])
+
     def post(self, url, payload, internal=False):
         headers = {"HTTP_X_WORKFLOW_INTERNAL_KEY": "test-internal-key"} if internal else {}
         return self.client.post(

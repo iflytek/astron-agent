@@ -23,6 +23,7 @@ from .common import (
     text,
     upstream_errors,
 )
+from .model_trials import capabilities
 from .models import (
     CustomCategory,
     CustomCategoryRelation,
@@ -38,10 +39,11 @@ READ = "ModelController_list_POST"
 
 
 def model_data(row):
-    data = serialize(row, exclude=("api_key",))
+    data = serialize(row, exclude=("api_key", "capability_evidence"))
     data.update(
         apiKey="********" if row.api_key else "",
         apiKeyMasked=bool(row.api_key),
+        capabilities=capabilities(row),
         icon=row.image_url or "",
         llmSource=0,
         modelId=row.id,
@@ -64,6 +66,8 @@ def official_data(row):
         tag=[],
         categoryTree=category_tree(row.id),
         status=1,
+        operation="chat",
+        capabilities=capabilities(row),
     )
     return data
 
@@ -176,6 +180,8 @@ def model_list(request):
     if type(model_filter) is not int or model_filter not in (0, 1):
         raise ValidationError("模型筛选类型无效")
     query = listing(Model.objects.filter(is_deleted=False), scope, payload)
+    if payload.get("operation"):
+        query = query.filter(operation=payload["operation"])
     if model_filter == 1:
         query = query.filter(type=1)
     return page(query, payload, model_data)
@@ -271,13 +277,30 @@ def save_model(request):
     else:
         scope = scope_for(request, WRITE)
         row = Model(uid=scope.uid, space_id=scope.space_id, type=1, enable=True, status=1)
+    previous = (row.url, row.domain, row.api_key, row.auth_mode, row.provider)
     populate(row, payload)
     provider = clients.normalize_provider(payload.get("provider"))
     endpoint = text(payload, "endpoint", required=True)
     endpoint_origin(endpoint)
     row.auth_mode, row.api_key = model_credential(row, payload, provider, endpoint)
-    row.url = clients.probe_model(provider, endpoint, row.api_key, row.domain, row.auth_mode)
+    operation = payload.get("operation", row.operation)
+    if operation not in ("chat", "image", "speech"):
+        raise ValidationError("请选择有效的模型用途")
+    if row.pk and row.operation != operation:
+        raise ValidationError("模型用途不可更改，请新增模型")
+    row.operation = operation
+    if operation == "chat":
+        row.url = clients.chat_endpoint(provider, endpoint, row.domain)
+    else:
+        from .generation import generation_base
+
+        if provider != "openai":
+            raise ValidationError("图像生成和语音合成需要 OpenAI 兼容协议")
+        row.url = generation_base(endpoint, operation)
     row.provider = provider
+    if previous != (row.url, row.domain, row.api_key, row.auth_mode, provider):
+        row.verified_at = None
+        row.capability_evidence = {}
     with transaction.atomic():
         row.save()
         bind_categories(row, payload)
@@ -298,7 +321,7 @@ def _java_llm_id(pk):
 
 
 def ensure_unreferenced(row):
-    from astron_console.agents.models import Agent, AgentVersion
+    from astron_console.agents.models import Agent, AgentState, AgentVersion
     from astron_console.workflows.models import Workflow, WorkflowVersion
 
     tables = connection.introspection.table_names()
@@ -313,6 +336,17 @@ def ensure_unreferenced(row):
             ).exists()
         ):
             raise ValidationError("模型仍被 Agent 版本引用，无法删除")
+        for table, entity, field in [
+            ("console_agent_state", AgentState, "config"),
+            ("console_agent_version", AgentVersion, "definition"),
+        ]:
+            if table in tables and row.operation in ("speech", "image"):
+                lookup = f"{field}__generationModels__{row.operation}__in"
+                if entity.objects.filter(
+                    agent_id__in=Agent.objects.filter(is_delete=0).values("pk"),
+                    **{lookup: [row.pk, str(row.pk)]},
+                ).exists():
+                    raise ValidationError("模型仍被 Agent 的生成能力引用，无法删除")
     if "workflow" in tables:
         refs = {str(value) for value in (row.id, _java_llm_id(row.id), (row.id + 123456) ^ 654321)}
 

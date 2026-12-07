@@ -30,11 +30,20 @@ def graph_value(value):
     return normalize_graph(value)
 
 
-def freeze_graph(scope, value):
+def freeze_graph(scope, value, *, versioned=False):
+    from .protocol import bound_mcp
+
     graph = graph_value(value)
     for node in graph_nodes(graph):
         if node.get("id", "").startswith("agent::"):
             require_agent_reference(node)
+        elif node.get("id", "").startswith("mcp::"):
+            params = node["data"]["nodeParam"]
+            row = bound_mcp(scope, node, params)
+            revision = params.get("mcpTargetRevision", 1) if versioned else row.target_revision
+            if revision != row.target_revision:
+                raise ValidationError("MCP 服务地址已变更，请重新保存并发布工作流")
+            params["mcpTargetRevision"] = revision
     return graph
 
 
@@ -115,7 +124,7 @@ def freeze_dependencies(
             snapshots["workflows"][key] = {"graph": current, "version_id": None}
         else:
             version = current_workflow_version(row)
-            current = freeze_graph(scope, version.data)
+            current = freeze_graph(scope, version.data, versioned=True)
             snapshots["workflows"][key] = {"graph": current, "version_id": version.pk}
         for node in graph_nodes(current):
             param = (node.get("data") or {}).get("nodeParam") or {}
@@ -223,13 +232,13 @@ def runtime_identity(context):
         else:
             raise PermissionDenied
     elif root.agent_run_id == str(context.get("run_id")):
-        from astron_console.agents.definitions import get_scoped_agent
+        from astron_console.agents.definitions import effective_definition, get_scoped_agent
         from astron_console.agents.models import AgentRun
         from astron_console.agents.resource_resolution import resolve_resources
 
         parent = AgentRun.objects.get(pk=root.agent_run_id)
         get_scoped_agent(scope, root.agent_id)
-        resolve_resources(scope, parent.definition)
+        resolve_resources(scope, effective_definition(parent.definition))
         allowed = refs(parent.definition.get("workflows"))
         chain = root.call_chain
     else:

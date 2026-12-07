@@ -156,7 +156,7 @@ def _snapshot_candidate(scope, bot_id, version_id=None, *, expected_revision=Non
             )
             if version is None:
                 raise Http404
-            graph = freeze_graph(scope, version.data)
+            graph = freeze_graph(scope, version.data, versioned=True)
             to_protocol(graph, workflow, scope)
         config = {
             "graph": graph,

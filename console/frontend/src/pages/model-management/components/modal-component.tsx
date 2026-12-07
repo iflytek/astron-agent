@@ -104,6 +104,7 @@ interface BuildSubmitParamsArgs {
 const buildSubmitParams = (args: BuildSubmitParamsArgs): ModelCreateParams => {
   const { modelInfo, tags, modelParams } = args;
   return {
+    operation: modelInfo.operation ?? 'chat',
     endpoint: modelInfo?.interfaceAddress,
     authMode: modelInfo.authMode,
     ...(modelInfo.authMode === 'api_key' && { apiKey: modelInfo.apiKEY }),
@@ -332,6 +333,10 @@ const ModelBasicForm = ({
       ...modelInfo,
       interfaceAddress: nextEndpoint,
       provider: nextProvider,
+      operation:
+        nextProvider === ModelProviderType.OPENAI
+          ? modelInfo.operation
+          : 'chat',
       apiKEY:
         sameOrigin && nextProvider === currentProvider ? modelInfo.apiKEY : '',
       authMode:
@@ -350,7 +355,9 @@ const ModelBasicForm = ({
         <Select
           aria-label={t('model.protocol')}
           value={currentProvider}
-          disabled={lockProvider}
+          disabled={
+            lockProvider || (Boolean(modelId) && modelInfo.operation !== 'chat')
+          }
           style={{ width: '100%' }}
           options={[
             {
@@ -371,6 +378,21 @@ const ModelBasicForm = ({
           }
         />
       </div>
+      <label className="flex flex-col gap-2 text-sm">
+        {t('model.purpose')}
+        <Select
+          aria-label={t('model.purpose')}
+          value={modelInfo.operation ?? 'chat'}
+          disabled={
+            Boolean(modelId) || currentProvider !== ModelProviderType.OPENAI
+          }
+          options={(['chat', 'image', 'speech'] as const).map(value => ({
+            value,
+            label: t('model.' + value),
+          }))}
+          onChange={operation => setModelInfo({ ...modelInfo, operation })}
+        />
+      </label>
       <div className="flex flex-col gap-2 font-normal text-sm">
         <div className="flex items-center justify-between">
           <div>{t('model.displayNameOptional')}</div>
@@ -421,7 +443,11 @@ const ModelBasicForm = ({
           maxLength={1024}
           showCount
           aria-label={t('model.interfaceAddress')}
-          placeholder={t('model.endpointHint')}
+          placeholder={
+            modelInfo.operation === 'chat'
+              ? t('model.endpointHint')
+              : 'https://api.openai.com/v1'
+          }
           className="global-input w-full"
           value={modelInfo?.interfaceAddress}
           onChange={e => updateConnection(e.target.value, currentProvider)}
@@ -687,6 +713,7 @@ const useModelForm = (): {
     apiKEY: '',
     domain: '',
     provider: DEFAULT_MODEL_PROVIDER,
+    operation: 'chat',
     authMode: 'api_key',
   });
   const [tags, setTags] = useState<string[]>([]);
@@ -920,6 +947,7 @@ const updateBasicInfo = (
     apiKEY: data?.apiKey || '',
     domain: data?.domain || '',
     provider: normalizeModelProvider(data?.provider),
+    operation: data.operation ?? 'chat',
     authMode: data.authMode ?? 'api_key',
   });
   formState.beforeModelKeys.current = data?.apiKey || '';
@@ -1198,7 +1226,7 @@ export function CreateModal({
                 !modalState.modelInfo.apiKEY.trim())
             }
           >
-            {modalState.t('model.verifyAndSave')}
+            {modalState.t('model.saveModel')}
           </Button>
           <Button
             type="text"

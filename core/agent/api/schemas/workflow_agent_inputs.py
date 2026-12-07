@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Union
+from typing import Any, Dict, List, Literal, Union
 
 from common.utils.model_auth import ModelAuthMode, validate_model_auth
 from pydantic import BaseModel, Field, SecretStr, StrictBool, model_validator
@@ -63,6 +63,10 @@ class TavilyToolInputs(BaseModel):
 
 
 class CustomCompletionPluginInputs(BaseModel):
+    link_grant_token: SecretStr = Field(default=SecretStr(""), exclude=True, repr=False)
+    generation_operations: list[Literal["image", "speech"]] = Field(
+        default_factory=list, max_length=2
+    )
     tavily: list[TavilyToolInputs] = Field(default_factory=list, max_length=100)
     tools: List[Union[str, Dict[str, Any]]] = Field(default_factory=list)
     mcp_server_ids: list[str] = Field(default_factory=list)

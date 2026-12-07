@@ -65,6 +65,35 @@ def owned_run(request, run_id, permission=READ):
     return reconcile(run)
 
 
+def canvas_upload_policy(request, values):
+    from .upload_policy import input_policy
+
+    scope = scope_for(request, EXECUTE)
+    workflow = get_workflow(scope, values.get("flowId"), EXECUTE)
+    graph, _ = select_graph(workflow, values.get("version") or None)
+    policy = input_policy(graph, scope, values.get("field"), node_id=values.get("nodeId") or "")
+    return scope, workflow, policy
+
+
+@api_endpoint(["GET"])
+def upload_formats(request):
+    return canvas_upload_policy(request, request.GET)[2]
+
+
+@api_endpoint(["POST"])
+@upstream_errors
+def upload_input(request):
+    from astron_console.publishing.public_files import store_workflow_input
+
+    from .upload_policy import require_extension
+
+    scope, workflow, policy = canvas_upload_policy(request, request.payload)
+    upload = request.FILES.get("files")
+    category = require_extension(policy, upload.name if upload else "")
+    binding = ["canvas", workflow.pk, scope.uid, scope.space_id]
+    return [store_workflow_input(upload, category, binding)]
+
+
 @api_endpoint(["POST"])
 def chat(request):
     scope = scope_for(request, EXECUTE)

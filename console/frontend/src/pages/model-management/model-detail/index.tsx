@@ -6,6 +6,7 @@ import { getModelDetail } from '@/services/model';
 import dayjs from 'dayjs';
 import ModelDetailHeader from './components/model-detail-header';
 import ModelInfoDisplay from './components/model-info-display';
+import ModelTrial from './components/model-trial';
 import ModelConfigSection from './components/model-config-section';
 import {
   ModelInfo,
@@ -186,6 +187,12 @@ function index(): React.JSX.Element {
               llmSource={llmSource}
             />
 
+            {modelDetail && (
+              <ModelTrial
+                key={`${modelDetail.llmSource}:${modelDetail.modelId}`}
+                model={modelDetail}
+              />
+            )}
             <ModelConfigSection
               modelDetail={modelDetail}
               llmSource={llmSource}

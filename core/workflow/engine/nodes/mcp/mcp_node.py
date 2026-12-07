@@ -5,7 +5,7 @@ from typing import Any
 import aiohttp
 import httpx
 from aiohttp import ClientTimeout
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 
 from workflow.engine.entities.private_config import PrivateConfig
 from workflow.engine.entities.variable_pool import VariablePool
@@ -29,6 +29,7 @@ class MCPNode(BaseNode):
     """
 
     _private_config = PrivateConfig()
+    linkGrantToken: SecretStr = Field(default=SecretStr(""), exclude=True, repr=False)
     mcpServerId: str = Field(default="", description="MCP server unique identifier")
     mcpServerUrl: str = Field(default="", description="MCP server endpoint URL")
     toolName: str = Field(..., description="Name of the MCP tool to execute")
@@ -85,7 +86,11 @@ class MCPNode(BaseNode):
             async with aiohttp.ClientSession(
                 timeout=ClientTimeout(total=5 * 60, sock_connect=30)
             ) as session:
-                async with session.post(url, json=req_body) as resp:
+                token = self.linkGrantToken.get_secret_value()
+                headers = {"X-Astron-Link-Grant": token} if token else {}
+                async with session.post(
+                    url, json=req_body, headers=headers, allow_redirects=False
+                ) as resp:
                     if resp.status != httpx.codes.OK:
                         cause_error = (
                             f"Status code: {resp.status}, "

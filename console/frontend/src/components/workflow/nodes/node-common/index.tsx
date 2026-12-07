@@ -611,6 +611,7 @@ type DebugInputActions = Pick<
   UseSingleNodeDebuggingReturn,
   'uploadComplete' | 'handleFileUpload' | 'handleDeleteFile'
 > & {
+  nodeId?: string;
   uploadFile?: (
     file: File,
     field: string,
@@ -699,6 +700,7 @@ const renderFileUpload = (
     handleFileUpload,
     handleDeleteFile,
     uploadFile,
+    nodeId,
     disabled,
   }: DebugInputActions
 ): React.ReactElement => {
@@ -711,6 +713,10 @@ const renderFileUpload = (
       <FlowUpload
         {...{
           multiple,
+          field: params.name,
+          nodeId,
+          publicPolicy: params.uploadPolicy,
+          removeFile: fileId => handleDeleteFile(index, fileId),
           uploadType: generateUploadType(params.fileType ?? ''),
           uploadComplete: (event, fileId) =>
             uploadComplete(event, index, fileId),

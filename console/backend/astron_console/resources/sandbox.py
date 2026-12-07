@@ -88,6 +88,7 @@ def model_runtime(request):
     workflow = workflow_scope(request.GET.get("flowId"))
     query = Model.objects.filter(
         id=number(request.GET.get("modelId")),
+        operation="chat",
         is_deleted=False,
         enable=True,
         space_id=workflow.space_id,

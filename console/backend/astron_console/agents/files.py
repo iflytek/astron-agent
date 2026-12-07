@@ -20,19 +20,22 @@ from astron_console.spaces.permissions import ResourceScope
 
 from .conversation_models import AgentFile, AgentRun, new_id
 from .definitions import WRITE, get_agent, get_scoped_agent
+from .media import verified_media_type
 
 logger = logging.getLogger(__name__)
 MAX_SIZE = 20 * 1024 * 1024
 MAX_TEXT = 100000
 
 
-def file_data(row):
+def file_data(row, *, super_agent=False):
+    route = "super-agents" if super_agent else "agents"
     return {
         "id": row.pk,
         "name": row.name,
         "size": row.size,
         "direction": row.direction,
-        "downloadUrl": f"/console-api/agents/{row.agent_id}/files/{row.pk}",
+        "contentType": row.content_type,
+        "downloadUrl": f"/console-api/{route}/{row.agent_id}/files/{row.pk}",
     }
 
 
@@ -67,7 +70,7 @@ def extract(upload):
         except Exception:
             raise ValidationError("Word文档解析失败") from None
     else:
-        raise ValidationError("支持txt、md、csv、json、pdf和docx文件")
+        raise ValidationError("支持 JPEG、PNG、WAV、MP3 及 TXT、MD、CSV、JSON、PDF、DOCX 文件")
     if not text.strip():
         raise ValidationError("文件未提取到文本，扫描文档请先进行OCR")
     if len(text) > MAX_TEXT:
@@ -82,11 +85,13 @@ def store_file(upload, agent, scope, *, direction="input", run_id=None):
     name = PurePosixPath(upload.name.replace("\\", "/")).name
     if not name or len(name) > 255:
         raise ValidationError("文件名无效")
-    content = extract(upload) if direction == "input" else ""
+    media_type = verified_media_type(upload) if direction == "input" else None
+    content = extract(upload) if direction == "input" and not media_type else ""
+    mime = media_type or upload.content_type or "application/octet-stream"
     identifier = new_id()
     bucket = storage.bucket() if direction == "input" else settings.SKILL_SANDBOX_ARTIFACT_BUCKET
     key = f"agent-files/{agent.pk}/{identifier}/{name}"
-    storage.put(key, upload, upload.size, upload.content_type or "application/octet-stream", bucket)
+    storage.put(key, upload, upload.size, mime, bucket)
     try:
         return AgentFile.objects.create(
             id=identifier,
@@ -98,7 +103,7 @@ def store_file(upload, agent, scope, *, direction="input", run_id=None):
             object_key=key,
             bucket=bucket,
             text=content,
-            content_type=upload.content_type or "application/octet-stream",
+            content_type=mime,
             direction=direction,
             run_id=run_id,
         )
@@ -109,23 +114,37 @@ def store_file(upload, agent, scope, *, direction="input", run_id=None):
 
 @api_endpoint(["POST"])
 @upstream_errors
-def upload(request, agent_id):
-    agent, scope = get_agent(request, agent_id)
+def upload(request, agent_id, super_agent=False):
+    from .super_definitions import get_super_agent
+
+    agent, scope = (get_super_agent if super_agent else get_agent)(request, agent_id)
     try:
         row = store_file(request.FILES.get("file"), agent, scope)
     except ResourceServiceError:
         raise UpstreamError("文件存储失败，请重试") from None
     logger.info("Agent input uploaded agent=%s file=%s uid=%s", agent.pk, row.pk, scope.uid)
-    return file_data(row)
+    return file_data(row, super_agent=super_agent)
 
 
 @api_endpoint(["GET"])
 @upstream_errors
-def download(request, agent_id, file_id):
-    _, scope = get_agent(request, agent_id)
-    row = AgentFile.objects.filter(
-        pk=file_id, agent_id=agent_id, uid=scope.uid, space_id=scope.space_id
-    ).first()
+def download(request, agent_id, file_id, super_agent=False):
+    from .super_definitions import get_super_agent
+
+    _, scope = (get_super_agent if super_agent else get_agent)(request, agent_id)
+    from astron_console.publishing.models import PublicRunGrant
+
+    row = (
+        AgentFile.objects.filter(
+            pk=file_id,
+            agent_id=agent_id,
+            uid=scope.uid,
+            space_id=scope.space_id,
+            publicfilegrant__isnull=True,
+        )
+        .exclude(direction="output", run_id__in=PublicRunGrant.objects.values("run_id"))
+        .first()
+    )
     if row is None:
         raise Http404
     try:

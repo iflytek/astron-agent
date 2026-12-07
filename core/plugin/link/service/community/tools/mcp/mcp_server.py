@@ -7,6 +7,7 @@ error handling, observability tracing, and security validations.
 
 import asyncio
 import os
+import socket
 from typing import Any, Dict, Optional, Tuple
 
 from common.otlp.log_trace.node_trace_log import NodeTraceLog, Status
@@ -51,6 +52,8 @@ async def _reject_unsafe_mcp_url(url: str) -> ErrCode | None:
     try:
         await validate_resolved_destination_async(url)
     except OutboundPolicyError as exc:
+        if isinstance(exc.__cause__, socket.gaierror):
+            return ErrCode.MCP_SERVER_DNS_ERR
         if exc.blocked:
             return ErrCode.MCP_SERVER_BLACKLIST_URL_ERR
         return ErrCode.MCP_SERVER_LOCAL_URL_ERR
@@ -104,6 +107,8 @@ async def _process_mcp_server_by_url(
 
 def _transport_error_code(error: MCPTransportError) -> ErrCode:
     """Map a transport setup phase to the existing public MCP error codes."""
+    if error.authorization_denied:
+        return ErrCode.MCP_SERVER_AUTH_ERR
     if error.phase == "initialization":
         return ErrCode.MCP_SERVER_INITIAL_ERR
     if error.phase == "session creation":

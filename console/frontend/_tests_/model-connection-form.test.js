@@ -95,7 +95,7 @@ async function renderForm({ model, initialEndpoint } = {}) {
     save: () =>
       renderer.root
         .findAllByType('button')
-        .find(button => button.props.children === 'model.verifyAndSave'),
+        .find(button => button.props.children === 'model.saveModel'),
     image: () => renderer.root.findByType('img').props.src,
     close: () => act(() => renderer.unmount()),
   };

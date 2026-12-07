@@ -1,4 +1,13 @@
-import { type AgentKind, type AgentSession } from '@/services/agents';
+import type {
+  GenerationModels,
+  GenerationOperation,
+  ModelCapabilities,
+} from '@/types/model';
+import {
+  type AgentFile,
+  type AgentKind,
+  type AgentSession,
+} from '@/services/agents';
 import useSpaceStore from '@/store/space-store';
 import http, { getLanguageCode } from '@/utils/http';
 import { fetchSseWithContext } from '@/utils/sse-request';
@@ -21,6 +30,10 @@ export interface SuperAgent {
   name: string;
   description: string;
   modelId: number | null;
+  generationModels?: GenerationModels;
+  mediaCapabilities?: ModelCapabilities;
+  chatMediaCapabilities?: ModelCapabilities;
+  currentGenerationOperations?: GenerationOperation[];
   modelUnavailableReason?: string;
   members: Member[];
   timeoutSeconds: number | null;
@@ -41,6 +54,7 @@ export interface Draft {
   name: string;
   description: string;
   modelId: number | null;
+  generationModels?: GenerationModels;
   members: Member[];
   timeoutSeconds: number | null;
   revision: number;
@@ -92,6 +106,7 @@ export type RunEvent = {
 }[keyof Events];
 
 export interface Run {
+  files?: AgentFile[];
   id: string;
   question: string;
   answer: string;
@@ -163,7 +178,7 @@ export const stopSuperAgentRun = (id: number, run: string) =>
 
 const streamTurn = async (
   path: string,
-  payload: { message: string; requestId: string } | undefined,
+  payload: { message: string; files?: string[]; requestId: string } | undefined,
   onEvent: (event: RunEvent) => void,
   signal: AbortSignal
 ): Promise<void> => {
@@ -223,7 +238,7 @@ const streamTurn = async (
 export const streamSuperAgent = (
   id: number,
   session: string,
-  payload: { message: string; requestId: string },
+  payload: { message: string; files?: string[]; requestId: string },
   onEvent: (event: RunEvent) => void,
   signal: AbortSignal
 ): Promise<void> =>

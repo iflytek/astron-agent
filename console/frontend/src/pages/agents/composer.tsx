@@ -1,3 +1,5 @@
+import { attachmentAccept, AgentMedia } from '@/components/agent-media';
+import type { AgentFile } from '@/services/agents';
 import { Button } from 'antd';
 import {
   ArrowUpOutlined,
@@ -19,7 +21,9 @@ interface ComposerProps {
   sendDisabled: boolean;
   stopDisabled: boolean;
   uploading: boolean;
-  files: { id: string; name: string }[];
+  attachmentHint?: string;
+  files: AgentFile[];
+  mediaUrl?: (file: AgentFile) => string | undefined;
   fileInput?: RefObject<HTMLInputElement>;
   uploadDisabled?: boolean;
   onUpload: (files: FileList | null) => void;
@@ -39,7 +43,9 @@ export default function AgentComposer({
   sendDisabled,
   stopDisabled,
   uploading,
+  attachmentHint,
   files,
+  mediaUrl,
   fileInput,
   uploadDisabled,
   onUpload,
@@ -51,6 +57,22 @@ export default function AgentComposer({
   return (
     <form
       className="agents-composer"
+      onDragOver={event => {
+        if (fileInput && event.dataTransfer.types.includes('Files'))
+          event.preventDefault();
+      }}
+      onDrop={event => {
+        if (!fileInput || !event.dataTransfer.files.length) return;
+        event.preventDefault();
+        if (!disabled && !uploading && !uploadDisabled)
+          onUpload(event.dataTransfer.files);
+      }}
+      onPaste={event => {
+        if (!fileInput || !event.clipboardData.files.length) return;
+        event.preventDefault();
+        if (!disabled && !uploading && !uploadDisabled)
+          onUpload(event.clipboardData.files);
+      }}
       onSubmit={event => {
         event.preventDefault();
         if (canSend) onSend();
@@ -84,11 +106,16 @@ export default function AgentComposer({
           }}
         />
       </label>
+      {attachmentHint && <p role="status">{attachmentHint}</p>}
       {files.length > 0 && (
         <div className="agents-files">
           {files.map(file => (
             <span key={file.id}>
-              {file.name}
+              <AgentMedia
+                file={file}
+                preview
+                url={mediaUrl?.(file) || file.downloadUrl}
+              />
               <button
                 type="button"
                 aria-label={`移除 ${file.name}`}
@@ -108,7 +135,7 @@ export default function AgentComposer({
               ref={fileInput}
               className="agents-file-input"
               type="file"
-              accept=".txt,.md,.csv,.json,.pdf,.docx"
+              accept={attachmentAccept}
               multiple
               disabled={disabled || uploading || uploadDisabled}
               onChange={event => onUpload(event.target.files)}

@@ -118,6 +118,11 @@ spec:
         image: "{{ .Values.global.imageRegistry }}/{{ .Values.consoleHub.image }}:{{ .Values.global.astronAgentVersion }}"
         imagePullPolicy: {{ .Values.global.imagePullPolicy }}
         env:
+        - name: LINK_RESOURCE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "astron-agent.fullname" . }}-link-resource
+              key: key
         - name: CONSOLE_RUN_MIGRATIONS
           value: {{ .Values.consoleHub.runMigrations | quote }}
         - name: CONSOLE_SECRET_KEY

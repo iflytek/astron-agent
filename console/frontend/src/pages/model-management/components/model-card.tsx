@@ -76,6 +76,9 @@ function ModelCardHeader({
             <span className={classNames(styles.modelTag, styles.category)}>
               {providerLabel}
             </span>
+            <span className={styles.modelTag}>
+              {t('model.' + (model.operation || 'chat'))}
+            </span>
             {modelCategoryTags
               .filter(name => name !== t('model.other'))
               .map(name => (

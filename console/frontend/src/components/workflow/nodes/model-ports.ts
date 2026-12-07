@@ -28,7 +28,10 @@ export function applyModelPorts(
   reasoningLabel: string
 ): void {
   // Existing IDs are referenced in downstream expressions and in published graph data.
-  if (model.isThink === true && !data.outputs.some(isReasoningPort)) {
+  if (
+    (model.capabilities?.reasoning === 'supported' || model.isThink === true) &&
+    !data.outputs.some(isReasoningPort)
+  ) {
     data.outputs.unshift({
       id: uuid(),
       name: 'REASONING_CONTENT',
@@ -37,11 +40,16 @@ export function applyModelPorts(
       schema: { type: 'string', default: reasoningLabel },
     });
   }
-  if (model.multiMode === true && !data.inputs.some(isImagePort)) {
+  if (
+    (model.capabilities?.imageInput === 'supported' ||
+      model.multiMode === true) &&
+    !data.inputs.some(isImagePort)
+  ) {
     data.inputs.unshift({
       id: uuid(),
       name: 'SYSTEM_IMAGE',
       customParameterType: 'image_understanding',
+      fileType: 'image',
       schema: { type: 'string', value: { type: 'ref', content: {} } },
     });
   }

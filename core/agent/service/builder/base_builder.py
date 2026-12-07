@@ -49,6 +49,7 @@ class BaseApiBuilder(BaseModel):
         mcp_server_urls: list,
         workflow_ids: list,
         console_context: dict | None = None,
+        link_grant_token: str = "",
     ) -> list[Union[LinkPlugin, McpPlugin, WorkflowPlugin]]:
 
         with self.span.start("BuildPlugins") as sp:
@@ -57,7 +58,14 @@ class BaseApiBuilder(BaseModel):
             plugins: list[Union[LinkPlugin, McpPlugin, WorkflowPlugin]] = []
             if tool_ids:
                 link_tools = await LinkPluginFactory(
-                    app_id=self.app_id, uid=self.uid, tool_ids=tool_ids
+                    app_id=self.app_id,
+                    uid=self.uid,
+                    tool_ids=tool_ids,
+                    **(
+                        {"link_grant_token": link_grant_token}
+                        if link_grant_token
+                        else {}
+                    ),
                 ).gen(sp)
                 plugins.extend(
                     cast(
@@ -69,6 +77,11 @@ class BaseApiBuilder(BaseModel):
             if mcp_server_ids or mcp_server_urls:
                 mcp_tools = await McpPluginFactory(
                     app_id=self.app_id,
+                    **(
+                        {"link_grant_token": link_grant_token}
+                        if link_grant_token
+                        else {}
+                    ),
                     mcp_server_ids=mcp_server_ids,
                     mcp_server_urls=mcp_server_urls,
                 ).gen(sp)

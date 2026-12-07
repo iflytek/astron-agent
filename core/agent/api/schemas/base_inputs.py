@@ -3,7 +3,7 @@ from typing import Any
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field, model_validator
 
-from agent.api.schemas.llm_message import LLMMessage
+from agent.api.schemas.llm_message import MEDIA_LIMIT, LLMMessage
 from agent.exceptions.agent_exc import AgentInternalExc
 
 
@@ -100,6 +100,22 @@ class BaseInputs(BaseModel):
 
         return values
 
+    @model_validator(mode="after")
+    def validate_media_budget(self) -> "BaseInputs":
+        size = 0
+        for message in self.messages:
+            if isinstance(message.content, list):
+                if message.role != "user":
+                    raise ValueError("Only user messages accept multimodal inputs")
+                for part in message.content:
+                    if encoded := part.get("base64"):
+                        size += len(encoded) // 4 * 3 - (
+                            len(encoded) - len(encoded.rstrip("="))
+                        )
+        if size > MEDIA_LIMIT:
+            raise ValueError("Conversation media exceed the request limit")
+        return self
+
     def get_last_message_content(self) -> str:
         """
         Safely get the content of the last message.
@@ -114,7 +130,7 @@ class BaseInputs(BaseModel):
             raise AgentInternalExc(
                 "Messages list is empty, cannot get last message content"
             )
-        return self.messages[-1].content
+        return self.messages[-1].text
 
     def get_last_message_content_safe(self, default: str = "") -> str:
         """
@@ -128,7 +144,7 @@ class BaseInputs(BaseModel):
         """
         if not self.messages:
             return default
-        return self.messages[-1].content
+        return self.messages[-1].text
 
     def get_chat_history(self) -> list[LLMMessage]:
         """

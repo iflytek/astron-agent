@@ -224,7 +224,8 @@ const useModelSelect = (id: string, models: WorkflowModel[]) => {
       data.nodeParam.url = value.url;
       data.nodeParam.modelId = value.id;
       data.nodeParam.isThink = value.isThink;
-      data.nodeParam.multiMode = value.multiMode;
+      data.nodeParam.multiMode =
+        value.capabilities?.imageInput === 'supported' || value.multiMode;
       data.nodeParam.modelName = value.name;
       data.nodeParam.modelEnabled = true;
       data.nodeParam.llmIdErrMsg = '';
@@ -289,7 +290,9 @@ function index({ id, data }: NodeComponentProps): React.ReactElement {
   const retainedPorts =
     currentSelectModel &&
     id.startsWith('spark-llm') &&
-    ((currentSelectModel.multiMode !== true && data.inputs.some(isImagePort)) ||
+    ((currentSelectModel.multiMode !== true &&
+      currentSelectModel.capabilities?.imageInput !== 'supported' &&
+      data.inputs.some(isImagePort)) ||
       (currentSelectModel.isThink !== true &&
         data.outputs.some(isReasoningPort)));
   return (

@@ -109,7 +109,9 @@ def model_catalog(scope):
     entries = {}
     try:
         models = scoped(
-            Model.objects.filter(is_deleted=False, enable=True), scope, "ModelController_list_POST"
+            Model.objects.filter(operation="chat", is_deleted=False, enable=True),
+            scope,
+            "ModelController_list_POST",
         )
         for row in (
             models.filter(

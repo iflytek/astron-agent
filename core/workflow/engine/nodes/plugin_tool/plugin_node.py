@@ -1,7 +1,7 @@
 import os
 from typing import Any
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 
 from workflow.engine.entities.variable_pool import (
     ParamKey,
@@ -32,6 +32,7 @@ class PluginNode(BaseNode):
     """
 
     # Plugin tool identifier
+    linkGrantToken: SecretStr = Field(default=SecretStr(""), exclude=True, repr=False)
     pluginId: str = Field(..., min_length=1)
     # Operation identifier for the specific tool operation
     operationId: str = Field(..., min_length=1)
@@ -153,6 +154,11 @@ class PluginNode(BaseNode):
                         business_input,
                         span,
                         event_log_node_trace=event_log_node_trace,
+                        **(
+                            {"link_grant_token": token}
+                            if (token := self.linkGrantToken.get_secret_value())
+                            else {}
+                        ),
                     )
                     await self._archive_media(variable_pool, res, span)
                     # Process and validate output variables

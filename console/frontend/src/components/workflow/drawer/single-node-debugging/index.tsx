@@ -313,6 +313,7 @@ function SingleNodeDebugging({
                   </div>
                 </div>
                 {renderParamInput(params, index, {
+                  nodeId: id,
                   handleChangeParam,
                   uploadComplete,
                   handleFileUpload,

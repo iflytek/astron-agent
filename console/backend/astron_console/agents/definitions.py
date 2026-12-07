@@ -10,6 +10,7 @@ from django.utils import timezone
 
 from astron_console.http import api_endpoint
 from astron_console.resources.common import number, page, parsed, scope_for, text
+from astron_console.resources.generation import current_operations
 from astron_console.spaces.permissions import require_resource_access, scope_queryset
 
 from .models import (
@@ -48,6 +49,8 @@ def get_agent(request, agent_id, permission=READ):
 def effective_definition(config):
     """Apply current Agent capabilities without rewriting immutable release history."""
     result = {**config, "supportContext": True, "supportUpload": True}
+    if result.get("mcpServerIds"):
+        result.setdefault("mcpTargetRevisions", {})
     result.pop("personality", None)
     return result
 
@@ -91,6 +94,7 @@ def definition(agent, *, public_scope=None):
         "inputExample": agent.input_example or "",
         "modelId": agent.model_id,
         "model": agent.model or "",
+        "generationModels": extra.get("generationModels", {}),
         "supportContext": True,
         "supportUpload": True,
         "tools": parsed(agent.tools, []),
@@ -137,6 +141,8 @@ def definition(agent, *, public_scope=None):
 
 
 def agent_data(agent, scope):
+    from .media import agent_capabilities
+
     state = AgentState.objects.filter(agent_id=agent.pk).first()
     return {
         **definition(agent, public_scope=scope),
@@ -145,6 +151,8 @@ def agent_data(agent, scope):
         "favorite": AgentFavorite.objects.filter(uid=scope.uid, bot_id=agent.pk).exists(),
         "publishedVersionId": state.published_version_id if state else None,
         "currentVersionId": state.current_version_id if state else None,
+        "currentGenerationOperations": current_operations(state),
+        **agent_capabilities(scope, {"modelId": agent.model_id}, state),
         "revision": state.revision if state else 1,
         "createTime": agent.create_time,
         "updateTime": agent.update_time,
@@ -181,6 +189,7 @@ def save_definition(agent, scope, payload):
         "avatar",
         "prompt",
         "modelId",
+        "generationModels",
         "model",
         "supportContext",
         "supportUpload",
@@ -241,6 +250,12 @@ def save_definition(agent, scope, payload):
                 config["mcpServerUrls"] = []
             if key == "repoIds":
                 config["legacyDatasetIds"] = []
+    if "generationModels" in payload:
+        from astron_console.resources.generation import generation_bindings
+
+        state.config["generationModels"] = config["generationModels"] = generation_bindings(
+            scope, payload["generationModels"]
+        )
     if "maxLoopCount" in payload:
         state.config["maxLoopCount"] = config["maxLoopCount"] = number(payload["maxLoopCount"])
     if "promptType" in payload:

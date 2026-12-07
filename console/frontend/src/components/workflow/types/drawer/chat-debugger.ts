@@ -15,7 +15,14 @@ import type {
 import React from 'react';
 
 // 开始节点参数类型定义
+export interface UploadPolicy {
+  extensions: string[];
+  maxMiB: number;
+  error: string;
+}
+
 export interface StartNodeType {
+  uploadPolicy?: UploadPolicy;
   name: string;
   type: string;
   allowedFileType?: string;
@@ -534,6 +541,7 @@ export interface SingleNodeDebuggingProps {
 }
 
 export interface RefInput {
+  uploadPolicy?: UploadPolicy;
   id: string;
   name: string;
   type: string;

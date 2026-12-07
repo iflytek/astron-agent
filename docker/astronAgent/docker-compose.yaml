@@ -144,6 +144,9 @@ services:
         prepare_sandbox_token /secrets/artifact artifact-upload-token "$$artifact_token"
         prepare_sandbox_token /secrets/runtime sandbox-runtime-credential-token "$$runtime_token"
 
+        link_key="$$(resolve_sandbox_token /secrets/link/resource-key '')"
+        write_secret /secrets/link resource-key "$$link_key"
+
         workflow_key="$$CONFIGURED_WORKFLOW_INTERNAL_API_KEY"
         if [ "$$workflow_key" = "$$workflow_placeholder" ]; then
           workflow_key=''
@@ -220,6 +223,7 @@ services:
     network_mode: none
     volumes:
       - console_signing_secrets:/secrets/console
+      - link_resource_secrets:/secrets/link
       - workflow_internal_secrets:/secrets/workflow
       - tenant_bootstrap_secrets:/secrets/tenant
       - artifact_upload_secrets:/secrets/artifact
@@ -476,6 +480,8 @@ services:
     image: ghcr.io/iflytek/astron-agent/core-link:${ASTRON_AGENT_VERSION:-latest}
     container_name: astron-agent-core-link
     environment:
+      TOOL_BUSINESS_NETWORKS: "${TOOL_BUSINESS_NETWORKS:-}"
+      LINK_RESOURCE_KEY_FILE: "/app/secrets/link/resource-key"
       SERVICE_PORT: "${CORE_LINK_PORT:-18888}"
       AITOOLS_BASE_URL: "${AITOOLS_BASE_URL:-http://core-aitools:${CORE_AITOOLS_PORT:-18668}}"
       PRIVATE_ENDPOINT_ALLOW_LIST: "${PRIVATE_ENDPOINT_ALLOW_LIST:-${AITOOLS_BASE_URL:-http://core-aitools:${CORE_AITOOLS_PORT:-18668}}/aitools/v1/smarttts,${AITOOLS_BASE_URL:-http://core-aitools:${CORE_AITOOLS_PORT:-18668}}/aitools/v1/image_generate,${AITOOLS_BASE_URL:-http://core-aitools:${CORE_AITOOLS_PORT:-18668}}/aitools/v1/image_understanding,${AITOOLS_BASE_URL:-http://core-aitools:${CORE_AITOOLS_PORT:-18668}}/aitools/v1/ocr}"
@@ -493,6 +499,8 @@ services:
       KAFKA_ENABLE: "${KAFKA_ENABLE:-0}"
       KAFKA_SERVERS: "${KAFKA_SERVERS:-kafka:29092}"
     depends_on:
+      internal-credentials-init:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       mysql:
@@ -502,6 +510,7 @@ services:
       minio:
         condition: service_healthy
     volumes:
+      - link_resource_secrets:/app/secrets/link:ro
       - ./config/link/config.env:/opt/core/plugin/link/config.env
       - ./config/link/logs/:/opt/core/plugin/link/logs/
     networks:
@@ -894,6 +903,7 @@ services:
     extra_hosts:
       - "localhost:host-gateway"
     environment:
+      LINK_RESOURCE_KEY_FILE: "/app/secrets/link/resource-key"
       CONSOLE_RUN_MIGRATIONS: "${CONSOLE_RUN_MIGRATIONS:-true}"
       CONSOLE_SECRET_KEY_FILE: "/app/secrets/console/secret-key"
       CONSOLE_ALLOWED_HOSTS: "${CONSOLE_ALLOWED_HOSTS:-}"
@@ -964,6 +974,7 @@ services:
       SKILL_SANDBOX_ARTIFACT_MAX_ACTIVE_TOTAL_SIZE_PER_WORKFLOW: "${SKILL_SANDBOX_ARTIFACT_MAX_ACTIVE_TOTAL_SIZE_PER_WORKFLOW:-1GB}"
       SKILL_SANDBOX_ARTIFACT_ALLOWED_EXTENSIONS: "${SKILL_SANDBOX_ARTIFACT_ALLOWED_EXTENSIONS:-txt,md,csv,json,pdf,png,jpg,jpeg,gif,webp,doc,docx,xls,xlsx,ppt,pptx,zip}"
     volumes:
+      - link_resource_secrets:/app/secrets/link:ro
       - console_signing_secrets:/app/secrets/console:ro
       - artifact_upload_secrets:/app/secrets/artifact:ro
       - sandbox_runtime_credential_secrets:/app/secrets/runtime:ro
@@ -1020,6 +1031,8 @@ volumes:
   sandbox_runtime_credential_secrets:
     driver: local
   console_signing_secrets:
+    driver: local
+  link_resource_secrets:
     driver: local
   workflow_internal_secrets:
     driver: local

@@ -1,8 +1,15 @@
+import {
+  AgentMedia,
+  validateAttachments,
+  attachmentSupport,
+} from '@/components/agent-media';
+import { MediaGeneration } from '@/components/media-generation';
+import type { GenerationOperation, ModelCapabilities } from '@/types/model';
+import type { AgentFile } from '@/services/agents';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Drawer, Skeleton } from 'antd';
 import {
   HistoryOutlined,
-  PaperClipOutlined,
   PlusOutlined,
   SendOutlined,
   StopOutlined,
@@ -21,7 +28,7 @@ import WorkflowInputs from '@/components/workflow/drawer/chat-debugger/component
 import { FlowTextArea } from '@/components/workflow/ui';
 import type { StartNodeType } from '@/components/workflow/types';
 import type { RoutingMessage } from '@/services/super-agents';
-import http, { getLanguageCode, downloadFileWithHeaders } from '@/utils/http';
+import http, { getLanguageCode } from '@/utils/http';
 import { fetchSseWithContext } from '@/utils/sse-request';
 import useSpaceStore from '@/store/space-store';
 import '@/pages/agents/style.css';
@@ -34,18 +41,15 @@ interface Detail {
   kind: 'agent' | 'workflow' | 'super-agent';
   prologue: string;
   supportUpload: boolean;
+  mediaCapabilities?: ModelCapabilities;
+  generationOperations?: GenerationOperation[];
   inputs: (Pick<
     StartNodeType,
-    'name' | 'type' | 'required' | 'description' | 'fileType'
+    'name' | 'type' | 'required' | 'description' | 'fileType' | 'uploadPolicy'
   > & { allowedFileType?: string[] })[];
 }
 
-interface PublishedFile {
-  id: string;
-  name: string;
-  downloadUrl?: string;
-  direction?: 'input' | 'output';
-}
+type PublishedFile = AgentFile;
 
 interface Run {
   id: string;
@@ -121,23 +125,7 @@ function Question({ value }: { value: Run['question'] }) {
 }
 
 function Attachment({ file }: { file: PublishedFile }) {
-  if (!file.downloadUrl)
-    return (
-      <span>
-        <PaperClipOutlined /> {file.name}
-      </span>
-    );
-  const url = file.downloadUrl;
-  return (
-    <Button
-      type="text"
-      size="small"
-      icon={<PaperClipOutlined />}
-      onClick={() => void downloadFileWithHeaders(url, file.name)}
-    >
-      {file.name}
-    </Button>
-  );
+  return <AgentMedia file={file} preview={file.direction === 'output'} />;
 }
 
 function PublishedConversation({
@@ -169,6 +157,7 @@ function PublishedConversation({
   const [message, setMessage] = useState('');
   const [resume, setResume] = useState('');
   const [files, setFiles] = useState<PublishedFile[]>([]);
+  const attachmentState = attachmentSupport(files, detail.mediaCapabilities);
   const [history, setHistory] = useState<Run[]>([]);
   const [current, setCurrent] = useState<Run>();
   const [session, setSession] = useState<string>();
@@ -186,6 +175,7 @@ function PublishedConversation({
   const runId = useRef('');
   const attemptedTurn = useRef<{
     session: string;
+    attachments: string;
     message: string;
     requestId: string;
   }>();
@@ -329,7 +319,14 @@ function PublishedConversation({
 
   const execute = async (resumeContent?: string) => {
     const resuming = resumeContent !== undefined;
-    if (!session || controller.current || stopping || uploading) return;
+    if (
+      !session ||
+      controller.current ||
+      stopping ||
+      uploading ||
+      attachmentState.blocked
+    )
+      return;
     if (
       resuming
         ? !paused || (interrupt?.needsReply !== false && !resumeContent.trim())
@@ -353,11 +350,19 @@ function PublishedConversation({
     let requestId: string | undefined;
     if (superAgent && typeof question === 'string') {
       const previous = attemptedTurn.current;
+      const attachments = JSON.stringify(files.map(file => file.id));
       requestId =
-        previous?.session === session && previous.message === question
+        previous?.session === session &&
+        previous.message === question &&
+        previous.attachments === attachments
           ? previous.requestId
           : uuid();
-      attemptedTurn.current = { session, message: question, requestId };
+      attemptedTurn.current = {
+        session,
+        message: question,
+        requestId,
+        attachments,
+      };
     }
     const abort = new AbortController();
     controller.current = abort;
@@ -418,9 +423,8 @@ function PublishedConversation({
                     ? { inputs: question }
                     : {
                         message: question,
-                        ...(superAgent
-                          ? { requestId }
-                          : { files: files.map(file => file.id) }),
+                        ...(superAgent && { requestId }),
+                        files: files.map(file => file.id),
                       }),
                   sessionId: session,
                   shareKey,
@@ -624,7 +628,8 @@ function PublishedConversation({
     setUploading(true);
     setError('');
     try {
-      for (const file of Array.from(selected).slice(0, 10 - files.length)) {
+      validateAttachments(selected, files);
+      for (const file of Array.from(selected)) {
         const form = new FormData();
         form.append('file', file);
         if (shareKey) form.append('shareKey', shareKey);
@@ -973,25 +978,41 @@ function PublishedConversation({
               </div>
             </form>
           ) : (
-            <AgentComposer
-              value={message}
-              onChange={setMessage}
-              onSend={() => void execute()}
-              onStop={stop}
-              active={busy || running || stopping}
-              stopping={stopping}
-              disabled={busy || running || stopping || loading}
-              sendDisabled={locked || loading || !message.trim()}
-              stopDisabled={!busy && !running}
-              uploading={uploading}
-              files={files}
-              fileInput={detail.supportUpload ? fileInput : undefined}
-              uploadDisabled={files.length >= 10}
-              onUpload={selected => void upload(selected)}
-              onRemove={id =>
-                setFiles(previous => previous.filter(file => file.id !== id))
-              }
-            />
+            <>
+              <MediaGeneration
+                key={session}
+                operations={detail.generationOperations}
+                endpoint={() => `/published/${botId}/generate`}
+                context={{ sessionId: session, shareKey }}
+                disabled={!session || locked || running}
+                onResult={() => setRevision(n => n + 1)}
+              />
+              <AgentComposer
+                value={message}
+                onChange={setMessage}
+                onSend={() => void execute()}
+                onStop={stop}
+                active={busy || running || stopping}
+                stopping={stopping}
+                disabled={busy || running || stopping || loading}
+                sendDisabled={
+                  locked ||
+                  loading ||
+                  attachmentState.blocked ||
+                  !message.trim()
+                }
+                stopDisabled={!busy && !running}
+                attachmentHint={attachmentState.message}
+                uploading={uploading}
+                files={files}
+                fileInput={detail.supportUpload ? fileInput : undefined}
+                uploadDisabled={files.length >= 10}
+                onUpload={selected => void upload(selected)}
+                onRemove={id =>
+                  setFiles(previous => previous.filter(file => file.id !== id))
+                }
+              />
+            </>
           )}
         </section>
       </div>

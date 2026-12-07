@@ -1,3 +1,4 @@
+import { AddMediaInputs } from '../media-inputs';
 import React, { memo, useEffect, useState } from 'react';
 import { Alert, Button, Select, Spin } from 'antd';
 import { listAgents, type AgentDefinition } from '@/services/agents';
@@ -167,6 +168,7 @@ export const AgentDetail = memo(({ id, data }: NodeComponentProps) => {
         }
       />
       <Inputs id={id} data={data} />
+      <AddMediaInputs id={id} data={data} />
       <Outputs id={id} data={data} />
       <ExceptionHandling id={id} data={data} />
     </div>

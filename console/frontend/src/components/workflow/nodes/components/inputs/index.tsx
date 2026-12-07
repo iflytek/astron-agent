@@ -222,7 +222,11 @@ function ReferenceField({
         if (!isFixedInputsNode) {
           data.schema.type = val.type ?? data.schema.type;
         }
-        data.fileType = val.fileType;
+        if (data.name === 'SYSTEM_AUDIO' || data.name === 'SYSTEM_IMAGE') {
+          data.fileType = data.name === 'SYSTEM_IMAGE' ? 'image' : 'audio';
+        } else {
+          data.fileType = val.fileType;
+        }
       },
       {
         content: {

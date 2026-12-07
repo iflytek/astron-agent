@@ -29,6 +29,8 @@ const builtinIcons: Record<string, string> = {
   'iteration-node-end': end,
   'loop-node-end': end,
   'loop-exit': end,
+  'image-generation': model,
+  'speech-generation': model,
   'spark-llm': model,
   'ifly-code': code,
   'knowledge-base': knowledge,

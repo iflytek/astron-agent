@@ -1,6 +1,6 @@
 from typing import Any, Callable, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 
 class PluginResponse(BaseModel):
@@ -19,3 +19,8 @@ class BasePlugin(BaseModel):
     typ: str
     run: Callable
     run_result: Optional[PluginResponse] = Field(default=None)
+
+
+def link_headers(grant: SecretStr) -> dict[str, str]:
+    value = grant.get_secret_value()
+    return {"X-Astron-Link-Grant": value} if value else {}

@@ -23,6 +23,8 @@ from astron_console.knowledge import storage
 from astron_console.knowledge.clients import ResourceServiceError
 from astron_console.resources.common import UpstreamError, text, upstream_errors
 from astron_console.spaces.permissions import ResourceScope, resolve_scope
+from astron_console.workflows.upload_policy import EXTENSIONS as WORKFLOW_FILE_EXTENSIONS
+from astron_console.workflows.upload_policy import input_policy, require_extension
 
 from .models import PublicFileGrant, PublicRunGrant, ShareRecord
 from .runtime_authorization import check_grant
@@ -38,17 +40,6 @@ WORKFLOW_FILE_DOWNLOAD_RE = re.compile(
 # Reserve space under the reverse proxy's 20 MiB multipart request limit.
 WORKFLOW_FILE_MAX_BYTES = 19 * 1024 * 1024
 WORKFLOW_FILE_LIFECYCLE_RULE = "expire-published-workflow-inputs"
-WORKFLOW_FILE_EXTENSIONS = {
-    "image": {"jpg", "jpeg", "png", "bmp"},
-    "pdf": {"pdf"},
-    "doc": {"doc", "docx"},
-    "ppt": {"ppt", "pptx"},
-    "excel": {"xls", "xlsx", "csv"},
-    "txt": {"txt"},
-    "audio": {"wav", "mp3", "flac", "m4a", "aac", "ogg", "wma", "midi"},
-    "video": {"mp4", "avi", "mov", "wmv", "flv", "mkv"},
-    "subtitle": {"srt", "vtt", "ass", "ssa"},
-}
 
 
 def workflow_input_bucket():
@@ -124,9 +115,27 @@ def upload_workflow_input(request, bot_id):
     definition = workflow_file_fields(publication.candidate).get(field)
     if definition is None:
         raise ValidationError("该发布版本未定义此文件输入")
-    categories = definition.get("allowedFileType") or []
-    category = categories[0] if isinstance(categories, list) and categories else ""
+    policy = publication_input_policy(publication.candidate, field)
     upload = request.FILES.get("file")
+    category = require_extension(policy, upload.name if upload else "")
+    binding = workflow_file_binding(
+        publication.pk, publication.candidate_id, caller.uid, caller.space_id, share_id, field
+    )
+    return {"reference": store_workflow_input(upload, category, binding)}
+
+
+def publication_input_policy(candidate, field):
+    from .services import candidate_scope
+
+    return input_policy(
+        candidate.definition["graph"],
+        candidate_scope(candidate),
+        field,
+        fixed_agents=candidate.definition.get("executionSnapshots", {}).get("agents", {}),
+    )
+
+
+def store_workflow_input(upload, category, binding):
     limit = 3 * 1024 * 1024 if category == "image" else WORKFLOW_FILE_MAX_BYTES
     if not upload or not 0 < upload.size <= limit:
         raise ValidationError(f"请选择不超过{limit // (1024 * 1024)}MB的文件")
@@ -134,20 +143,16 @@ def upload_workflow_input(request, bot_id):
     if suffix not in WORKFLOW_FILE_EXTENSIONS.get(category, set()):
         raise ValidationError("文件类型与工作流输入不匹配")
     key = f"{WORKFLOW_FILE_KEY_PREFIX}{uuid.uuid4().hex}/input.{suffix}"
+    if suffix in {"jpg", "jpeg", "png", "mp3", "wav"}:
+        from astron_console.agents.media import verified_media_type
+
+        verified_media_type(upload)
+    if suffix == "mp4":
+        from astron_console.workflows.upload_policy import verify_mp4
+
+        verify_mp4(upload)
     signer = TimestampSigner(salt="publishing.workflow-input")
-    token = signer.sign_object(
-        {
-            "binding": workflow_file_binding(
-                publication.pk,
-                publication.candidate_id,
-                caller.uid,
-                caller.space_id,
-                share_id,
-                field,
-            ),
-            "key": key,
-        }
-    )
+    token = signer.sign_object({"binding": binding, "key": key})
     try:
         bucket = workflow_input_bucket()
         ensure_workflow_input_bucket(bucket)
@@ -155,13 +160,8 @@ def upload_workflow_input(request, bot_id):
     except (MinioException, HTTPError, OSError, ResourceServiceError) as exc:
         logger.warning("Workflow upload storage unavailable type=%s", type(exc).__name__)
         raise UpstreamError("工作流输入文件存储失败，请重试") from None
-    logger.info(
-        "Published workflow input uploaded publication=%s candidate=%s size=%s",
-        publication.pk,
-        publication.candidate_id,
-        upload.size,
-    )
-    return {"reference": WORKFLOW_FILE_PREFIX + token}
+    logger.info("Workflow file uploaded category=%s size=%s", category, upload.size)
+    return WORKFLOW_FILE_PREFIX + token
 
 
 def workflow_file_key(reference, binding):
@@ -237,14 +237,19 @@ def resolve_workflow_file_inputs(grant, inputs):
                 field,
             ),
         )
-        try:
-            return storage.client().presigned_get_object(
-                workflow_input_bucket(), key, expires=timedelta(minutes=35)
-            )
-        except (MinioException, HTTPError, OSError, ResourceServiceError):
-            raise ValidationError("无法读取工作流输入文件，请重新上传") from None
+        require_extension(publication_input_policy(grant.candidate, field), key)
+        return signed_workflow_file_url(key)
 
     return map_workflow_file_inputs(grant.candidate, inputs, signed_url)
+
+
+def signed_workflow_file_url(key):
+    try:
+        return storage.client().presigned_get_object(
+            workflow_input_bucket(), key, expires=timedelta(minutes=35)
+        )
+    except (MinioException, HTTPError, OSError, ResourceServiceError):
+        raise ValidationError("无法读取工作流输入文件，请重新上传") from None
 
 
 def hide_workflow_file_references(inputs):
@@ -268,7 +273,12 @@ def file_data(row):
 
 
 def check_file_grant(grant):
-    require_publication(publication_id=grant.publication_id)
+    require_publication(
+        publication_id=grant.publication_id,
+        candidate_id=grant.candidate_id
+        if grant.file.content_type.startswith(("image/", "audio/"))
+        else None,
+    )
     if (
         grant.share_id
         and not ShareRecord.objects.filter(
@@ -298,7 +308,7 @@ def upload(request, bot_id):
     from .public_runtime import browser_publication
 
     publication, share_id = browser_publication(request, bot_id)
-    if publication.candidate.resource_kind != "agent":
+    if publication.candidate.resource_kind not in {"agent", "super-agent"}:
         raise ValidationError("此发布类型不支持Agent文件输入")
     caller = resolve_scope(request)
     agent = Agent.objects.get(pk=bot_id, is_delete=0)
@@ -322,14 +332,14 @@ def upload(request, bot_id):
     return file_data(row)
 
 
-def authorize_inputs(publication, caller_uid, caller_space_id, file_ids):
+def authorize_inputs(publication, caller_uid, caller_space_id, file_ids, share_id=None):
     if (
         not isinstance(file_ids, list)
         or len(file_ids) > 10
         or any(not isinstance(item, str) for item in file_ids)
     ):
         raise ValidationError("文件列表无效，最多10个文件")
-    if file_ids and publication.candidate.resource_kind != "agent":
+    if file_ids and publication.candidate.resource_kind not in {"agent", "super-agent"}:
         raise ValidationError("此发布类型不支持Agent文件输入")
     rows = []
     for identifier in dict.fromkeys(file_ids):
@@ -341,11 +351,17 @@ def authorize_inputs(publication, caller_uid, caller_space_id, file_ids):
                 caller_uid=caller_uid,
                 caller_space_id=caller_space_id,
                 identity_kind="console",
+                share_id=share_id,
                 file__direction="input",
             )
             .first()
         )
         if grant is None:
+            raise PermissionDenied
+        # Legacy text uploads remain usable on the same publication after a re-release.
+        if grant.file.content_type.startswith(("image/", "audio/")) and (
+            grant.candidate_id != publication.candidate_id
+        ):
             raise PermissionDenied
         check_file_grant(grant)
         rows.append(grant.file)

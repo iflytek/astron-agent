@@ -59,6 +59,9 @@ const ModelInfoDisplay: React.FC<ModelInfoDisplayProps> = ({
         <div className="min-w-0 flex-1">
           <h1>{modelDetail?.name}</h1>
           <div className={styles.detailTags}>
+            <span className={styles.tag}>
+              {t('model.' + (modelDetail?.operation || 'chat'))}
+            </span>
             {providerLabel && (
               <span className={styles.tag}>{providerLabel}</span>
             )}

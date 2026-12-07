@@ -1,3 +1,8 @@
+import type {
+  GenerationModels,
+  GenerationOperation,
+  ModelCapabilities,
+} from '@/types/model';
 import http from '@/utils/http';
 import { fetchSseWithContext } from '@/utils/sse-request';
 import { getLanguageCode } from '@/utils/http';
@@ -13,6 +18,10 @@ export interface AgentDefinition {
   avatar?: string;
   prompt: string;
   modelId?: number | null;
+  mediaCapabilities?: ModelCapabilities;
+  chatMediaCapabilities?: ModelCapabilities;
+  generationModels?: GenerationModels;
+  currentGenerationOperations?: GenerationOperation[];
   model?: string;
   readonly supportContext: boolean;
   readonly supportUpload: boolean;
@@ -78,6 +87,8 @@ export interface AgentFile {
   id: string;
   name: string;
   size?: number;
+  contentType?: string;
+  downloadUrl?: string;
   direction?: 'input' | 'output';
   legacy?: boolean;
   available?: boolean;
@@ -237,11 +248,15 @@ export const steerAgentRun = (
     input
   );
 
-export const uploadAgentFile = (id: number | string, file: File) => {
+export const uploadAgentFile = (
+  id: number | string,
+  file: File,
+  superAgent = false
+) => {
   const form = new FormData();
   form.append('file', file);
-  return http.post<unknown, { id: string; name: string; size: number }>(
-    `/agents/${id}/files`,
+  return http.post<unknown, AgentFile>(
+    `/${superAgent ? 'super-agents' : 'agents'}/${id}/files`,
     form,
     {
       headers: { 'Content-Type': 'multipart/form-data' },

@@ -1,10 +1,24 @@
 from django.urls import path
 
-from . import config_views, mcp, model_views, platform_accounts, rpa, sandbox, tool_catalog, tools
+from . import (
+    config_views,
+    generation,
+    mcp,
+    model_trials,
+    model_views,
+    platform_accounts,
+    rpa,
+    sandbox,
+    tool_catalog,
+    tools,
+)
 
 urlpatterns = [
     path("config-info/get-list-by-category", config_views.configs),
     path("config-info/get-by-category-and-code", config_views.configs, {"single": True}),
+    path("api/model/<int:pk>/generate", generation.trial),
+    path("api/model/<int:pk>/generations/<str:job_id>/file", generation.trial_download),
+    path("model/chat-trial", model_trials.trial),
     path("api/model", model_views.save_model),
     path("api/model/list", model_views.model_list),
     path("api/model/detail", model_views.detail),

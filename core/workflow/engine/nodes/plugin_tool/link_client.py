@@ -322,6 +322,12 @@ class Tool:
                     async with session.post(
                         self.run_url,
                         json=run_link_payload,
+                        headers=(
+                            {"X-Astron-Link-Grant": token}
+                            if (token := kwargs.get("link_grant_token"))
+                            else None
+                        ),
+                        allow_redirects=False,
                         timeout=aiohttp.ClientTimeout(total=90),
                     ) as response:
                         link_response = await response.json()

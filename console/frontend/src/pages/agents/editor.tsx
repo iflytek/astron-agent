@@ -1,3 +1,4 @@
+import { GenerationBindings } from '@/components/model-generation-select';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -527,6 +528,7 @@ const agentDraftSnapshot = (value: AgentDefinition | null) =>
         botType: value.botType,
         prompt: value.prompt,
         modelId: value.modelId,
+        generationModels: value.generationModels,
         tools: value.tools || [],
         skills: value.skills || [],
         mcpServerIds: value.mcpServerIds || [],
@@ -692,6 +694,7 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
         botType: draft.botType,
         prompt: draft.prompt,
         modelId: draft.modelId,
+        generationModels: draft.generationModels,
         ...buildAgentResourceUpdate(draft, {
           tools: toolsChanged,
           skills: skillsChanged,
@@ -1067,6 +1070,11 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
                     busy={busy}
                     loading={!resources && !resourceError}
                     onChange={modelId => patch({ modelId })}
+                  />
+                  <GenerationBindings
+                    value={draft.generationModels}
+                    disabled={busy}
+                    onChange={generationModels => patch({ generationModels })}
                   />
                   <div className="agent-loop-setting">
                     <div className="agent-loop-heading">

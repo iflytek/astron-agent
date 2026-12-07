@@ -357,3 +357,55 @@ def test_model_node_always_uses_agent_transport() -> None:
     assert isinstance(client, AgentChatAI)
     assert client.remote
     assert client.model_name == "arbitrary-model"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("generated_first", [True, False])
+@pytest.mark.parametrize("extra", [0, 1])
+async def test_uploaded_list_and_generated_audio_share_budget(
+    monkeypatch: pytest.MonkeyPatch,
+    generated_first: bool,
+    extra: int,
+) -> None:
+    from workflow.infra.providers.llm import agent_chat_llm as llm
+
+    monkeypatch.setenv("OSS_ENDPOINT", "http://minio:9000")
+    limit = llm._UPLOAD_MEDIA_LIMIT
+    private = f"http://minio:9000/console/published-workflow-inputs/{'a' * 32}/input.wav?X-Amz-Signature=test"
+    total = limit - 3 + extra
+
+    @asynccontextmanager
+    async def download(
+        url: URL, *, allow_redirects: bool
+    ) -> AsyncIterator[SimpleNamespace]:
+        async def chunks(_: int) -> AsyncIterator[bytes]:
+            yield b"x" * total
+
+        yield SimpleNamespace(status=200, content=SimpleNamespace(iter_chunked=chunks))
+
+    @asynccontextmanager
+    async def upload_client(_: float) -> AsyncIterator[SimpleNamespace]:
+        yield SimpleNamespace(get=download)
+
+    monkeypatch.setattr(llm.AgentChatAI, "_upload_client", staticmethod(upload_client))
+
+    async def generated(action: str, body: dict) -> dict:
+        assert action == "generated-content"
+        assert body["maxBytes"] == (limit if generated_first else limit - total)
+        return {"type": "audio", "base64": "SUQz", "mime_type": "audio/mp3"}
+
+    monkeypatch.setattr(llm.console_runtime, "request", generated)
+    files: list[Any] = [{"artifactId": 1}, private]
+    if not generated_first:
+        files.reverse()
+    refs = llm.media_references(files, "audio", {"run_id": "r", "root_id": "root"})
+    if extra:
+        with pytest.raises(CustomException):
+            await llm.AgentChatAI.inline_uploaded_media(refs, 10, "openai")
+    else:
+        blocks = await llm.AgentChatAI.inline_uploaded_media(refs, 10, "openai")
+        assert [block["mime_type"] for block in blocks] == (
+            ["audio/mp3", "audio/wav"]
+            if generated_first
+            else ["audio/wav", "audio/mp3"]
+        )

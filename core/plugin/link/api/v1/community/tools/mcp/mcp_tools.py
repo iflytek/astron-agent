@@ -4,17 +4,18 @@ This module provides API endpoints for interacting with MCP tools,
 including listing available tools and calling specific MCP tool functions.
 """
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Depends
 from plugin.link.api.schemas.community.tools.mcp.mcp_tools_schema import (
     MCPCallToolRequest,
     MCPCallToolResponse,
     MCPToolListRequest,
     MCPToolListResponse,
 )
+from plugin.link.infra.tool_exector.resource_access import resource_access
 from plugin.link.service.community.tools.mcp.mcp_server import call_tool, tool_list
 
 # MCP tools router
-mcp_router = APIRouter(tags=["mcp tools api"])
+mcp_router = APIRouter(dependencies=[Depends(resource_access)], tags=["mcp tools api"])
 
 
 @mcp_router.post("/mcp/tool_list", response_model_exclude_none=True)
