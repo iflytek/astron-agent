@@ -59,6 +59,8 @@ const undo = (get: FlowGetter): void => {
       history.pop();
       return cloneDeep(history);
     });
+    useFlowsManager.getState().canPublishSetNot();
+    useFlowsManager.getState().autoSaveCurrentFlow();
   }
 };
 

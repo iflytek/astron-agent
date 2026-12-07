@@ -7,7 +7,7 @@ description: 根据自然语言需求生成或修改可导入 Astron Agent 的�
 
 把用户的自然语言业务需求落实为本地 UTF-8 `.yml` 或 `.yaml` 文件，供用户导入 Astron Agent。新建时交付完整文件；修改时保留原有业务、节点身份和有效资源配置，仅变更需求涉及的部分。
 
-本文件是独立分发、由维护者更新的当前 DSL 规则。使用时以本文为准，不需要项目源码、仓库目录、提交记录、其他 skill 或此前对话。不要要求用户下载项目、提供版本号或自行查证语法。用户提供的已有 DSL 用于读取业务和真实资源配置，不把其中的旧写法当成覆盖本文的规则。
+这份说明面向离线编写和修改 Console 的工作流文件。以目标平台实际导出的工作流、可选节点模板和可用资源为依据。遇到版本差异，保留原图，核对目标部署的最小导出样例。维护本规范时，从 Console 导入导出、资源授权、画布模板和 Core 引擎实现重新核对契约。
 
 用户只需说明想处理什么、有哪些业务条件、希望得到什么结果。选择节点、组织连线、补齐 DSL、处理资源缺失、检查正确性和提供测试用例，都是 agent 的默认职责；不要让用户在需求中重复这些要求。
 
@@ -36,26 +36,18 @@ description: 根据自然语言需求生成或修改可导入 Astron Agent 的�
 
 ## 文件契约
 
-目标为 Astron Agent **控制台导出格式 v1**，不是 Dify/Coze 格式，也不是运行引擎的内部 JSON 协议。
+Console 的可移植 YAML 使用以下字段。完整示例在下文，可直接导入。
 
-```yaml
-flowMeta:
-  name: 工作流名称
-  description: 工作流说明
-  dslVersion: v1
-flowData:
-  nodes: []
-  edges: []
-```
+| 字段 | 写法与处理 |
+| --- | --- |
+| `flowMeta.dslVersion` | 新建文件写字符串 `v1`。当前解析器在字段省略时也按 v1 处理。 |
+| `flowMeta.name`、`description` | 字符串。给工作流写清业务名称和用途。可选 `avatarIcon`、`avatarColor`、`edgeType` 是显示配置，`category` 使用目标平台现有整数分类。 |
+| `flowMeta.advancedConfig` | 原生 YAML 对象，例如 `{prologue: {enabled: false}}`。导出返回对象，省略时使用平台草稿默认值。旧文件可能有 JSON 编码字符串，读取后须能解析为对象。 |
+| `flowData.nodes`、`flowData.edges` | 两个数组，元素使用画布节点和连线结构。拓扑应覆盖完整业务路径。 |
+| `dependencyManifest` | 导出生成的资源引用提示数组。手工新建可以省略，实际绑定写在对应节点。详见下文。 |
 
-此处空数组只说明外壳，不能作为完成的工作流交付。
+导入读取单份 YAML 或等价的 JSON。上传上限为 **5 MiB**（5 × 1024 × 1024 字节），顶层图最多 1,000 个节点、5,000 条连线。使用 JSON 可表示的有限数值、字符串、布尔值、数组、对象和 null。别名会被解析器拒绝。为保证可移植性，生成时也避免重复键、锚点、合并键、自定义标签和隐式日期。流程名称、节点标识、导入者身份分别由元信息、画布节点和当前 Console 登录状态管理。
 
-- `flowMeta`、`flowData` 必须是对象，`nodes`、`edges` 必须是数组。
-- 元信息的 `name`、`description`、`avatarIcon`、`avatarColor`、`edgeType`、`advancedConfig` 如填写必须是字符串；`category` 如填写必须是数字，不臆造业务分类编号。为新建文件提供非空名称和说明。
-- `advancedConfig` 是 **JSON 编码的字符串**，例如 `advancedConfig: '{"prologue":{"enabled":false}}'`，不能写成 YAML 对象。没有需求时省略。
-- `dependencyManifest` 是可选的顶层数组，详情见资源规则；无插件依赖时省略或写 `[]`。
-- 不输出数据库记录外壳、`app`、`workflow`、`graph`、`sourceNodeId`、`targetNodeId` 等其他协议字段。新建时不填工作流级 `flowId`、`uid`、`appId`。
-- 使用单个 YAML 文档、字符串键、两空格缩进；不使用重复键、自定义 YAML 标签、锚点、别名或合并键。避免超过导入解析器的 50 层嵌套和 20 Mi 字符限制；网关可能另有上传大小限制。
 ::: v-pre
 - 为 `{{变量}}`、颜色、看似数字/布尔值的字符串加引号；多行提示词和 Python 代码用 `|` 或 `|-`。
 :::
@@ -79,7 +71,7 @@ flowData:
 
 输入输出项使用 `id`、`name`、`schema`，输出可有 `required`。新变量名推荐 `[A-Za-z_][A-Za-z0-9_]*`，这也便于作为 Python 形参；同一节点的输入名各自唯一，输出名各自唯一。不要改名保留的 `AGENT_USER_INPUT` 等平台变量。
 
-控制台类型：`string`、`integer`、`number`、`boolean`、`object`、`array-string`、`array-integer`、`array-number`、`array-boolean`、`array-object`。数组用 `array-*`，不能写成 `array + items`。嵌套对象字段用 `schema.properties` **数组**，每项为 `id/name/type/required/properties`，不是标准 JSON Schema 的属性字典。文件输入另涉及 `fileType`、`allowedFileType`、`customParameterType`，本文未展开其完整组合；需要时复用用户在平台配置文件输入后导出的节点。
+画布常用类型包括 `string`、`integer`、`number`、`boolean`、`object`、`array-string`、`array-integer`、`array-number`、`array-boolean`、`array-object`。新建画布数组选取相应的 `array-*` 类型。嵌套对象字段在画布中采用 `schema.properties` 数组，项含 `id/name/type/required/properties`。Console 转引擎协议时会将它们转换为 `array/items` 和属性字典，并兼容旧图的属性字典。文件输入另涉及 `fileType`、`allowedFileType`、`customParameterType`，本文未展开其完整组合；需要时复用用户在平台配置文件输入后导出的节点。
 
 引用上游输出的输入项：
 
@@ -96,7 +88,7 @@ schema:
       name: AGENT_USER_INPUT
 ```
 
-三个引用字段必须一致：`nodeId` 指向生产节点，`name` 是该节点的输出名，`id` 是该输出项的 ID，不是本输入的 ID。嵌套字段应沿用导出文件中的路径及子属性 ID；不能凭空创造路径语法。`schema.default` 通常是输出说明/默认元数据，不能代替输入绑定。
+新建引用填写三个彼此一致的字段。`nodeId` 指向生产节点，`name` 是该节点的输出名，`id` 是该输出项的 ID，不是本输入的 ID。已有初始图可能只带 `nodeId/name`，可以据此查找生产节点及其唯一同名输出。修改该引用时补上相应输出 ID。嵌套字段沿用实际导出文件的路径和子属性 ID。`schema.default` 通常是输出说明/默认元数据，不能代替输入绑定。
 
 字面量写在 `schema.value` 中：
 
@@ -131,7 +123,7 @@ data: {edgeType: curve}
 - 普通顶层工作流使用一个 `node-start` 和一个 `node-end`；不能遗漏到结束的可执行路径。节点在 YAML 中的顺序不决定执行顺序。
 - 数据引用不会自动创建控制连线；生产节点必须在该分支的执行路径上先于使用节点运行。
 - 条件边的 `sourceHandle` 是该节点的 case/intent ID；不能只填 `true/false`。导入文件中不要加 `intent_chain|`，这是后端转换时添加的内部前缀。
-- 互斥分支汇合时，不能让普通下游节点同时硬引用所有分支的结果。本规则暂不支持新建 `variable-aggregation` 节点。若需要单一最终值，可在同一代码节点内完成条件计算并输出统一字段，或先计算路由字段，再交给公共模型生成最终回复；若需求是分支对话，可让各分支用 message 输出结果，公共结束只引用分叉前必定产生的值。不能为了连通流程而改变用户要求的输出形式。
+- 互斥分支汇合时，普通下游节点只引用在该路径上可用的值。变量聚合器按候选顺序选取第一个非空值；给它提供可读取的同类型候选。
 - 普通连线不构造回环；循环由 `iteration` 或 `loop` 容器表达。
 
 ## 完整基础示例
@@ -144,6 +136,9 @@ flowMeta:
   description: 接收用户输入并返回确认文本
   dslVersion: v1
   edgeType: curve
+  advancedConfig:
+    prologue: {enabled: false}
+dependencyManifest: []
 flowData:
   nodes:
     - id: node-start::start
@@ -229,7 +224,7 @@ nodeParam:
 
 声明 `text` string 输入、`result` string 和 `length` integer 输出，返回字典的键必须与 outputs 一致。运行时按 `main(**inputs)` 调用；使用同步 `def main(text)`，不用 `async main`、`args.params` 或 `Args/Output`。
 
-当前形参解析器会按逗号拆分参数，故推荐简单具名形参，不用默认值、`*args/**kwargs`、仅关键字标记或复杂泛型注解。不用 print 代替 return。编写普通 Python 运算即可；外部依赖、网络和文件能力须根据目标执行器确认。代码节点运行依赖平台已配置的隔离执行器，不在 DSL 中嵌入 sandbox 凭据。
+Core 用 Python AST 读取 `main` 的具名参数，支持 `rows: dict[str, int]` 等类型注解。自然语言编排生成的函数使用普通具名形参，各参数与节点输入一一对应。不用 print 代替 return。编写普通 Python 运算即可；外部依赖、网络和文件能力须根据目标执行器确认。代码节点运行依赖平台已配置的隔离执行器，不在 DSL 中嵌入 sandbox 凭据。
 
 ### 大模型 `spark-llm`
 
@@ -272,7 +267,7 @@ data:
 插入后把原边替换为 `start → summarize → end`，结束输入改为引用 `output-summary / spark-llm::summarize / output`，结束位置右移，模板改为 `'{{output}}'`。
 :::
 
-此块仅是待绑定的结构示例。运行所需 `llmId/serviceId/domain/source/modelId/url/uid` 及模型参数，按目标环境真实导出节点填写，字段组合取决于模型来源，不能把示例 ID、任意模型名称或自造 URL 当有效配置。目标环境模型信息缺失时仍可生成可导入草稿，但必须明确“导入后需选择模型”；平台选择模型会补充环境配置，可能新增思考输出，之后复核原输出引用。普通文本输出用 `respFormat: 0`；结构化响应、思考输出、多模态需沿用对应模型配置和输出 schema。
+此块可作为待绑定的模型节点导入。当前 Console 使用 `nodeParam.modelId` 授权解析可用的模型记录，运行时补齐供应商、地址和执行身份。现有画布校验还读取 `serviceId`，应保留目标平台选择模型后生成的公开选择字段与参数。携带未知源环境模型 ID 时，先核实目标资源；缺少绑定时列出该节点，引导导入后在选择器中绑定模型并复核输出引用。普通文本输出用 `respFormat: 0`；结构化响应、思考输出、多模态需沿用对应模型配置和输出 schema。
 
 ### 条件分支 `if-else`
 
@@ -303,9 +298,9 @@ nodeParam:
 
 以非空 `nodeParam.template` 发送中间消息，变量来自本节点 inputs；`outputs: []`，普通文本使用 `streamOutput: false`。固定消息可以没有输入，例如 `nodeParam: {template: 正在处理您的问题, streamOutput: false}`。它不是结束节点，后面仍须连接后续流程。
 
-### 暂不支持新建的汇聚节点
+### 变量聚合 `variable-aggregation`
 
-`variable-aggregation` 在画布中可能可见，但构建会报 `Current workflow does not support node type: variable-aggregation`。新建流程按前述汇合规则设计，不生成该节点；修改已有文件时不要无关删除，应报告其运行阻塞，并在需求范围内设计等价替代。用户无需查询实现或自行验证节点注册；此限制随本 skill 的后续维护更新。
+输入按业务优先级排列，均引用上游变量，候选类型与唯一输出一致。运行时从前向后选择首个非空值，数字 0 和布尔值 false 均有效。`nodeParam.fallbackEnabled` 和 `fallbackValue` 控制全部为空时的兜底；配置兜底时须和输出类型匹配。
 
 ## 有外部资源或容器的节点
 
@@ -313,35 +308,31 @@ nodeParam:
 
 | ID 前缀 | 要点 |
 | --- | --- |
-| `plugin` | 真实 `pluginId/operationId/version` 和插件输入输出契约；不把普通 HTTP URL 填成插件。 |
-| `knowledge-base` | 保留导出的 `repos` 或旧版 `repoId/docIds` 绑定结构及检索参数；非空 `repos` 优先于旧字段。单独检索通常还需下游模型生成回答。 |
-| `knowledge-pro-base` | 使用对应的 `repoIds` 和模型配置；不要与普通知识库配置互换。 |
-| `knowledge-expert-base` | 专家检索节点；仅复用用户导出的节点，保留 `repos` 及原参数，不根据名称猜测新配置。 |
+| `plugin` | 按已授权工具的 `pluginId/operationId/version` 和该操作的输入、输出签名编写。跨环境重绑时核对操作和版本。 |
+| `knowledge-base` | 画布用 `repoId` 数组存知识库引擎 ID，`repoList` 用于选择器展示。保留检索参数。Console 按当前授权及启用文档重建运行时 `repos/docIds`，仅填写 `repos` 无法完成绑定。需要自然语言回答时，将检索结果传给下游模型。 |
+| `knowledge-pro-base` | 使用 `repoIds` 数组和可授权的 `modelId`，保留目标平台模板的检索参数。 |
+| `knowledge-expert-base` | 复用目标部署导出的专家检索模板。Console 对知识节点优先读取存在的 `repoIds` 字段，否则读取 `repoId`，两者均需为可授权的非空数组。 |
 | `database` | 真实 `dbId`，模式及 SQL/表/字段配置；沿用目标数据库契约。 |
-| `flow` | 真实可访问的子工作流 `flowId`，与它的入参和输出契约一致。 |
-| `agent` | `instruction`、`modelConfig`、`plugin` 是专用结构，不等同于模型节点；`instruction.query` 必须非空。 |
+| `flow` | 选择有执行权限且已保存当前版本的子工作流，用其实际 `flowId` 和入出参。 |
+| `agent` | 引用可访问且已有当前版本的 Agent，`nodeParam.agentId` 为实际正整数标识，`agentName` 为画布显示名称。请求文本绑定到节点输入 `query`。已有内联 `instruction/modelConfig/plugin` 的旧图需要重新选择 Agent 后再保存版本。 |
 | `decision-making` | 模型配置及 `intentChains`；每项含 `id/name/description/intentType`，ID 前缀 `intent-one-of::`，边绑定对应句柄。 |
 | `extractor-parameter` | 模型配置和提取指令；每个输出字段有描述，不仅给类型。 |
 | `question-answer` | `question/answerType/timeout/needReply` 等；选项回答与直接回答配置不同，涉及暂停和恢复交互。 |
 | `iteration` | 批处理容器，`IterationStartNodeId` 指向内部开始节点；按元素类型配置子图与聚合输出。 |
 | `loop` | 有状态循环容器，`LoopStartNodeId/maxLoopCount/loopVariables/termination`；循环次数为 1–100，循环变量不能为空。 |
 | `node-variable` | 变量记忆，保留平台变量读写和命名规则，避免与其他节点输入冲突。 |
-| `mcp`、`rpa` | 使用真实服务/工具或助手配置，不内嵌访问令牌。 |
+| `mcp`、`rpa` | MCP 保留已登记的 `mcpServerId` 或 `serverId` 与目标工具契约，RPA 使用 `assistantId`。运行时由 Console 补齐私有地址或认证头。 |
 
 容器子节点仍在 `flowData.nodes` 中，连线在 `flowData.edges` 中，不另造 `children` DSL。保留 `parentId`、`data.parentId`、相对坐标、`extent`、容器渲染 `type` 和开始节点指针。子图使用 `iteration-node-start/iteration-node-end` 或 `loop-node-start/loop-node-end`；`loop-exit` 是循环退出节点。复制容器时整体重映射子节点、变量、边、父节点和起点 ID。不要把普通顶层 DAG 的检查机械套用到子图，也不要在没有目标模板时猜测容器的画布结构。
 
 ## 资源绑定与导入行为
 
-导入会创建新工作流，并校验当前用户/空间可见的资源。相同 ID 在不同部署中不一定代表同一资源；不能靠复制源环境 ID 保证运行，也不能靠修改 `uid` 绕过检查。
+导入会在当前个人或团队空间新建工作流。导出取当前草稿图，节点数据在通过协议转换后才能交给 Core 构建。导入者、工作流记录 ID、已发布版本、运行历史和模型凭据均由平台管理。
 
-- 模型绑定可能被清除；普通模型节点缺少可用 `serviceId` 会在前端校验时提示选模型。插件、知识库、数据库和子工作流可能产生 unresolved/ambiguous 导入报告。
-- 导入依赖报告显示 0 项，并不代表模型已选择或代码执行器可用。代码节点的 uid 由平台运行时补齐，不属于用户待绑定项；隔离执行器由平台管理。跨环境迁移仍要核对实际模型和业务资源。
-- 模型、用户和业务资源的标识只能来自用户提供的真实配置、可信导出文件或已授权查询的目标资源；这不影响 agent 自行生成节点、边和输入输出的 UUID。缺少资源数据时按下表区分“结构完整但待绑定”和“缺少契约而未完成”。若用户明确要求导入即运行，必须先补齐依赖，再验证；不要虚报完成。
-- 保留原 DSL 中有效的模型参数、业务资源绑定、重试策略、未知业务字段；同时清除不应随文件分发的明文凭据和失效临时状态。不随意删除导入问题标记来假装已解决依赖。
-- 不生成或传播 `apiKey/apiSecret/authInfo/authorization/accessToken/refreshToken/artifactUploadToken`、节点 `sandbox`、Agent skill 的 `sandbox` 或 RPA 认证 `header`。这些由平台运行时管理。普通业务字段碰巧叫 token 时不要无差别删除，依据字段位置和含义判断。
-- `dependencyManifest` 当前是**插件契约清单**，不是所有资源通用的 requirements。每项只允许 `type/nodeId/sourceId/name/operationId/version/contractHash/stableKey`，值为字符串；必填 `type: plugin`、`nodeId`（plugin/agent 节点）、`sourceId`。节点和资源组合不能重复。
-- 清单最多 10,000 项；ID、name、operationId 最长 512 字符，version 最长 128 字符。哈希若存在是 64 位十六进制；有 stableKey 时必须有 contractHash。直接保留真实导出契约；不要编造哈希。修改插件契约后不能保留旧哈希冒充兼容，应重新取得导出契约。
-- YAML 解析成功、导入成功、资源绑定成功、调试通过是不同状态。只有真正执行了相应步骤，才报告该步骤成功。本地生成文件不等于授权 agent 自动登录、导入、发布或调用有副作用的工具。
+1. **以节点绑定为准。** 将明确选定的资源 ID 放在对应 `nodeParam` 字段。跨部署复制前核实目标资源、访问权限和操作契约。仅有名称或有多个匹配时，要求选择具体资源。
+2. **按实际导出保留清单。** `dependencyManifest` 中常规项为 `{type, nodeId, sourceId}`，对应 `agentId → agent`、`modelId → model`、`pluginId → tool`、`flowId → workflow`、`dbId → database`。导出遇到旧直连 MCP 时可能写入 `type: mcp`、`status: unresolved` 和 `message`，并在节点设置 `unresolvedMcpBinding`。导入直接检查图中资源，不按清单搬移、安装或自动匹配资源。知识库等资源即使未列入清单仍须授权。
+3. **区分创建失败与导入后待绑定。** 格式错误、无权创建、已选的 Agent／子工作流无权访问或没有当前版本等情况可在创建阶段直接报错。成功响应由 `report.entries` 和 `report.hasUnresolvedDependencies` 提示已创建草稿中的缺失依赖，项含 `nodeId/type/status/message`，当前状态为 `missing`。缺少模型、知识库无可检索的启用文档、工具版本过期等都需要在目标环境处理。修复后再构建、调试。
+4. **交付可分发的配置。** 将密钥、认证头、可访问私有地址的 URL、令牌、沙箱身份和技能下载地址留在目标平台。保留业务字段、已授权的公开选择标识、提示词、连接关系与重试策略。维护旧文件时同时检查自由文本和嵌套配置，避免带出手工写入的敏感内容。
 
 ### 缺少配置时的处理
 
@@ -371,7 +362,7 @@ nodeParam:
 
 无论用户是否要求检查，都逐项检查并修复：
 
-1. 单文档、无重复键，flowMeta/flowData/数组的形状与类型正确；JSON 字符串字段可单独解析。
+1. 单文档、无重复键，flowMeta/flowData/数组的形状与类型正确；高级设置为对象形式，可被 Console 读取。
 2. 节点 ID 唯一且前缀正确，节点数据完整；同节点输入输出各自没有重名、重复 ID，输出对象属性结构正确。
 3. 边端点存在，边 ID 唯一；普通主图起止完整、无孤立节点、无意外环；每个可执行分支能到达结束。
 4. 每个 ref 的节点/输出名/输出 ID 一致，类型兼容，生产节点在对应路径上可用；模板插值对应本节点输入。

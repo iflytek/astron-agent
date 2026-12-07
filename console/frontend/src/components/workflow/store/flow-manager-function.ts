@@ -248,18 +248,11 @@ export const removeTextNodeConfig = async (
 };
 // Get Flow Detail
 export const getFlowDetail = (get: FlowsManagerGetter): void => {
-  get().setIsLoading(true);
-  getFlowDetailAPI(get().currentFlow?.id || '')
-    .then(data => {
-      get().setCurrentFlow({
-        ...data,
-        originData: data?.data,
-      });
-      window.setTimeout(() => {
-        get().setUpdateNodeInputData(!get().updateNodeInputData);
-      }, 0);
-    })
-    .finally(() => get().setIsLoading(false));
+  const id = get().currentFlow?.id;
+  if (id)
+    void get()
+      .initFlowData(id)
+      .catch(() => undefined);
 };
 /** Install the authoritative response before permitting any draft saves. */
 export const adoptWorkflowDraft = (
@@ -289,6 +282,7 @@ export const adoptWorkflowDraft = (
   loadedGraphBaseline = graphFingerprint(graph);
   set({
     currentFlow: { ...flow, originData: flow.data },
+    edgeType: graph.edges[0]?.data?.edgeType || 'curve',
     draftLoaded: true,
     historyVersion: false,
     historyVersionData: null,
@@ -328,6 +322,7 @@ export const initFlowData = async (
       appendVariableAggregationNodeTemplate(nodeTemplate)
     );
     adoptWorkflowDraft(flow, set);
+    useFlowStore.getState().setHistorys([]);
     set({
       nodeList,
       textNodeConfigList,
@@ -354,6 +349,7 @@ interface WorkflowSaveParams {
   flowId?: string;
   name?: string;
   description?: string;
+  expectedRevision?: number;
   data: {
     nodes: Node<WorkflowNodeData>[];
     edges: Edge[];
@@ -361,6 +357,7 @@ interface WorkflowSaveParams {
 }
 
 interface WorkflowSaveResult {
+  draftRevision?: number;
   updateTime?: string;
   data?: string;
 }
@@ -545,6 +542,7 @@ const captureCurrentFlowSnapshot = (
   const params: WorkflowSaveParams = cloneDeep({
     id: currentFlow.id,
     flowId: currentFlow.flowId,
+    expectedRevision: currentFlow.draftRevision,
     name: currentFlow.name,
     description: currentFlow.description,
     data: {
@@ -601,6 +599,7 @@ const getCurrentFlowSaveCoordinator = (
         get().setCurrentFlow({
           ...currentFlow,
           updateTime: data.updateTime,
+          draftRevision: data.draftRevision ?? currentFlow.draftRevision,
           originData: data.data,
         });
       },
@@ -1038,7 +1037,18 @@ function checkIteratorNode({
 
   dfs();
 
+  const endsWithBreak =
+    isLoop &&
+    nodes.some(
+      node => node.nodeType === 'loop-exit' && visitedNodes.has(node.id)
+    );
   nodes.forEach(node => {
+    if (
+      endsWithBreak &&
+      node.id === endNode?.id &&
+      !edges.some(edge => edge.source === node.id || edge.target === node.id)
+    )
+      return;
     if (!visitedNodes.has(node.id))
       addErrNode({
         errNodes,

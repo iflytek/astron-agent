@@ -10,6 +10,7 @@ import {
   HistoryOutlined,
 } from '@ant-design/icons';
 import { useLocation, useNavigate } from 'react-router-dom';
+import NaturalLanguageAuthoring from '../natural-language-authoring';
 import WorkflowAnalysis from '../../workflow-analysis';
 import SandboxFileBrowser from '@/components/sandbox-file-browser';
 import './index.scss';
@@ -83,6 +84,7 @@ export default function WorkflowActions(): ReactElement {
   };
   return (
     <div className="workflow-toolbar-actions flex items-center gap-3">
+      <NaturalLanguageAuthoring busy={busy} />
       <Button icon={<BarChartOutlined />} onClick={() => setPanel('analysis')}>
         分析
       </Button>

@@ -87,7 +87,10 @@ const useFlowContainerEffect = ({
     window.addEventListener('pointerdown', trackInteraction, true);
     window.addEventListener('focusin', trackInteraction, true);
     const handleKeyDown = async (event: KeyboardEvent): Promise<void> => {
-      if (shortcutScope.current.shouldIgnore(event)) {
+      if (
+        useFlowsManager.getState().canvasesDisabled ||
+        shortcutScope.current.shouldIgnore(event)
+      ) {
         return;
       }
 

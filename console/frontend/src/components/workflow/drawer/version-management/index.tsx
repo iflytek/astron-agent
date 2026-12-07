@@ -161,9 +161,14 @@ export default function VersionManagement({
       const restored = await restoreVersion({
         flowId: currentFlow.flowId,
         id: String(target.id),
+        expectedRevision: useFlowsManager.getState().currentFlow?.draftRevision,
       });
       committed = true;
-      adoptWorkflowDraft(restored);
+      adoptWorkflowDraft({
+        ...restored,
+        canAuthor: restored.canAuthor ?? currentFlow.canAuthor,
+      });
+      useFlowStore.getState().setHistorys([]);
       setHistoryVersionData(null);
       setHistoryVersion(false);
       setCanvasesDisabled(false);

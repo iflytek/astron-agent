@@ -5,7 +5,7 @@ import logging
 import secrets
 
 from django.conf import settings
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Exists, OuterRef
 from django.http import Http404
@@ -17,6 +17,7 @@ from astron_console.resources.models import ConfigInfo
 from astron_console.spaces.permissions import require_resource_access, scope_queryset
 
 from .authorization import READ, current_workflow_version, get_workflow
+from .draft_revision import assign_graph, handle_conflicts, require_revision
 from .models import Workflow, WorkflowDialog, WorkflowFavorite, WorkflowVersion
 from .protocol import clean_config, iter_nodes, normalize_graph, starter_graph
 
@@ -119,7 +120,7 @@ def update_fields(row, payload, scope):
 
         graph = preserve_bindings(payload_graph(payload), row.data)
         validate_current_references(scope, graph)
-        row.data = json.dumps(graph, ensure_ascii=False)
+        assign_graph(row, graph, payload.get("expectedRevision"))
     for key, field in [("advancedConfig", "advanced_config"), ("ext", "ext")]:
         if key in payload:
             value = parsed(payload[key])
@@ -199,6 +200,7 @@ def listing(request):
 
 
 @api_endpoint(["GET", "POST", "PUT", "DELETE"])
+@handle_conflicts
 @transaction.atomic
 def collection(request):
     permission = CREATE if request.method == "POST" else READ if request.method == "GET" else WRITE
@@ -225,9 +227,19 @@ def collection(request):
         return None
     if request.method == "PUT":
         row = Workflow.objects.select_for_update().get(pk=row.pk)
+        if row.deleted:
+            raise Http404
         update_fields(row, request.payload, scope)
         row.save()
-    return workflow_data(row)
+    data = workflow_data(row)
+    try:
+        require_resource_access(
+            scope, owner_uid=row.uid, space_id=row.space_id, permission_key=WRITE
+        )
+        data["canAuthor"] = True
+    except PermissionDenied:
+        data["canAuthor"] = False
+    return data
 
 
 @api_endpoint(["POST"])
@@ -295,6 +307,7 @@ def get_version(workflow, identifier=None):
 
 
 @api_endpoint(["GET", "POST", "PUT", "DELETE"])
+@handle_conflicts
 def versions(request):
     scope = scope_for(request, READ if request.method == "GET" else WRITE)
     payload = request.GET if request.method == "GET" else request.payload
@@ -320,6 +333,7 @@ def versions(request):
     # Publication updates take the Agent lock before the Workflow lock.
     return {
         **version_data(version),
+        "draftRevision": version.source_draft_revision,
         **select_workflow_current(scope, row, version.pk, from_save=True),
     }
 
@@ -345,6 +359,8 @@ def delete_version(scope, version_id):
 @transaction.atomic
 def save_version(scope, row, payload):
     row = Workflow.objects.select_for_update().get(pk=row.pk)
+    if row.deleted:
+        raise Http404
     if "data" in payload or "flowConfig" in payload or "advancedConfig" in payload:
         update_fields(row, payload, scope)
         row.save()
@@ -362,12 +378,14 @@ def save_version(scope, row, payload):
     )
     from astron_console.channels.workflow_media import freeze_version
 
+    version.source_draft_revision = row.draft_revision
     freeze_version(row, version)
     logger.info("Workflow version created workflow_id=%s version_id=%s", row.pk, version.pk)
     return version
 
 
 @api_endpoint(["POST"])
+@handle_conflicts
 @transaction.atomic
 def restore(request):
     scope = scope_for(request, WRITE)
@@ -385,12 +403,14 @@ def restore(request):
     row = Workflow.objects.select_for_update().get(pk=row.pk)
     from astron_console.channels.workflow_media import restore_version
 
+    if row.deleted:
+        raise Http404
+    assign_graph(row, normalize_graph(version.data), payload.get("expectedRevision"))
     restore_version(scope, row, version)
-    row.data = json.dumps(normalize_graph(version.data), ensure_ascii=False)
     if version.advanced_config:
         row.advanced_config = version.advanced_config
     row.update_time = timezone.now()
-    row.save(update_fields=["data", "advanced_config", "update_time"])
+    row.save(update_fields=["data", "draft_revision", "advanced_config", "update_time"])
     return workflow_data(row)
 
 
@@ -480,6 +500,7 @@ def strategies(request, category):
 
 
 @api_endpoint(["POST"])
+@handle_conflicts
 def build(request):
     from .authorization import EXECUTE
     from .execution_context import validate_current_references
@@ -492,6 +513,8 @@ def build(request):
         if payload.get("id")
         else get_workflow(scope, payload.get("flowId"), EXECUTE)
     )
+    if "data" in payload:
+        require_revision(row, payload.get("expectedRevision"))
     graph = preserve_bindings(payload_graph(payload, parsed(row.data)), row.data)
     validate_current_references(scope, graph)
     validate_graph(graph, row, scope)
@@ -499,7 +522,14 @@ def build(request):
         require_resource_access(
             scope, owner_uid=row.uid, space_id=row.space_id, permission_key=WRITE
         )
-        row.data = json.dumps(graph, ensure_ascii=False)
-        row.update_time = timezone.now()
-        row.save(update_fields=["data", "update_time"])
+        with transaction.atomic():
+            original_revision = row.draft_revision
+            row = Workflow.objects.select_for_update().get(pk=row.pk)
+            if row.deleted:
+                raise Http404
+            require_revision(row, original_revision, mandatory=True)
+            assign_graph(row, graph, payload.get("expectedRevision"))
+            row.update_time = timezone.now()
+            row.save(update_fields=["data", "draft_revision", "update_time"])
+        return {"draftRevision": row.draft_revision}
     return None

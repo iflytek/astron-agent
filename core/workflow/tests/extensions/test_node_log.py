@@ -1,7 +1,32 @@
 import json
+from types import SimpleNamespace
+
+from pydantic import SecretStr
 
 from workflow.extensions.otlp.log_trace.node_log import NodeLog
 from workflow.extensions.otlp.log_trace.workflow_log import WorkflowLog
+
+
+def test_config_log_hides_credentials_in_nested_configuration_and_runtime_objects() -> (
+    None
+):
+    secret = "local-only-test-value"
+    node = NodeLog(sid="sid")
+    node.append_config_data(
+        {
+            "wrapped": SecretStr(secret),
+            "connection": SimpleNamespace(session_value=secret),
+            "tools": [
+                {
+                    "headers": {"X-Custom": secret},
+                    "apiKey": secret,
+                    "name": "lookup",
+                }
+            ],
+        }
+    )
+    assert node.data.config["tools"][0]["name"] == "lookup"
+    assert secret not in node.model_dump_json()
 
 
 def test_node_log_stores_input_variables_without_dynamic_fields() -> None:

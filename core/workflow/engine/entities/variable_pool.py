@@ -489,7 +489,7 @@ class VariablePool:
                     is_update = True
                     break
             if is_update:
-                mapping_value.update({"value": input_value_content})
+                mapping_value.update({"value": input_value_content, "produced": True})
 
     def get_output_schema(self, node_id: str, key_name: str) -> Dict[str, Any]:
         """
@@ -692,7 +692,13 @@ class VariablePool:
         )
 
     def get_variable(
-        self, node_id: str, key_name: str, span: Span, *, first_only: bool = False
+        self,
+        node_id: str,
+        key_name: str,
+        span: Span,
+        *,
+        first_only: bool = False,
+        produced_only: bool = False,
     ) -> Any:
         """
         Get variable value by mapping key.
@@ -701,6 +707,7 @@ class VariablePool:
         :param key_name: Name of the variable
         :param span: Span object for tracing
         :param first_only: If True, extract only the first element for array object
+        :param produced_only: Return None for references whose producer has not supplied a value.
         :return: Variable value
         """
         try:
@@ -719,6 +726,13 @@ class VariablePool:
                     node_value = (
                         ref_content.name if isinstance(ref_content, NodeRef) else ""
                     )
+                    if produced_only:
+                        root_name = node_value.split(".", 1)[0]
+                        source = self.output_variable_mapping.get(
+                            assemble_mapping_key(node_id, root_name), {}
+                        )
+                        if not source.get("produced"):
+                            return None
                     return self.get_output_variable(
                         node_id=node_id,
                         key_name=node_value,
@@ -825,7 +839,7 @@ class VariablePool:
                 continue
             if key in output_value:
                 self.output_variable_mapping[mapping_key].update(
-                    {"value": output_value.get(key)}
+                    {"value": output_value.get(key), "produced": True}
                 )
             else:
                 await span.add_info_event_async(

@@ -15,6 +15,7 @@ function harness({ stop, history, build } = {}) {
     currentFlow: { id: 'workflow', flowId: 'flow' },
     autonomousMode: true,
     flowResult: { status: 'running', timeCost: '', totalTokens: '' },
+    async flushCurrentFlow() {},
     setCanPublish() {},
     setShowNodeList() {},
     setCanvasesDisabled(value) {
@@ -79,9 +80,12 @@ function harness({ stop, history, build } = {}) {
     if (mocks[name]) return mocks[name];
     if (modules[name]) return modules[name];
     assert.ok(
-      ['./workflow-history', './workflow-sse', './flow-chat-function'].includes(
-        name
-      ),
+      [
+        './workflow-history',
+        './workflow-sse',
+        './flow-chat-function',
+        '../drawer/chat-debugger/chat-state',
+      ].includes(name),
       name
     );
     const compiled = ts.transpileModule(
@@ -170,6 +174,67 @@ test('uninitialized conversation cannot send before history loads or new convers
   h.actions.deleteAllChat(h.get);
   h.state.userInput = 'hello';
   assert.equal(h.actions.canRunDebugger(h.get), true);
+});
+
+test('blank primary can fall back to the supplied alternative', async () => {
+  const h = harness();
+  h.state.debuggering = false;
+  h.state.startNodeParams = [
+    { name: 'AGENT_USER_INPUT', type: 'string', default: '', required: false },
+    { name: 'alternative', type: 'string', default: '备用', required: false },
+  ];
+  assert.equal(h.actions.canRunDebugger(h.get), true);
+  h.actions.handleRunDebugger({ nodes: [], edges: [], get: h.get, set: h.set });
+  await tick();
+  assert.deepEqual(h.requestBody().inputs, {
+    AGENT_USER_INPUT: '',
+    alternative: '备用',
+  });
+  h.state.debuggering = false;
+  h.state.startNodeParams.pop();
+  assert.equal(h.actions.canRunDebugger(h.get), true);
+  h.state.startNodeParams[0].required = true;
+  assert.equal(h.actions.canRunDebugger(h.get), false);
+});
+
+test('the debugger omits blank structured fields and submits supplied values with their types', async () => {
+  const h = harness();
+  h.state.debuggering = false;
+  const field = (name, type, value) => ({
+    name,
+    type,
+    default: value,
+    required: false,
+  });
+  h.state.startNodeParams = [
+    field('primary', 'array-string', '  '),
+    field('alternative', 'array-string', '["备选"]'),
+    field('omitted', 'object', ''),
+    field('record', 'object', '{"active":false}'),
+    field('emptyList', 'array-string', '[]'),
+    field('emptyObject', 'object', '{}'),
+    field('enabled', 'boolean', false),
+    field('text', 'string', ''),
+  ];
+  assert.equal(h.actions.canRunDebugger(h.get), true);
+  h.actions.handleRunDebugger({ nodes: [], edges: [], get: h.get, set: h.set });
+  await tick();
+  assert.deepEqual(h.requestBody().inputs, {
+    alternative: ['备选'],
+    record: { active: false },
+    emptyList: [],
+    emptyObject: {},
+    enabled: false,
+    text: '',
+  });
+  h.state.debuggering = false;
+  h.state.startNodeParams = [field('only', 'object', '')];
+  assert.equal(h.actions.canRunDebugger(h.get), true);
+  h.state.startNodeParams[0].default = '{';
+  assert.equal(h.actions.canRunDebugger(h.get), false);
+  h.state.startNodeParams[0].default = '{}';
+  h.state.startNodeParams[0].errorMsg = 'missing property';
+  assert.equal(h.actions.canRunDebugger(h.get), false);
 });
 
 test('draft to version history blocks send and clears stale session and pause before loading', async () => {

@@ -82,6 +82,9 @@ function harness(
   const canvas = {
     nodes: [],
     edges: [],
+    setHistorys(history) {
+      this.historys = history;
+    },
     setNodes(nodes) {
       this.nodes = nodes;
     },
@@ -238,6 +241,7 @@ function restoreVersion(h, restore, errors = []) {
       target: { id: 'version-A' },
       currentFlow: h.state.currentFlow,
       setRestoring: noop,
+      useFlowStore: { getState: () => h.canvas },
       setAdvancedConfiguration: noop,
       useFlowsManager: { getState: () => h.state, setState: h.set },
       setCanvasesDisabled: value => {
@@ -1223,4 +1227,31 @@ test('actual input, nested output and node validation decorations do not dirty t
   assert.equal(h.state.hasUnsavedCurrentFlow(), false);
   await h.state.flushCurrentFlow();
   assert.deepEqual(h.writes, []);
+});
+
+test('applying an authoritative proposal establishes its revision and the next manual write uses it', async () => {
+  const h = harness();
+  const node = {
+    id: 'text::example',
+    position: { x: 0, y: 0 },
+    data: { label: 'Summary' },
+  };
+  h.manager.adoptWorkflowDraft(
+    {
+      ...h.state.currentFlow,
+      data: JSON.stringify({ nodes: [node], edges: [] }),
+      draftRevision: 7,
+    },
+    h.set
+  );
+  await h.state.flushCurrentFlow();
+  assert.equal(
+    h.writes.length,
+    0,
+    'adoption itself must not schedule a duplicate graph write'
+  );
+  h.canvas.nodes[0].data.label = 'Summary with owners';
+  await h.state.flushCurrentFlow();
+  assert.equal(h.writes.length, 1);
+  assert.equal(h.writes[0].expectedRevision, 7);
 });

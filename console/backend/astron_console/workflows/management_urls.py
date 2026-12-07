@@ -1,10 +1,16 @@
 from django.urls import path
 
-from . import automation, templates
+from . import authoring, automation, templates
 from . import management_views as views
 
 urlpatterns = [
     path("workflow", views.collection),
+    path("workflow/<int:workflow_id>/authoring/turns", authoring.turns),
+    path("workflow/<int:workflow_id>/authoring/turns/<uuid:key>", authoring.turn_detail),
+    path(
+        "workflow/<int:workflow_id>/authoring/proposals/<uuid:key>/validate", authoring.revalidate
+    ),
+    path("workflow/<int:workflow_id>/authoring/proposals/<uuid:key>/apply", authoring.apply),
     path("workflow/list", views.listing),
     path("workflow/<int:workflow_id>/favorite", views.favorite),
     path("workflow/clone", views.clone),

@@ -5,6 +5,14 @@ import type {
   StartNodeType,
 } from '../../types/drawer/chat-debugger';
 
+export function usesSingleTextInput(
+  params: StartNodeType[]
+): params is [StartNodeType] {
+  return (
+    params.length === 1 && params[0]?.type === 'string' && !params[0].fileType
+  );
+}
+
 function isConfigObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

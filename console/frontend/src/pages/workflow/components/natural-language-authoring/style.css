@@ -1,0 +1,117 @@
+.workflow-authoring-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  color: #24334d;
+}
+.workflow-authoring-form label,
+.workflow-authoring-form h3 {
+  margin: 0.6rem 0 0;
+  font-weight: 600;
+  font-size: 14px;
+}
+.workflow-authoring-context {
+  font-size: 14px;
+  color: #53627b;
+  overflow-wrap: anywhere;
+}
+.workflow-authoring-form blockquote {
+  margin: 0.6rem 0 0;
+  padding: 0.8rem 1rem;
+  background: #f4f6fa;
+  border-radius: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.workflow-authoring-preview h3,
+.workflow-authoring-preview p {
+  margin-bottom: 0.7rem;
+}
+.workflow-authoring-clarification ol {
+  list-style: decimal;
+  padding-inline-start: 1.5rem;
+  margin: 0.5rem 0 1.1rem;
+}
+.workflow-authoring-clarification li + li {
+  margin-top: 0.25rem;
+}
+.workflow-authoring-clarification p {
+  margin: 0.35rem 0 0.6rem;
+}
+.workflow-authoring-clarification,
+.workflow-authoring-preview p {
+  overflow-wrap: anywhere;
+}
+.workflow-authoring-clarification .ant-btn {
+  height: auto;
+  min-height: 32px;
+  white-space: normal;
+  text-align: start;
+}
+.workflow-authoring-clarification .ant-space-item {
+  max-width: 100%;
+}
+.workflow-authoring-diagram {
+  height: clamp(160px, 24vh, 240px);
+  background: #f6f8fb;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.workflow-authoring-diagram .authoring-focused-node {
+  outline: 2px solid #3159d9;
+}
+.workflow-authoring-preview details {
+  border-bottom: 1px solid #e0e5ee;
+}
+.workflow-authoring-preview summary {
+  padding: 0.65rem 0;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.workflow-authoring-preview pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 14rem;
+  overflow: auto;
+  background: #f6f8fb;
+  padding: 0.6rem;
+}
+.workflow-authoring-preview .workflow-diff-removed {
+  color: #943746;
+}
+.workflow-authoring-preview .workflow-diff-added {
+  color: #24633a;
+}
+.workflow-authoring-preview .workflow-diff-changed {
+  color: #3c528c;
+}
+.workflow-authoring-form .ant-alert-description {
+  white-space: pre-line;
+}
+.workflow-authoring-fields {
+  margin: 0;
+  padding: 0 0 0.4rem;
+}
+.workflow-authoring-fields dt {
+  margin-top: 0.5rem;
+  font-weight: 600;
+}
+.workflow-authoring-fields dd {
+  margin: 0.2rem 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.workflow-authoring-fields small,
+.workflow-authoring-raw {
+  color: #53627b;
+}
+
+.workflow-authoring-models,
+.workflow-authoring-models > div {
+  display: grid;
+  gap: 8px;
+}
+
+.workflow-authoring-models > button {
+  justify-self: start;
+}
