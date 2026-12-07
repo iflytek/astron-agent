@@ -1,7 +1,8 @@
 const translation = {
   authoring: {
     retry: 'Retry generation',
-    noExecutionModel: 'No execution models are available in this space. Add a model or configure the draft later.',
+    noExecutionModel:
+      'No execution models are available in this space. Add a model or configure the draft later.',
     askExecutionModel: 'Which model should run these steps?',
     chooseExecutionModel: 'Choose an execution model',
     confirmModels: 'Confirm execution models',
