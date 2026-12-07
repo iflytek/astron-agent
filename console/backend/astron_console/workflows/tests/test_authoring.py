@@ -181,6 +181,15 @@ class AuthoringTests(TestCase):
             provider="openai",
             enable=True,
         )
+        execution_model = Model.objects.create(
+            uid=self.user.pk,
+            name="执行模型",
+            domain="runner",
+            url="https://runtime.example/v1",
+            api_key="test-execution-secret",
+            provider="openai",
+            enable=True,
+        )
         plan = {
             "schemaVersion": 1,
             "kind": "plan",
@@ -219,10 +228,188 @@ class AuthoringTests(TestCase):
         self.assertNotIn(model.api_key, str(payload["messages"]))
         self.assertNotIn(model.url, str(payload["messages"]))
         self.assertTrue(data["applyAllowed"])
-        result = self.post(f"{self.root}/proposals/{data['turnId']}/apply", {"expectedRevision": 0})
+        # Pre-upgrade proposals only stored the warning, with no selectable nodes.
+        WorkflowAuthoringTurn.objects.filter(pk=data["turnId"]).update(
+            validation={
+                "validationStatus": "needs_binding",
+                "issues": data["issues"],
+                "applyAllowed": True,
+            }
+        )
+        legacy = self.client.get(f"{self.root}/turns/{data['turnId']}").json()["data"]
+        self.assertEqual(legacy["missingModelNodes"], data["missingModelNodes"])
+        applied_without_answer = self.post(
+            f"{self.root}/proposals/{data['turnId']}/apply", {"expectedRevision": 0}
+        )
+        self.assertEqual(applied_without_answer.status_code, 400)
+        node_id = data["candidate"]["nodes"][-1]["id"]
+        self.assertEqual(data["missingModelNodes"], [node_id])
+        self.assertEqual(
+            {m["value"] for m in data["executionModels"]}, {model.pk, execution_model.pk}
+        )
+        selection = {
+            "parentTurnId": data["turnId"],
+            "requestId": str(uuid.uuid4()),
+            "executionModelBindings": {node_id: execution_model.pk},
+        }
+        with (
+            patch.object(authoring, "generate") as generate,
+            patch.object(authoring, "validate_graph"),
+        ):
+            rejected = self.turn(**{**selection, "executionModelBindings": {node_id: 999999}})
+            self.assertEqual(rejected.status_code, 400)
+            chosen = self.turn(**selection).json()["data"]
+            self.assertEqual(self.turn(**selection).json()["data"], chosen)
+            generate.assert_not_called()
+        self.assertEqual(chosen["validationStatus"], "validated")
+        self.assertEqual(chosen["candidate"]["edges"], data["candidate"]["edges"])
+        self.assertEqual(
+            chosen["candidate"]["nodes"][-1]["data"]["nodeParam"]["modelId"], execution_model.pk
+        )
+        self.assertNotIn(execution_model.api_key, str(chosen))
+        result = self.post(
+            f"{self.root}/proposals/{chosen['turnId']}/apply", {"expectedRevision": 0}
+        )
         self.assertEqual(result.status_code, 200, result.content)
         self.flow.refresh_from_db()
-        self.assertEqual(json.loads(self.flow.data), data["candidate"])
+        self.assertEqual(json.loads(self.flow.data), chosen["candidate"])
+
+    def test_only_available_execution_model_is_bound_without_another_question(self):
+        from astron_console.resources.models import Model
+
+        model = Model.objects.create(
+            uid=self.user.pk,
+            name="写作模型",
+            domain="writer",
+            url="https://writer.example/v1",
+            api_key="test-only",
+            provider="openai",
+            enable=True,
+        )
+        with (
+            patch.object(authoring, "validate_graph"),
+            patch.object(authoring, "completion") as complete,
+        ):
+            data = self.turn(
+                modelId=model.pk, instruction="用户输入主题和要求，生成一个小红书文案输出"
+            ).json()["data"]
+        complete.assert_not_called()
+        self.assertEqual(data["validationStatus"], "validated")
+        self.assertEqual(data["candidate"]["nodes"][-1]["data"]["nodeParam"]["modelId"], model.pk)
+        self.assertNotIn("missingModelNodes", data)
+
+    def test_missing_requested_model_and_explicit_deferral_remain_user_decisions(self):
+        from astron_console.resources.models import Model
+
+        model = Model.objects.create(
+            uid=self.user.pk,
+            name="可用模型",
+            domain="writer",
+            url="https://writer.example/v1",
+            api_key="test-only",
+            provider="openai",
+            enable=True,
+        )
+        lookup = {
+            "kind": "find_resource",
+            "resourceKind": "spark-llm",
+            "query": "指定模型",
+            "step": "生成推荐",
+            "outline": ["生成推荐"],
+        }
+        with patch.object(authoring, "completion", return_value=json.dumps(lookup)):
+            asked = self.turn(modelId=model.pk, instruction="用指定模型生成推荐").json()["data"]
+        self.assertEqual(asked["kind"], "clarification")
+        self.assertEqual(asked["choices"], [])
+        self.assertNotIn("candidate", asked)
+
+        plan = authoring.writing_plan("用户输入主题，生成文案", [], self.graph, [])
+        plan["deferredModels"] = ["draft"]
+        with patch.object(authoring, "completion", return_value=json.dumps(plan)):
+            preview = self.turn(
+                modelId=model.pk, parentTurnId=asked["turnId"], instruction="模型先留空"
+            ).json()["data"]
+        node = preview["candidate"]["nodes"][-1]
+        self.assertEqual(preview["deferredModelNodes"], [node["id"]])
+        self.assertFalse(preview["missingModelNodes"])
+        self.assertFalse(node["data"]["nodeParam"].get("modelId"))
+        self.assertTrue(preview["applyAllowed"])
+
+    def test_partial_model_name_is_not_a_choice_and_defer_only_preserves_preview(self):
+        from astron_console.resources.models import Model
+
+        model = Model.objects.create(
+            uid=self.user.pk,
+            name="GPT-4",
+            domain="writer",
+            url="https://writer.example/v1",
+            api_key="test",
+            enable=True,
+        )
+        lookup = {
+            "kind": "find_resource",
+            "resourceKind": "spark-llm",
+            "query": "GPT-4o",
+            "outline": ["生成文案"],
+            "step": "生成文案",
+        }
+        with patch.object(authoring, "completion", return_value=json.dumps(lookup)) as complete:
+            asked = self.turn(modelId=model.pk, instruction="用 GPT-4o 生成文案").json()["data"]
+        self.assertEqual(asked["kind"], "clarification")
+        self.assertEqual(complete.call_count, 1)
+        self.assertEqual(
+            json.loads(complete.call_args.args[0]["messages"][1]["content"])["catalog"], {}
+        )
+
+        with patch.object(authoring, "model_catalog", return_value={}):
+            preview = self.turn(modelId=model.pk, instruction="用户输入主题，生成文案").json()[
+                "data"
+            ]
+        key = preview["missingModelNodes"][0]
+        defer = {"kind": "plan", "schemaVersion": 1, "operations": [], "deferredModels": [key]}
+        with patch.object(authoring, "completion", return_value=json.dumps(defer)):
+            later = self.turn(
+                modelId=model.pk,
+                parentTurnId=preview["turnId"],
+                instruction="模型稍后配置，其余保持原样",
+            ).json()["data"]
+        self.assertEqual(later["kind"], "plan")
+        self.assertEqual(later["deferredModelNodes"], [key])
+        self.assertEqual(later["missingModelNodes"], [])
+        self.assertEqual(later["candidate"], preview["candidate"])
+
+    def test_unique_named_resource_lookup_continues_without_confirmation(self):
+        from astron_console.resources.models import Model
+
+        model = Model.objects.create(
+            uid=self.user.pk,
+            name="GPT-4",
+            domain="writer",
+            url="https://writer.example/v1",
+            api_key="test-only",
+            provider="openai",
+            enable=True,
+        )
+        self.assertFalse(authoring.mentions_name(model.name, "Use GPT-4.1."))
+        lookup = {"kind": "find_resource", "resourceKind": "spark-llm", "query": model.name}
+        plan = authoring.writing_plan("用户输入主题，生成文案", [], self.graph, [])
+        plan["operations"].append(
+            {"op": "bindResource", "node": "draft", "resource": f"model-{model.pk}"}
+        )
+        with (
+            patch.object(authoring, "validate_graph"),
+            patch.object(
+                authoring, "completion", side_effect=[json.dumps(lookup), json.dumps(plan)]
+            ) as complete,
+        ):
+            preview = self.turn(
+                modelId=model.pk, instruction="Summarize user input using GPT-4."
+            ).json()["data"]
+        self.assertEqual(complete.call_count, 2)
+        self.assertEqual(preview["kind"], "plan")
+        self.assertEqual(
+            preview["candidate"]["nodes"][-1]["data"]["nodeParam"]["modelId"], model.pk
+        )
 
     def generate_with_reply(self, instruction, reply, **fields):
         with (
@@ -271,6 +458,17 @@ class AuthoringTests(TestCase):
                 replay = self.client.get(f"{self.root}/turns/{data['turnId']}")
                 self.assertEqual(replay.json()["data"], data)
 
+    def test_explicit_defer_allows_an_unbound_draft(self):
+        with patch.object(authoring, "resolve_resources", return_value={"model_config": {}}):
+            data = self.turn(instruction="用户输入主题，生成文案").json()["data"]
+        path = f"{self.root}/proposals/{data['turnId']}/apply"
+        self.assertEqual(self.post(path, {"expectedRevision": 0}).status_code, 400)
+        applied = self.post(path, {"expectedRevision": 0, "deferExecutionModels": True})
+        self.assertEqual(applied.json()["data"]["kind"], "applied")
+        self.flow.refresh_from_db()
+        node = json.loads(self.flow.data)["nodes"][-1]
+        self.assertFalse(node["data"]["nodeParam"].get("modelId"))
+
     def test_invalid_model_output_keeps_explicit_publication_as_outline(self):
         broken = {
             "schemaVersion": 1,
@@ -295,10 +493,10 @@ class AuthoringTests(TestCase):
         self.assertEqual(complete.call_count, 2)
         self.assertIn("找不到所引用的输出", complete.call_args.args[0]["messages"][-1]["content"])
         data = result.json()["data"]
-        self.assertEqual(data["kind"], "clarification")
+        self.assertEqual(data["kind"], "failed")
         self.assertEqual(data["outline"], ["用户输入主题和要求", "生成文案", "发布到企业账号"])
-        self.assertIn("按这些步骤重新生成", data["question"])
-        self.assertNotIn("找不到所引用的输出", data["question"])
+        self.assertIn("重试", data["issues"][0])
+        self.assertNotIn("question", data)
         self.assertFalse(data["applyAllowed"])
         self.assertNotIn("candidate", data)
 

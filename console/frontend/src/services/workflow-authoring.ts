@@ -9,6 +9,7 @@ export interface AuthoringRequest {
   baseRevision: number;
   selectedNodeIds: string[];
   parentTurnId?: string;
+  executionModelBindings?: Record<string, number>;
 }
 
 export interface AuthoringChange {
@@ -35,6 +36,8 @@ export interface AuthoringTurn {
   outline?: string[];
   question?: string;
   choices?: Array<{ value: string; label: string }>;
+  missingModelNodes?: string[];
+  executionModels?: Array<{ value: number; label: string }>;
   candidate?: WorkflowSnapshot;
   diff?: AuthoringChange[];
   issues?: string[];
@@ -65,10 +68,17 @@ export function workflowAuthoring(workflowId: string) {
         { baseRevision },
         { timeout: 90000 }
       ),
-    apply: (id: string, expectedRevision: number): Promise<AuthoringTurn> =>
+    apply: (
+      id: string,
+      expectedRevision: number,
+      deferExecutionModels = false
+    ): Promise<AuthoringTurn> =>
       http.post(
         proposalPath(id) + '/apply',
-        { expectedRevision },
+        {
+          expectedRevision,
+          ...(deferExecutionModels && { deferExecutionModels }),
+        },
         { timeout: 90000 }
       ),
   };

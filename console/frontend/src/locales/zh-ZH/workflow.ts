@@ -1,5 +1,11 @@
 const translation = {
   authoring: {
+    retry: '重试生成',
+    noExecutionModel: '当前空间没有可用的执行模型，可先添加模型或稍后配置。',
+    askExecutionModel: '这些步骤使用哪个执行模型？',
+    chooseExecutionModel: '请选择执行模型',
+    confirmModels: '确认执行模型',
+    applyUnbound: '稍后配置，先应用草稿',
     details: '完整配置',
     rebind: '资源改绑',
     field: {

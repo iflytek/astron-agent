@@ -84,6 +84,7 @@ function AuthoringDrawer({
   useFlowStore(state => state.edges);
   const [model, setModel] = useState<number | undefined>();
   const [instruction, setInstruction] = useState('');
+  const [bindings, setBindings] = useState<Record<string, number>>({});
   const [turn, setTurn] = useState<AuthoringTurn>();
   const [phase, setPhase] = useState<
     'generate' | 'apply' | 'validate' | 'reload' | null
@@ -122,6 +123,7 @@ function AuthoringDrawer({
       active.current++;
     };
   }, [space]);
+  const missing = turn?.missingModelNodes || [];
   const start = (state: NonNullable<typeof phase>) => {
     inFlight.current = true;
     setPhase(state);
@@ -155,13 +157,18 @@ function AuthoringDrawer({
     setTurn(undefined);
     setError('');
   };
-  const send = async (choice?: { value: string; label: string }) => {
+  const send = async (
+    choice?: { value: string; label: string },
+    executionModelBindings?: Record<string, number>
+  ) => {
     if (inFlight.current || !modelId || disabled || conflict) return;
-    const content = choice
-      ? [instruction.trim(), choice.label + ' [' + choice.value + ']']
-          .filter(Boolean)
-          .join('\n')
-      : instruction.trim();
+    const content = executionModelBindings
+      ? label('confirmModels')
+      : choice
+        ? [instruction.trim(), choice.label + ' [' + choice.value + ']']
+            .filter(Boolean)
+            .join('\n')
+        : instruction.trim();
     if (!content) return;
     const ticket = start('generate');
     try {
@@ -187,9 +194,12 @@ function AuthoringDrawer({
         baseRevision,
         selectedNodeIds,
         ...(turn ? { parentTurnId: turn.turnId } : {}),
+        ...(executionModelBindings ? { executionModelBindings } : {}),
       };
       if (
         previous &&
+        JSON.stringify(previous.executionModelBindings) ===
+          JSON.stringify(executionModelBindings) &&
         previous.instruction === content &&
         previous.modelId === modelId &&
         previous.baseRevision === baseRevision &&
@@ -200,11 +210,12 @@ function AuthoringDrawer({
         payload.requestId = previous.requestId;
       retry.current = payload;
       remoteId.current = payload.requestId;
-      setLastInstruction(
-        choice
-          ? [instruction.trim(), choice.label].filter(Boolean).join('\n')
-          : content
-      );
+      if (!executionModelBindings)
+        setLastInstruction(
+          choice
+            ? [instruction.trim(), choice.label].filter(Boolean).join('\n')
+            : content
+        );
       let result = await request.start(payload);
       while (current(ticket) && result.kind === 'generating') {
         await new Promise(resolve => window.setTimeout(resolve, 1250));
@@ -219,7 +230,8 @@ function AuthoringDrawer({
         return;
       }
       setTurn(result);
-      setInstruction('');
+      setBindings({});
+      if (!executionModelBindings) setInstruction('');
     } catch (reason) {
       if (!current(ticket)) return;
       const id = retry.current?.requestId;
@@ -239,7 +251,8 @@ function AuthoringDrawer({
         ) {
           retry.current = undefined;
           setTurn(recorded);
-          setInstruction('');
+          setBindings({});
+          if (!executionModelBindings) setInstruction('');
           return;
         }
       }
@@ -273,7 +286,11 @@ function AuthoringDrawer({
       }
       let result: AuthoringTurn;
       try {
-        result = await request.apply(turn.turnId, turn.baseRevision);
+        result = await request.apply(
+          turn.turnId,
+          turn.baseRevision,
+          missing.length > 0
+        );
       } catch (reason) {
         if (!current(ticket)) return;
         // If the response was lost, inspect the original commit before offering a retry.
@@ -407,7 +424,8 @@ function AuthoringDrawer({
           </p>
         )}
         {lastInstruction && <blockquote>{lastInstruction}</blockquote>}
-        {turn?.kind === 'clarification' && (
+        {(turn?.kind === 'clarification' ||
+          (turn?.kind === 'failed' && !!turn.outline?.length)) && (
           <ClarificationPreview
             turn={turn}
             disabled={!modelId || !!phase || stale || conflict || disabled}
@@ -422,19 +440,87 @@ function AuthoringDrawer({
               type={
                 turn.validationStatus === 'validated' ? 'success' : 'warning'
               }
-              message={label(turn.validationStatus || 'unchecked')}
-              description={turn.issues?.join('\n') || undefined}
+              message={label(
+                missing.length
+                  ? turn.executionModels?.length
+                    ? 'askExecutionModel'
+                    : 'noExecutionModel'
+                  : turn.validationStatus || 'unchecked'
+              )}
+              description={
+                missing.length ? (
+                  <div className="workflow-authoring-models">
+                    {!!turn.executionModels?.length &&
+                      missing.map(id => {
+                        const name =
+                          turn.candidate?.nodes.find(node => node.id === id)
+                            ?.data.label || id;
+                        return (
+                          <div key={id}>
+                            <label htmlFor={'execution-model-' + id}>
+                              {name}
+                            </label>
+                            <Select
+                              allowClear
+                              id={'execution-model-' + id}
+                              value={bindings[id]}
+                              placeholder={label('chooseExecutionModel')}
+                              options={turn.executionModels}
+                              disabled={
+                                !!phase || stale || conflict || disabled
+                              }
+                              onChange={(value?: number) =>
+                                setBindings(previous => {
+                                  const next = { ...previous };
+                                  if (value === undefined) delete next[id];
+                                  else next[id] = value;
+                                  return next;
+                                })
+                              }
+                            />
+                          </div>
+                        );
+                      })}
+                    {turn.executionModels?.length ? (
+                      <Button
+                        type="primary"
+                        disabled={
+                          !missing.every(id => bindings[id]) ||
+                          !!phase ||
+                          stale ||
+                          conflict ||
+                          disabled
+                        }
+                        onClick={() => void send(undefined, bindings)}
+                      >
+                        {label('confirmModels')}
+                      </Button>
+                    ) : (
+                      <Link to="/management/model/personalModel">
+                        {label('configure')}
+                      </Link>
+                    )}
+                  </div>
+                ) : (
+                  turn.issues?.join('\n') || undefined
+                )
+              }
             />
             <Space wrap>
               <Button
-                type="primary"
+                type={missing.length ? 'default' : 'primary'}
                 disabled={
-                  !turn.applyAllowed || stale || conflict || !!phase || disabled
+                  (missing.length > 0 && missing.some(id => bindings[id])) ||
+                  !turn.applyAllowed ||
+                  stale ||
+                  conflict ||
+                  !!phase ||
+                  disabled
                 }
                 loading={phase === 'apply'}
                 onClick={() => void apply()}
               >
-                {label('apply')}
+                {label(missing.length ? 'applyUnbound' : 'apply')}
               </Button>
               {turn.validationStatus === 'unavailable' && (
                 <Button
@@ -513,7 +599,9 @@ function AuthoringDrawer({
             loading={phase === 'generate'}
             onClick={() => void send()}
           >
-            {label(turn ? 'revise' : 'generate')}
+            {label(
+              turn?.kind === 'failed' ? 'retry' : turn ? 'revise' : 'generate'
+            )}
           </Button>
           {phase === 'generate' && (
             <Button onClick={cancel}>{label('cancel')}</Button>

@@ -104,8 +104,7 @@ def _tool_entry(row):
     }
 
 
-def catalog_for(scope):
-    """All entries are safe to serialize; do not include credentials, URLs or schema defaults."""
+def model_catalog(scope):
     entries = {}
     try:
         models = scoped(
@@ -132,6 +131,12 @@ def catalog_for(scope):
             }
     except PermissionDenied:
         pass
+    return entries
+
+
+def catalog_for(scope):
+    """All entries are safe to serialize; do not include credentials, URLs or schema defaults."""
+    entries = model_catalog(scope)
     try:
         for row in (
             repo_query(scope)
@@ -165,12 +170,16 @@ def catalog_for(scope):
     return entries
 
 
+def requires_model(node):
+    return node["id"].startswith("spark-llm::") or needs_local_model(node)
+
+
 def check_resources(graph, workflow, scope):
     recheck_resource_bindings(graph, scope, workflow)
     issues = []
     for node in iter_nodes(graph):
         kind = node["id"].split("::", 1)[0]
-        model_node = kind == "spark-llm" or needs_local_model(node)
+        model_node = requires_model(node)
         if kind not in {"knowledge-base", "plugin"} and not model_node:
             continue
         if model_node and not node["data"]["nodeParam"].get("modelId"):

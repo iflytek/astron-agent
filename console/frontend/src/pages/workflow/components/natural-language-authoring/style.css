@@ -105,3 +105,13 @@
 .workflow-authoring-raw {
   color: #53627b;
 }
+
+.workflow-authoring-models,
+.workflow-authoring-models > div {
+  display: grid;
+  gap: 8px;
+}
+
+.workflow-authoring-models > button {
+  justify-self: start;
+}

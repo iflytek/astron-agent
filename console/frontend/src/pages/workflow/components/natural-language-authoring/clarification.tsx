@@ -24,8 +24,12 @@ export default function ClarificationPreview({
           </ol>
         </>
       )}
-      <h3>{t('workflow.authoring.confirmation')}</h3>
-      <p>{turn.question}</p>
+      {turn.question && (
+        <>
+          <h3>{t('workflow.authoring.confirmation')}</h3>
+          <p>{turn.question}</p>
+        </>
+      )}
       {!!turn.choices?.length && (
         <Space wrap>
           {turn.choices.map(option => (

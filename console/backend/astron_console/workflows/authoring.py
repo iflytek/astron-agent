@@ -23,6 +23,7 @@ from astron_console.resources.common import UpstreamError, number, parsed, scope
 from astron_console.spaces.permissions import require_resource_access
 
 from . import authoring_compiler as compiler
+from .authoring_catalog import model_catalog, requires_model
 from .authoring_preview import business_text, missing_tool_input_question, outline_for, writing_plan
 from .authoring_resource_nodes import DISCOVERY_TEXT, RESOURCE_KEY, RESOURCE_KINDS, resource_entries
 from .authorization import EXECUTE
@@ -61,6 +62,13 @@ def current_turn(scope, workflow, key, *, lock=False):
             status="failed", validation={"issues": ["编排请求已中断，请重试。"]}
         )
         turn.refresh_from_db()
+    if (
+        turn.status == "plan"
+        and turn.base_revision == workflow.draft_revision
+        and turn.validation.get("validationStatus") == "needs_binding"
+        and "missingModelNodes" not in turn.validation
+    ):
+        turn.validation = validation_result(scope, workflow, turn.candidate)
     return turn
 
 
@@ -114,13 +122,27 @@ def private_graph(workflow, candidate):
     return result
 
 
-def validation_result(scope, workflow, candidate):
+def validation_result(scope, workflow, candidate, deferred=()):
     graph = private_graph(workflow, candidate)
     validate_current_references(scope, graph)
     pending = compiler.check_resources(graph, workflow, scope)
     if pending:
+        original = {n["id"]: n for n in public_graph(workflow.data)["nodes"]}
+        changed = {n["id"] for n in candidate["nodes"] if original.get(n["id"]) != n}
+        missing = [issue["nodeId"] for issue in pending if issue["code"] == "missing_model"]
+        selectable = [key for key in missing if key in changed and key not in deferred]
+        catalog = model_catalog(scope) if selectable else {}
+        options = []
+        counts = Counter(entry["name"] for entry in catalog.values())
+        for entry in catalog.values():
+            name = entry["name"]
+            label = f"{name} (#{entry['id']})" if counts[name] > 1 else name
+            options.append({"value": entry["id"], "label": label})
         return {
             "validationStatus": "needs_binding",
+            "missingModelNodes": selectable,
+            "deferredModelNodes": [key for key in missing if key in deferred],
+            "executionModels": options,
             "issues": [issue["message"] for issue in pending],
             "applyAllowed": True,
         }
@@ -210,6 +232,15 @@ def clarification_choices(plan, catalog, graph):
     ]
 
 
+def mentions_name(name, words):
+    if not name:
+        return False
+    # Do not turn a model family or version prefix into an explicit selection.
+    left = r"(?<![a-z0-9_.-])" if re.match("[a-z0-9]", name, re.I) else ""
+    right = r"(?![a-z0-9_]|[.-][a-z0-9])" if re.search("[a-z0-9]$", name, re.I) else ""
+    return re.search(left + re.escape(name.casefold()) + right, words.casefold()) is not None
+
+
 def relevant_entries(directory, instruction, context, graph, selected):
     words = instruction.casefold()
     # Recent explicit choices take precedence over previous versions of the same resource.
@@ -230,7 +261,7 @@ def relevant_entries(directory, instruction, context, graph, selected):
         if (
             version
             and entry["name"]
-            and entry["name"].casefold() in words
+            and mentions_name(entry["name"], words)
             and re.search(r"(?<![a-z0-9.])" + re.escape(version) + r"(?![a-z0-9.])", words)
         ):
             identity = (entry["kind"], entry["name"])
@@ -264,7 +295,7 @@ def relevant_entries(directory, instruction, context, graph, selected):
     candidates = {
         key: entry
         for key, entry in directory.items()
-        if key in chosen or key in bound or (entry["name"] and entry["name"].casefold() in words)
+        if key in chosen or key in bound or mentions_name(entry["name"], words)
     }
     # An explicit click resolves same-name ambiguity for this editing turn.
     chosen_names = {
@@ -378,7 +409,9 @@ def generate(scope, model_id, instruction, context, graph, selected):
         "timeout": 60,
         "meta_data": {"caller": "workflow-authoring", "source": "canvas"},
     }
-    for attempt in range(2):
+    resolved_lookups = set()
+    repaired = False
+    while True:
         try:
             raw = async_to_sync(completion)(payload, max_length=48000)
         except (
@@ -430,6 +463,31 @@ def generate(scope, model_id, instruction, context, graph, selected):
                         )
                     )
                 }
+                # A named, unambiguous resource is already a user decision. Supply its
+                # contract to the planner instead of asking the user to click the same name.
+                if len(matches) == 1:
+                    key, entry = next(iter(matches.items()))
+                    if (
+                        query == entry["name"].casefold() and mentions_name(entry["name"], history)
+                    ) or f"[{key}]" in history:
+                        if key in resolved_lookups or len(resolved_lookups) >= 3:
+                            raise ValidationError("该资源已经确定，请根据现有契约生成计划")
+                        resolved_lookups.add(key)
+                        catalog[key] = entry
+                        contract = {
+                            field: entry[field]
+                            for field in ("kind", "name", "inputs", "outputs", "version", "columns")
+                            if field in entry
+                        }
+                        messages.append({"role": "assistant", "content": raw[:12000]})
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": "请用已确定的资源契约继续生成计划。"
+                                + json.dumps({key: contract}, ensure_ascii=False),
+                            }
+                        )
+                        continue
                 resource_name, default_step, next_action = {
                     "plugin": (
                         "工具",
@@ -449,7 +507,7 @@ def generate(scope, model_id, instruction, context, graph, selected):
                     **DISCOVERY_TEXT,
                 }[resource_kind]
                 step = text(plan, "step", limit=250) or default_step
-                if not matches and not attempt and not (plan.get("outline") and plan.get("step")):
+                if not matches and not repaired and not (plan.get("outline") and plan.get("step")):
                     raise ValidationError(
                         "没有找到所需资源。请重新核对业务，现有节点能完成的请求直接生成计划。"
                         "真实外部动作必须保留，并给出包含该动作的业务步骤 outline 和 step。"
@@ -476,7 +534,7 @@ def generate(scope, model_id, instruction, context, graph, selected):
             if plan.get("kind") == "clarification":
                 if plan.keys() - {"schemaVersion", "kind", "question", "choices", "outline"}:
                     raise ValidationError("追问含无效字段")
-                if not plan.get("outline") and not attempt:
+                if not plan.get("outline") and not repaired:
                     raise ValidationError(
                         "先生成流程。确需确认时列出业务步骤 outline，并说明哪一步需要什么。"
                     )
@@ -514,10 +572,12 @@ def generate(scope, model_id, instruction, context, graph, selected):
                             "outline": outline_for({}, context, instruction),
                         },
                     )
-            candidate = compiler.compile_plan(graph, plan, catalog, code_targets=code_targets)
-            return "", public_graph(candidate), {}
+            candidate, deferred = compiler.compile_proposal(
+                graph, plan, catalog, code_targets=code_targets
+            )
+            return "", public_graph(candidate), {"deferredModelNodes": deferred}
         except (ValueError, ValidationError) as exc:
-            if attempt:
+            if repaired:
                 logger.warning("Authoring model did not produce a usable plan after repair")
                 outline = outline_for({}, context, instruction)
                 if getattr(exc, "code", None) == "missing_tool_input":
@@ -525,11 +585,17 @@ def generate(scope, model_id, instruction, context, graph, selected):
                 elif getattr(exc, "code", None) == "missing_authoring_resource":
                     question = exc.messages[0] + "。请告诉我想使用的资源名称，或调整这个步骤。"
                 else:
-                    question = (
-                        "我整理出了这些业务步骤，但还没能把它们连成可应用的工作流。"
-                        "步骤符合预期的话，可以回复“按这些步骤重新生成”；也可以指出需要调整的步骤。"
+                    return (
+                        "",
+                        None,
+                        {
+                            "issues": ["未能生成可应用的工作流，请重试。"],
+                            "outline": outline,
+                            "applyAllowed": False,
+                        },
                     )
                 return question, None, {"choices": [], "outline": outline}
+            repaired = True
             diagnostic = (
                 "；".join(exc.messages)[:1000] if isinstance(exc, ValidationError) else "无效 JSON"
             )
@@ -541,6 +607,44 @@ def generate(scope, model_id, instruction, context, graph, selected):
                     "由它生成条件、分支连线和最终返回；从原草稿重新输出整份计划。"
                 )
             messages.append({"role": "user", "content": "修正该计划并返回完整 JSON。" + diagnostic})
+
+
+def bind_models(graph, bindings, catalog):
+    operations = []
+    for node_id, model_id in bindings.items():
+        key = f"model-{model_id}"
+        if type(model_id) is not int or key not in catalog:
+            raise ValidationError("所选执行模型已不可用，请重新选择")
+        operations.append({"op": "bindResource", "node": node_id, "resource": key})
+    plan = {"schemaVersion": 1, "kind": "plan", "operations": operations}
+    return compiler.compile_plan(graph, plan, catalog)
+
+
+def default_new_models(scope, previous, candidate, deferred):
+    existing = {n["id"] for n in previous["nodes"]}
+    missing = [
+        n["id"]
+        for n in candidate["nodes"]
+        if n["id"] not in existing
+        and n["id"] not in deferred
+        and requires_model(n)
+        and not n["data"]["nodeParam"].get("modelId")
+    ]
+    if missing:
+        catalog = model_catalog(scope)
+        if len(catalog) == 1:
+            model_id = next(iter(catalog.values()))["id"]
+            return bind_models(candidate, dict.fromkeys(missing, model_id), catalog)
+    return candidate
+
+
+def bind_selected_models(scope, parent, bindings):
+    if parent.status != "plan" or not isinstance(bindings, dict) or not bindings:
+        raise ValidationError("请在当前预览中选择执行模型")
+    missing = set(parent.validation.get("missingModelNodes", []))
+    if bindings.keys() != missing:
+        raise ValidationError("请为预览中每个待配置节点选择执行模型")
+    return bind_models(parent.candidate, bindings, model_catalog(scope))
 
 
 def reserve_turn(scope, workflow, payload, key, digest, instruction):
@@ -567,8 +671,14 @@ def reserve_turn(scope, workflow, payload, key, digest, instruction):
                 "failed",
             ):
                 raise DraftConflict("上一轮编排已过期，请重新发起。")
-            graph = parent.candidate or graph
+            graph = (
+                bind_selected_models(scope, parent, payload["executionModelBindings"])
+                if "executionModelBindings" in payload
+                else parent.candidate or graph
+            )
             history = parent.context.copy()
+            if parent.validation.get("deferredModelNodes"):
+                history.append({"deferredModelNodes": parent.validation["deferredModelNodes"]})
             if parent.question:
                 previous = {"question": parent.question}
                 if parent.validation.get("outline"):
@@ -603,6 +713,9 @@ def turns(request, workflow_id):
     instruction = text(payload, "instruction", required=True, limit=6000)
     model_id = number(payload.get("modelId"))
     key = turn_uuid(payload.get("requestId"))
+    binding_models = "executionModelBindings" in payload
+    if binding_models and not payload.get("parentTurnId"):
+        raise ValidationError("请先生成工作流预览")
     selected = payload.get("selectedNodeIds", [])
     if (
         not isinstance(selected, list)
@@ -615,15 +728,25 @@ def turns(request, workflow_id):
     if graph is None:
         return turn_data(turn, workflow)
     try:
-        question, candidate, clarification = generate(
-            scope, model_id, instruction, turn.context[:-1], graph, selected
-        )
+        if binding_models:
+            question, candidate, clarification = "", graph, {}
+        else:
+            question, candidate, clarification = generate(
+                scope, model_id, instruction, turn.context[:-1], graph, selected
+            )
+        deferred = {
+            key
+            for item in [*turn.context, clarification]
+            for key in item.get("deferredModelNodes", [])
+        }
+        if candidate is not None and not binding_models:
+            candidate = default_new_models(scope, graph, candidate, deferred)
         validation = (
-            validation_result(scope, workflow, candidate)
+            validation_result(scope, workflow, candidate, deferred)
             if candidate is not None
             else clarification
         )
-        status = "clarification" if question else "plan"
+        status = "plan" if candidate is not None else "clarification" if question else "failed"
     except (UpstreamError, ValidationError, PermissionDenied, Http404) as exc:
         issues = (
             exc.messages
@@ -684,7 +807,9 @@ def revalidate(request, workflow_id, key):
     require_revision(workflow, request.payload.get("baseRevision"), mandatory=True)
     if turn.status != "plan" or turn.base_revision != workflow.draft_revision:
         raise DraftConflict("该提案已失效。")
-    result = validation_result(scope, workflow, turn.candidate)
+    result = validation_result(
+        scope, workflow, turn.candidate, turn.validation.get("deferredModelNodes", [])
+    )
     WorkflowAuthoringTurn.objects.filter(pk=key, status="plan").update(validation=result)
     workflow = get_by_id(scope_for(request, WRITE), workflow_id, WRITE)
     return turn_data(current_turn(scope, workflow, key), workflow)
@@ -709,6 +834,11 @@ def apply(request, workflow_id, key):
         raise DraftConflict("提案已过期，请重新生成。")
     if not turn.validation.get("applyAllowed"):
         raise ValidationError("请先处理预览中标记的问题。")
+    if (
+        turn.validation.get("missingModelNodes")
+        and request.payload.get("deferExecutionModels") is not True
+    ):
+        raise ValidationError("请选择执行模型，或明确选择稍后配置")
     graph = private_graph(workflow, turn.candidate)
     validate_current_references(scope, graph)
     pending = compiler.check_resources(graph, workflow, scope)
