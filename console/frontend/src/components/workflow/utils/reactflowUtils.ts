@@ -1614,7 +1614,7 @@ function buildSchemaReferences(
         value: baseValue,
         type: schema.type || 'string',
         parentType: parent.parentType,
-        fileType: schema.allowedFileType?.[0] || '',
+        fileType: schema.allowedFileType?.[0] || schema.fileType || '',
       },
     ];
   }
@@ -1628,7 +1628,7 @@ function buildSchemaReferences(
       value: baseValue,
       type: schema?.type,
       parentType: parent.parentType,
-      fileType: schema.allowedFileType?.[0] || '',
+      fileType: schema.allowedFileType?.[0] || schema.fileType || '',
       children: Array.isArray(schema.properties)
         ? schema.properties.flatMap(prop =>
             buildSchemaReferences(
@@ -1651,6 +1651,11 @@ function buildSchemaReferences(
   ];
 }
 
+const generationFileTypes = new Map([
+  ['image-generation', 'image'],
+  ['speech-generation', 'audio'],
+]);
+
 function buildOwnReferences(
   sourceNode: NodeType,
   targetNode: NodeType
@@ -1668,6 +1673,10 @@ function buildOwnReferences(
         )
       : [...(sourceNode?.data?.outputs || []), ...errorOutputs];
 
+  const generatedFileType = generationFileTypes.get(
+    sourceNode.id.split('::')[0] ?? ''
+  );
+
   return (
     outputs?.flatMap(output =>
       buildSchemaReferences(
@@ -1677,6 +1686,9 @@ function buildOwnReferences(
           name: output.name,
           id: output.id,
           allowedFileType: output.allowedFileType,
+          fileType:
+            output.fileType ||
+            (output.name === 'file' ? generatedFileType : undefined),
         },
         { originId: sourceNode.id }
       )

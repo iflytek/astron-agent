@@ -152,7 +152,14 @@ def store_workflow_input(upload, category, binding):
 
         verify_mp4(upload)
     signer = TimestampSigner(salt="publishing.workflow-input")
-    token = signer.sign_object({"binding": binding, "key": key})
+    token = signer.sign_object(
+        {
+            "binding": binding,
+            "key": key,
+            "name": PurePosixPath(upload.name).name,
+            "size": upload.size,
+        }
+    )
     try:
         bucket = workflow_input_bucket()
         ensure_workflow_input_bucket(bucket)
@@ -164,17 +171,21 @@ def store_workflow_input(upload, category, binding):
     return WORKFLOW_FILE_PREFIX + token
 
 
-def workflow_file_key(reference, binding):
+def workflow_file_data(reference, binding, *, max_age=86400):
     signer = TimestampSigner(salt="publishing.workflow-input")
     try:
-        data = signer.unsign_object(reference.removeprefix(WORKFLOW_FILE_PREFIX), max_age=86400)
+        data = signer.unsign_object(reference.removeprefix(WORKFLOW_FILE_PREFIX), max_age=max_age)
     except SignatureExpired:
         raise ValidationError("工作流输入文件已过期，请重新上传") from None
     except BadSignature:
         raise PermissionDenied from None
     if data["binding"] != binding:
         raise PermissionDenied
-    return data["key"]
+    return data
+
+
+def workflow_file_key(reference, binding):
+    return workflow_file_data(reference, binding)["key"]
 
 
 def map_workflow_file_inputs(candidate, inputs, transform):

@@ -306,10 +306,15 @@ function Workspace({ id, chat }: WorkspaceProps): ReactElement {
             ? '请完善发布配置。'
             : undefined
       }
-      onPublished={currentVersionId =>
+      onPublished={(currentVersionId, publishedChat) =>
         setSaved(previous =>
-          previous
-            ? { ...previous, currentVersionId, chatReady: true }
+          previous && publishedChat
+            ? {
+                ...previous,
+                ...publishedChat,
+                currentVersionId,
+                chatReady: true,
+              }
             : previous
         )
       }

@@ -28,6 +28,7 @@ urlpatterns = [
     path("workflow/execution-eligibility", views.eligibility),
     path("workflow/dialog/list", views.history),
     path("workflow/statistics", views.statistics),
+    path("workflow/runs/<str:run_id>/input-files/<str:file_id>", views.input_content),
     path("workflow/runs/<str:run_id>", views.detail),
     path("workflow/runs/<str:run_id>/stop", views.stop),
     path("workflow/runs/<str:run_id>/retry", views.retry),

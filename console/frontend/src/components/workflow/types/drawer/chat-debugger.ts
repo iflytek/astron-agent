@@ -80,6 +80,7 @@ export interface ChatInfoType {
 
 // 聊天列表项类型定义
 export interface ChatListItem {
+  answerItem?: string;
   id: string;
   type: 'ask' | 'answer' | 'divider';
   runId?: string;

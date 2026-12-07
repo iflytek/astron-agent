@@ -10,11 +10,17 @@ import {
   WechatOutlined,
 } from '@ant-design/icons';
 import http from '@/utils/http';
+import type { GenerationOperation, ModelCapabilities } from '@/types/model';
 import useSpaceStore from '@/store/space-store';
 import WechatBinding from '@/components/channels/wechat-binding';
 import { errorText } from '@/pages/agents/errors';
 import { ApiCallDialog, type ApiCallTarget } from './api-call-guide';
 import styles from './editor-publish-menu.module.scss';
+
+interface PublishedChat {
+  chatMediaCapabilities: ModelCapabilities;
+  currentGenerationOperations: GenerationOperation[];
+}
 
 interface EditorPublishMenuProps {
   target: { kind: 'workflow' | 'agent' | 'super-agent'; id: string | number };
@@ -27,7 +33,7 @@ interface EditorPublishMenuProps {
   saveVersionDisabled?: boolean;
   disabledReason?: string;
   onPublishingChange?: (busy: boolean) => void;
-  onPublished?: (versionId: number) => void;
+  onPublished?: (versionId: number, publishedChat?: PublishedChat) => void;
 }
 
 type Channel = 'MARKET' | 'API' | 'WECHAT';
@@ -126,7 +132,11 @@ export default function EditorPublishMenu({
       }
       const result = await http.post<
         unknown,
-        { approvalRequired?: boolean; versionId?: number }
+        {
+          approvalRequired?: boolean;
+          versionId?: number;
+          publishedChat?: PublishedChat;
+        }
       >(`/publish/bots/${botId}`, {
         publishType: selected,
         action: 'PUBLISH',
@@ -135,7 +145,8 @@ export default function EditorPublishMenu({
       if (currentGeneration !== generation.current) return false;
       setChannel(null);
       if (!result.approvalRequired) {
-        if (result.versionId != null) onPublished?.(result.versionId);
+        if (result.versionId != null)
+          onPublished?.(result.versionId, result.publishedChat);
       } else if (selected === 'API') {
         setCalling(null);
       }

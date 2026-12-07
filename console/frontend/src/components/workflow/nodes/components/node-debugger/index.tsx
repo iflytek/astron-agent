@@ -1,3 +1,4 @@
+import { WorkflowMedia } from '@/components/workflow/workflow-media';
 import type {
   ChatDebuggerNodeData,
   NodeDebuggerResult,
@@ -232,7 +233,9 @@ function InputResult({
         />
       </div>
       <div className="p-4">
-        <JSONPretty name={false} src={input} theme="rjv-default" />
+        <WorkflowMedia value={input}>
+          <JSONPretty name={false} src={input} theme="rjv-default" />
+        </WorkflowMedia>
       </div>
     </div>
   );
@@ -253,7 +256,11 @@ function RawOutputResult({
       }
     >
       <div className="p-4 break-all">
-        {typeof rawOutput === 'string' ? rawOutput : JSON.stringify(rawOutput)}
+        <WorkflowMedia value={rawOutput}>
+          {typeof rawOutput === 'string'
+            ? rawOutput
+            : JSON.stringify(rawOutput)}
+        </WorkflowMedia>
       </div>
     </ResultBlock>
   );
@@ -271,7 +278,9 @@ function OutputResult({
       onCopy={() => copyData(JSON.stringify(output))}
     >
       <div className="p-4">
-        <JSONPretty name={false} src={output} theme="rjv-default" />
+        <WorkflowMedia value={output}>
+          <JSONPretty name={false} src={output} theme="rjv-default" />
+        </WorkflowMedia>
       </div>
     </ResultBlock>
   );

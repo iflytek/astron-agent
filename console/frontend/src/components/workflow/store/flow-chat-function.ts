@@ -688,7 +688,22 @@ const handleMessage = (
               status: frame.status,
               resolvedAgents: frame.resolvedAgents,
             }
-          : item
+          : index === items.length - 2 &&
+              item.type === 'ask' &&
+              frame.inputFiles
+            ? {
+                ...item,
+                inputs: item.inputs?.map(input =>
+                  Array.isArray(frame.inputFiles[input.name])
+                    ? {
+                        ...input,
+                        fileType: 'file',
+                        default: frame.inputFiles[input.name],
+                      }
+                    : input
+                ),
+              }
+            : item
       )
     );
     if (get().stopRequested && runId) get().handleStopConversation();
@@ -963,7 +978,10 @@ const runDebugger = (obj: RunDebuggerOptions): void => {
         : undefined;
       inputs[params.name] =
         typeof first === 'object' && first !== null ? first.url : undefined;
-    } else if (params.fileType && params.type === 'array-string') {
+    } else if (
+      params.fileType &&
+      ['array-string', 'array'].includes(params.type)
+    ) {
       inputs[params.name] = Array.isArray(params.default)
         ? params.default.flatMap(item =>
             typeof item === 'object' && item !== null ? [item.url] : []

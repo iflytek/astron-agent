@@ -600,7 +600,16 @@ function applyReference(
   input.schema.value.content.nodeId = nodeId;
   if (item?.nodeType !== 'plugin' && item?.nodeType !== 'flow') {
     input.schema.type = reference.type ?? 'string';
-    input.fileType = reference?.fileType;
+    const mediaPort =
+      item.nodeType === 'spark-llm' || item.nodeType === 'agent';
+    if (mediaPort && input.name === 'SYSTEM_AUDIO') input.fileType = 'audio';
+    else if (
+      mediaPort &&
+      (input.name === 'SYSTEM_IMAGE' ||
+        input.customParameterType === 'image_understanding')
+    )
+      input.fileType = 'image';
+    else input.fileType = reference.fileType;
   }
 }
 

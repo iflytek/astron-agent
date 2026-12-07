@@ -27,6 +27,21 @@ EXTENSIONS = {
 MODEL_FORMATS = {"image": {"jpg", "jpeg", "png"}, "audio": {"wav", "mp3"}, "video": {"mp4"}}
 
 
+def input_file_type(node_id, port):
+    """Read the same model media bindings as Core, including legacy object ports."""
+    declared = port.get("fileType")
+    if not node_id.startswith(("spark-llm::", "agent::")):
+        return declared
+    if port.get("name") in ("SYSTEM_IMAGE", "SYSTEM_AUDIO"):
+        return "image" if port["name"] == "SYSTEM_IMAGE" else "audio"
+    value = (port.get("schema") or {}).get("value") or {}
+    source = value.get("content")
+    if value.get("type") == "ref" and isinstance(source, dict) and source.get("name") == "file":
+        producer = str(source.get("nodeId", "")).partition("::")[0]
+        return {"image-generation": "image", "speech-generation": "audio"}.get(producer, declared)
+    return declared
+
+
 def model_formats(scope, node, media, fixed_agents):
     params = node["data"].get("nodeParam") or {}
     agent = node["id"].startswith("agent::")
@@ -62,7 +77,7 @@ def input_policy(graph, scope, field, *, node_id="", fixed_agents=None):
     port = next((p for p in outputs if p.get("name") == field), None)
     if port is None:
         raise ValidationError("工作流未声明此文件输入，请保存配置后重试")
-    kind = port.get("fileType")
+    kind = input_file_type(source["id"], port)
     categories = port.get("allowedFileType", []) if kind == "file" else [kind]
     formats = set().union(*(EXTENSIONS.get(category, set()) for category in categories))
     message = ""
@@ -70,7 +85,7 @@ def input_policy(graph, scope, field, *, node_id="", fixed_agents=None):
         if not node["id"].startswith(("spark-llm::", "agent::")):
             continue
         for target in node["data"].get("inputs", []):
-            media = target.get("fileType")
+            media = input_file_type(node["id"], target)
             if media not in MODEL_FORMATS:
                 continue
             if node_id:

@@ -35,6 +35,58 @@ const ports = load('components/workflow/nodes/model-ports.ts', {
   uuid: { v4: () => 'generated-' + ++portId },
 });
 
+test('single-node debug recovers legacy and generated media without treating arbitrary object refs as files', () => {
+  const port = (name, producer, output = 'file', type = 'object') => ({
+    name,
+    schema: {
+      type,
+      value: { type: 'ref', content: { nodeId: producer, name: output } },
+    },
+  });
+  for (const node of ['agent::one', 'spark-llm::one']) {
+    assert.deepEqual(
+      ports.debugInputType(
+        node,
+        port('SYSTEM_AUDIO', 'node-start::one', 'clip')
+      ),
+      { fileType: 'audio', type: 'string' }
+    );
+    assert.deepEqual(
+      ports.debugInputType(
+        node,
+        port('SYSTEM_IMAGE', 'node-start::one', 'images', 'array-object')
+      ),
+      { fileType: 'image', type: 'array-string' }
+    );
+    assert.equal(
+      ports.debugInputType(node, port('custom', 'speech-generation::one'))
+        .fileType,
+      'audio'
+    );
+    assert.equal(
+      ports.debugInputType(node, port('custom', 'image-generation::one'))
+        .fileType,
+      'image'
+    );
+    assert.equal(
+      ports.debugInputType(node, port('metadata', 'code::one')).type,
+      'object'
+    );
+    assert.equal(
+      ports.debugInputType(
+        node,
+        port('filename', 'image-generation::one', 'file.name')
+      ).type,
+      'object'
+    );
+  }
+  assert.equal(
+    ports.debugInputType('code::one', port('SYSTEM_AUDIO', 'node-start::one'))
+      .type,
+    'object'
+  );
+});
+
 test('capability changes preserve bound port IDs, position and values even for legacy names', () => {
   const text = {
     id: 'plain',

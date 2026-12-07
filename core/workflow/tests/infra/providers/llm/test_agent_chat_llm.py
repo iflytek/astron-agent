@@ -409,3 +409,96 @@ async def test_uploaded_list_and_generated_audio_share_budget(
             if generated_first
             else ["audio/wav", "audio/mp3"]
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("node_kind", ["spark-llm", "agent"])
+async def test_saved_object_references_reach_model_as_ordered_media(
+    transport: TransportFixture, monkeypatch: pytest.MonkeyPatch, node_kind: str
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from workflow.engine.entities.variable_pool import ParamKey, VariablePool
+    from workflow.engine.entities.workflow_dsl import Node
+    from workflow.engine.node import NodeFactory
+    from workflow.engine.nodes.agent.agent_node import AgentNode
+    from workflow.extensions.otlp.trace.span import Span
+    from workflow.infra import console_runtime
+
+    def ref(name: str, producer: str, output: str = "file") -> dict:
+        return {
+            "name": name,
+            "schema": {
+                "type": "object",
+                "value": {
+                    "type": "ref",
+                    "content": {"nodeId": producer, "name": output},
+                },
+            },
+        }
+
+    inputs = [
+        ref("SYSTEM_AUDIO", "speech-generation::voice"),
+        ref("genericFile", "image-generation::picture"),
+        ref("SYSTEM_IMAGE", "variable-aggregation::pass"),
+        ref("metadata", "code::transform"),
+        ref("caption", "image-generation::picture", "file.name"),
+    ]
+    definition = Node.model_validate(
+        {
+            "id": node_kind + "::consumer",
+            "data": {
+                "nodeMeta": {"nodeType": node_kind, "aliasName": "consumer"},
+                "nodeParam": {
+                    "appId": "tenant",
+                    "agentId": "1",
+                    "domain": "configured",
+                    "template": "describe",
+                },
+                "inputs": inputs,
+                "outputs": [{"name": "output", "schema": {"type": "string"}}],
+            },
+        }
+    )
+    span = Span(uid="test")
+    node = NodeFactory.create(definition, span).node_instance
+    values = {
+        "SYSTEM_AUDIO": {"artifactId": 32, "contentType": "audio/mpeg"},
+        "genericFile": {"artifactId": 31, "contentType": "image/png"},
+        "SYSTEM_IMAGE": {"artifactId": 33, "contentType": "image/png"},
+        "metadata": {"artifactId": 99, "contentType": "image/png"},
+        "caption": "image.png",
+    }
+    context = {"run_id": "r", "root_id": "root"}
+    blocks = [
+        {"type": "audio", "mime_type": "audio/mp3", "base64": "SUQz"},
+        {"type": "image", "mime_type": "image/png", "base64": "AQID"},
+        {"type": "image", "mime_type": "image/png", "base64": "AwIB"},
+    ]
+    reader = AsyncMock(side_effect=blocks)
+    monkeypatch.setattr(console_runtime, "request", reader)
+    if isinstance(node, AgentNode):
+        _, refs = node._user_inputs(values, context)
+        assert await AgentChatAI.inline_uploaded_media(refs, 10, "openai") == blocks
+    else:
+        assert isinstance(node, SparkLLMNode)
+        pool = VariablePool([])
+        pool.system_params.set(ParamKey.ConsoleContext, context)
+        monkeypatch.setattr(
+            pool, "get_variable", lambda **kwargs: values[kwargs["key_name"]]
+        )
+        monkeypatch.setattr(
+            node.__class__, "_get_runtime_chat_ai", AsyncMock(return_value=adapter())
+        )
+        monkeypatch.setattr(node.__class__, "put_llm_content", AsyncMock())
+        configure, requests, _ = transport
+        configure(frame("recognized", "stop") + "data: [DONE]\r\n\r\n")
+        result = await node.async_execute(pool, span)
+        assert result.outputs == {"output": "recognized"}, result.error
+        sent = json.loads(requests[0].content)["messages"][-1]["content"]
+        assert sent == [{"type": "text", "text": "describe"}, *blocks]
+    assert [call.args[1]["artifactId"] for call in reader.await_args_list] == [
+        32,
+        31,
+        33,
+    ]

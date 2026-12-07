@@ -413,6 +413,8 @@ def reconcile(run):
 async def stream_run(run, *, resume_content=None, resume_event_type="resume"):
     from astron_console.publishing.public_files import hide_workflow_file_references
 
+    from .input_files import display_event, run_input_files
+
     status, error = "interrupted", "upstream_disconnected"
     source = task = None
     paused = stopped = False
@@ -421,7 +423,8 @@ async def stream_run(run, *, resume_content=None, resume_event_type="resume"):
     try:
         if run.status not in {"running", "resuming"}:
             await sync_to_async(claim_run)(run, resume=resume_content is not None)
-        yield sse(run_data(run), "run")
+        files = run_input_files(run)
+        yield sse({**run_data(run), **({"inputFiles": files} if files else {})}, "run")
         if resume_content is None:
             app_id, payload = await sync_to_async(core_request)(run)
             path = "/workflow/v1/console/run"
@@ -462,7 +465,7 @@ async def stream_run(run, *, resume_content=None, resume_event_type="resume"):
             chunk = json.loads(raw)
             if not isinstance(chunk, dict):
                 raise ValueError("Invalid workflow event")
-            if run.kind == "published":
+            if files or run.kind == "published":
                 chunk = hide_workflow_file_references(chunk)
             # Runtime events contain outputs, never request model credentials/config.
             run.events.append(chunk)
@@ -493,7 +496,7 @@ async def stream_run(run, *, resume_content=None, resume_event_type="resume"):
             if paused and status != "failed":
                 status, error = "paused", ""
                 await sync_to_async(checkpoint)(run, status, error)
-            yield sse(chunk)
+            yield sse(display_event(run, chunk, files))
             sent = loop.time()
             if status in {"failed", "completed"}:
                 break

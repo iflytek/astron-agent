@@ -14,6 +14,35 @@ export function selectedWorkflowModel(
   return models.find(model => String(model.id) === String(modelId));
 }
 
+// Old graphs can store a model's reserved or generated file input as an object.
+export function debugInputType(
+  nodeId: string,
+  input: WorkflowInput
+): {
+  fileType?: string;
+  type: string;
+} {
+  const type = input.schema.type;
+  let fileType = input.fileType;
+  if (!nodeId.startsWith('spark-llm::') && !nodeId.startsWith('agent::'))
+    return { fileType, type };
+  const value = input.schema.value;
+  if (input.name === 'SYSTEM_AUDIO') fileType = 'audio';
+  else if (input.name === 'SYSTEM_IMAGE') fileType = 'image';
+  else if (value.type === 'ref' && value.content.name === 'file') {
+    const producer = value.content.nodeId?.split('::')[0];
+    if (producer === 'image-generation') fileType = 'image';
+    if (producer === 'speech-generation') fileType = 'audio';
+  }
+  if (fileType === 'audio' || fileType === 'image' || fileType === 'video') {
+    return {
+      fileType,
+      type: type.startsWith('array') ? 'array-string' : 'string',
+    };
+  }
+  return { fileType, type };
+}
+
 export const isImagePort = (port: WorkflowInput): boolean =>
   port.customParameterType === 'image_understanding' ||
   port.name === 'SYSTEM_IMAGE';

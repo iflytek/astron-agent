@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import http from '@/utils/http';
+import useSpaceStore from '@/store/space-store';
 import type { UploadPolicy } from '../types/drawer/chat-debugger';
 import { Upload, message, type UploadProps } from 'antd';
 import useFlowsManager from '@/components/workflow/store/use-flows-manager';
@@ -122,6 +123,10 @@ const FlowUpload: React.FC<FlowUploadProps> = ({
     const xhr = new XMLHttpRequest();
     xhr.open('post', url);
     xhr.setRequestHeader('X-CSRFToken', getCsrfToken());
+    const scope = useSpaceStore.getState();
+    if (scope.spaceId) xhr.setRequestHeader('space-id', scope.spaceId);
+    if (scope.spaceType === 'team' && scope.enterpriseId)
+      xhr.setRequestHeader('enterprise-id', scope.enterpriseId);
     const reject = (detail: string): void => {
       removeFile(fileId);
       message.error(detail);
