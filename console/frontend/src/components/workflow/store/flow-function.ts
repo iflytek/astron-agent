@@ -1,3 +1,4 @@
+import { modelMediaKind } from '../nodes/model-ports';
 import {
   getNodeId,
   getEdgeId,
@@ -602,14 +603,8 @@ function applyReference(
     input.schema.type = reference.type ?? 'string';
     const mediaPort =
       item.nodeType === 'spark-llm' || item.nodeType === 'agent';
-    if (mediaPort && input.name === 'SYSTEM_AUDIO') input.fileType = 'audio';
-    else if (
-      mediaPort &&
-      (input.name === 'SYSTEM_IMAGE' ||
-        input.customParameterType === 'image_understanding')
-    )
-      input.fileType = 'image';
-    else input.fileType = reference.fileType;
+    input.fileType =
+      (mediaPort ? modelMediaKind(input) : undefined) ?? reference.fileType;
   }
 }
 

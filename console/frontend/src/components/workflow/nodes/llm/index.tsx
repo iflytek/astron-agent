@@ -1,4 +1,3 @@
-import { AddMediaInputs } from '../media-inputs';
 import type { NodePropsFor } from '@/components/workflow/nodes/types';
 import type { NodeComponentProps } from '@/components/workflow/nodes/types';
 import React, { memo } from 'react';
@@ -274,7 +273,6 @@ export const LargeModelDetail = memo(
         <div className="bg-[#fff] rounded-lg w-full flex flex-col gap-2.5">
           <ModelSection id={id} data={data} />
           <Inputs id={id} data={data} />
-          <AddMediaInputs id={id} data={data} />
           <PromptSection
             id={id}
             data={data}

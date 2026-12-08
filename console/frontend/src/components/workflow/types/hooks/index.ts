@@ -157,7 +157,7 @@ export interface UseNodeCommonReturn {
   renderTypeInput: (output: PropertyItem) => React.ReactElement;
   addUniqueComponentToProperties: (schemasArray: OutputItem[]) => OutputItem[];
   renderTypeOneClickUpdate: () => React.ReactElement | null;
-  handleAddInputLine: () => void;
+  handleAddInputLine: (kind?: 'image' | 'audio') => void;
   handleRemoveInputLine: (inputId: string) => void;
   nodeType: string;
   isConnectable: boolean;
@@ -244,7 +244,7 @@ export interface UseNodeInputRenderReturn {
     fn: (data: InputItem, value: Value, nodeData: WorkflowNodeData) => void,
     value: Value
   ) => void;
-  handleAddInputLine: () => void;
+  handleAddInputLine: (kind?: 'image' | 'audio') => void;
   handleRemoveInputLine: (inputId: string) => void;
 }
 

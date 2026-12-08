@@ -87,6 +87,35 @@ test('single-node debug recovers legacy and generated media without treating arb
   );
 });
 
+test('named image and audio ports retain their identity through repeated insertion and model changes', () => {
+  const data = { inputs: [], outputs: [] };
+  for (const kind of ['image', 'audio', 'image', 'audio']) {
+    data.inputs.push(ports.newNodeInput(data.inputs, kind));
+  }
+  assert.deepEqual(
+    data.inputs.map(port => port.name),
+    ['image', 'audio', 'image_2', 'audio_2']
+  );
+  assert.equal(new Set(data.inputs.map(port => port.id)).size, 4);
+  data.inputs[0].name = 'portrait';
+  data.inputs[0].schema.value.content = {
+    nodeId: 'code::source',
+    name: 'file',
+  };
+  const original = structuredClone(data);
+  ports.applyModelPorts(data, { multiMode: true }, 'reason');
+  assert.deepEqual(data, original);
+  for (const nodeId of ['spark-llm::one', 'agent::one']) {
+    assert.deepEqual(
+      data.inputs.map(port => ports.debugInputType(nodeId, port).fileType),
+      ['image', 'audio', 'image', 'audio']
+    );
+    const image = structuredClone(data.inputs[0]);
+    image.schema.value.content.nodeId = 'speech-generation::one';
+    assert.equal(ports.debugInputType(nodeId, image).fileType, 'image');
+  }
+});
+
 test('capability changes preserve bound port IDs, position and values even for legacy names', () => {
   const text = {
     id: 'plain',

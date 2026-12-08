@@ -100,8 +100,10 @@ export function GenerationBindings({
   disabled?: boolean;
 }) {
   return (
-    <details>
-      <summary className="cursor-pointer">生成模型（选填）</summary>
+    <details className="agent-generation-bindings">
+      <summary className="cursor-pointer py-1 text-sm font-medium">
+        生成模型（选填）
+      </summary>
       <div className="flex flex-col gap-3 pt-3">
         {(['image', 'speech'] as const).map(operation => (
           <GenerationModelSelect

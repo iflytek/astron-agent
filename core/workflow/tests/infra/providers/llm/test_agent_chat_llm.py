@@ -441,6 +441,7 @@ async def test_saved_object_references_reach_model_as_ordered_media(
         ref("SYSTEM_AUDIO", "speech-generation::voice"),
         ref("genericFile", "image-generation::picture"),
         ref("SYSTEM_IMAGE", "variable-aggregation::pass"),
+        {**ref("voice_sample", "variable-aggregation::pass"), "fileType": "audio"},
         ref("metadata", "code::transform"),
         ref("caption", "image-generation::picture", "file.name"),
     ]
@@ -466,6 +467,7 @@ async def test_saved_object_references_reach_model_as_ordered_media(
         "SYSTEM_AUDIO": {"artifactId": 32, "contentType": "audio/mpeg"},
         "genericFile": {"artifactId": 31, "contentType": "image/png"},
         "SYSTEM_IMAGE": {"artifactId": 33, "contentType": "image/png"},
+        "voice_sample": {"artifactId": 34, "contentType": "audio/mpeg"},
         "metadata": {"artifactId": 99, "contentType": "image/png"},
         "caption": "image.png",
     }
@@ -474,6 +476,7 @@ async def test_saved_object_references_reach_model_as_ordered_media(
         {"type": "audio", "mime_type": "audio/mp3", "base64": "SUQz"},
         {"type": "image", "mime_type": "image/png", "base64": "AQID"},
         {"type": "image", "mime_type": "image/png", "base64": "AwIB"},
+        {"type": "audio", "mime_type": "audio/mp3", "base64": "SUQz"},
     ]
     reader = AsyncMock(side_effect=blocks)
     monkeypatch.setattr(console_runtime, "request", reader)
@@ -501,4 +504,5 @@ async def test_saved_object_references_reach_model_as_ordered_media(
         32,
         31,
         33,
+        34,
     ]

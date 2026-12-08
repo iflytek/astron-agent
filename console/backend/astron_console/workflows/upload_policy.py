@@ -34,6 +34,8 @@ def input_file_type(node_id, port):
         return declared
     if port.get("name") in ("SYSTEM_IMAGE", "SYSTEM_AUDIO"):
         return "image" if port["name"] == "SYSTEM_IMAGE" else "audio"
+    if declared in ("image", "audio", "video"):
+        return declared
     value = (port.get("schema") or {}).get("value") or {}
     source = value.get("content")
     if value.get("type") == "ref" and isinstance(source, dict) and source.get("name") == "file":

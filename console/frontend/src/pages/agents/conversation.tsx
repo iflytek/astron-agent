@@ -3,7 +3,6 @@ import {
   validateAttachments,
   attachmentSupport,
 } from '@/components/agent-media';
-import { MediaGeneration } from '@/components/media-generation';
 import {
   Fragment,
   useCallback,
@@ -831,9 +830,11 @@ function SessionMessages({
               <div className="agents-question">
                 <span className="agent-sr-only">你</span>
                 <p>{run.question}</p>
-                {inputFiles(run).map(file => (
-                  <Attachment key={file.id} agentId={agent.id} file={file} />
-                ))}
+                <div className="attachment-strip">
+                  {inputFiles(run).map(file => (
+                    <Attachment key={file.id} agentId={agent.id} file={file} />
+                  ))}
+                </div>
               </div>
               <span
                 className="agent-message-avatar agent-user-avatar"
@@ -924,15 +925,17 @@ function SessionMessages({
                         isSending={busy && index === runs.length - 1}
                       />
                     )}
-                    {run.files
-                      ?.filter(file => file.direction === 'output')
-                      .map(file => (
-                        <Attachment
-                          key={file.id}
-                          agentId={agent.id}
-                          file={file}
-                        />
-                      ))}
+                    <div className="attachment-strip">
+                      {run.files
+                        ?.filter(file => file.direction === 'output')
+                        .map(file => (
+                          <Attachment
+                            key={file.id}
+                            agentId={agent.id}
+                            file={file}
+                          />
+                        ))}
+                    </div>
                     {!run.answer &&
                       !run.files?.some(file => file.direction === 'output') &&
                       run.status !== 'running' && (
@@ -969,22 +972,6 @@ function SessionMessages({
           {steeringError}
         </div>
       )}
-      <MediaGeneration
-        operations={
-          session.kind === 'debug'
-            ? (['image', 'speech'] as const).filter(
-                k => agent.generationModels?.[k]
-              )
-            : agent.currentGenerationOperations
-        }
-        endpoint={() => `/agents/${agent.id}/sessions/${session.id}/generate`}
-        disabled={busy || running || stopping || loading || !historyLoaded}
-        onResult={() => {
-          void refresh().catch(reason => {
-            if (alive.current) setError(errorText(reason));
-          });
-        }}
-      />
       <AgentComposer
         value={question}
         onChange={value => {

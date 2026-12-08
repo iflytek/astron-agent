@@ -45,6 +45,7 @@ def generation_plugin(operation: str, context: dict) -> BasePlugin:
             result={
                 "files": response.get("files", []),
                 "status": response.get("status"),
+                "message": response.get("message", ""),
             },
         )
 

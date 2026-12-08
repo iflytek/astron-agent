@@ -113,7 +113,7 @@ function readiness(agent: SuperAgent) {
   if (!agent.modelId || agent.modelUnavailableReason)
     return '请选择可用的路由模型。';
   if (!agent.members.some(member => member.available))
-    return '请添加至少一个可用成员。';
+    return '请添加可用成员并填写分工，或绑定生成模型。';
   return '请填写至少一个可用成员的分工并保存。';
 }
 

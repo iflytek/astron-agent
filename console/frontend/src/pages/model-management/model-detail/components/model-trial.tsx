@@ -100,12 +100,10 @@ export default function ModelTrial({ model }: { model: ModelInfo }) {
             {verified ? '已验证生成' : '已保存，首次成功生成后标记为已验证。'}
           </p>
           <MediaGeneration
-            operations={[purpose]}
-            endpoint={() => `/api/model/${model.modelId}/generate`}
+            operation={purpose}
+            modelId={model.modelId}
             disabled={!model.enabled}
-            onResult={result => {
-              if (result.status === 'completed') setVerified(true);
-            }}
+            onVerified={setVerified}
           />
         </>
       ) : (

@@ -876,7 +876,7 @@ const useChatContent = ({
         return (
           <div>
             {inputName}
-            <div className="flex flex-col gap-2">
+            <div className="attachment-strip">
               {files.map((file, index) => (
                 <WorkflowMedia key={index} value={file} preview>
                   <span>

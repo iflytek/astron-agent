@@ -708,18 +708,58 @@ async def decide(model, scope, run, members, request, tasks, active, queued, res
             request = {**request, "validationError": str(exc)}
 
 
+def generate_artifact(run, scope, task):
+    from astron_console.resources import generation
+
+    options = task["generation"]
+    operation = options["operation"]
+    check_routing_access(run, scope)
+    model_id = run.definition["generationModels"][operation]
+    model = generation.generation_model(scope, model_id, operation)
+    values = {**options, "input": task["task"]}
+    values["requestId"] = generation.digest(values)
+    with transaction.atomic():
+        if (
+            not AgentRun.objects.select_for_update()
+            .filter(pk=run.pk, status="running", cancel_requested=False, session__deleted=False)
+            .exists()
+        ):
+            raise TurnCancelled
+        job, fresh, data = generation.claim(scope, model, values, "super-tool", run.pk)
+
+    def store(record, name, body, mime):
+        check_routing_access(run, scope)
+        generation.generation_model(scope, model_id, operation)
+        return generation.agent_artifact(
+            record,
+            run,
+            name,
+            body,
+            mime,
+            super_agent=True,
+            published=run.session.kind == "published",
+        )
+
+    outcome = generation.finish(job, model, data, store) if fresh else generation.result(job)
+    if outcome["status"] == "completed":
+        return "completed", "已生成文件 " + outcome["files"][0]["name"]
+    return "failed", outcome["message"] or "未能确认生成结果，请检查对话文件"
+
+
 async def orchestrate(run, scope, model, members, history, events, *, deadline):
     files = {item["id"]: item for msg in history for item in msg.get("files", [])}
     files.update({item["id"]: item for item in file_descriptions(run.files)})
-    if files:
+    operations = list(run.definition.get("generationModels", {}))
+    if files or operations:
         members = {
             **members,
             run.session.agent_id: {
                 "agentId": run.session.agent_id,
                 "name": "Super Agent",
                 "available": True,
-                "responsibility": "Inspect attachments for this request",
+                "responsibility": "Inspect attachments and execute configured media generation",
                 "inputTypes": run.definition.get("routerInputTypes", input_types({})),
+                "generationOperations": operations,
             },
         }
     for item in file_descriptions(run.files):
@@ -731,7 +771,14 @@ async def orchestrate(run, scope, model, members, history, events, *, deadline):
     catalog = [
         {
             key: member[key]
-            for key in ("agentId", "name", "responsibility", "available", "inputTypes")
+            for key in (
+                "agentId",
+                "name",
+                "responsibility",
+                "available",
+                "inputTypes",
+                "generationOperations",
+            )
             if key in member
         }
         for member in members.values()
@@ -769,6 +816,22 @@ async def orchestrate(run, scope, model, members, history, events, *, deadline):
         finished.put_nowait((task_id, result))
 
     async def execute_task(task, inputs):
+        if task.get("generation"):
+            try:
+                status, answer = await sync_to_async(generate_artifact, thread_sensitive=False)(
+                    run, scope, task
+                )
+            except (Http404, PermissionDenied, ValidationError):
+                status, answer = "unavailable", "生成模型不可用或生成参数无效"
+            except TurnCancelled:
+                status, answer = "cancelled", ""
+            except Exception as exc:
+                log.warning(
+                    "Super Agent generation failed run=%s type=%s", run.pk, type(exc).__name__
+                )
+                status, answer = "failed", "生成服务不可用"
+            await report(task, status, answer)
+            return
         if files and task["agentId"] == run.session.agent_id:
             try:
                 await sync_to_async(check_routing_access)(run, scope)
@@ -868,7 +931,10 @@ async def orchestrate(run, scope, model, members, history, events, *, deadline):
                 if (
                     decision.action == "finish"
                     and results
-                    and not any(result["answer"] for result in results.values())
+                    and not any(
+                        result["status"] in ("completed", "partial") and result["answer"]
+                        for result in results.values()
+                    )
                 ):
                     status = "failed"
                 return status, decision.message, ""
@@ -944,6 +1010,7 @@ async def stream_turn(run, scope, agent, config, history, *, saved_results=None,
             model, members = await sync_to_async(runtime_for)(agent, scope, config)
             if (
                 not run.files
+                and not config.get("generationModels")
                 and not any(item.get("files") for item in history)
                 and not any(member["available"] for member in members.values())
             ):

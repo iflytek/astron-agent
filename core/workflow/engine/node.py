@@ -56,6 +56,8 @@ def _model_input_file_type(item: InputItem) -> str:
     """Recover the media type lost when older canvases bound a file as an object."""
     if item.name in ("SYSTEM_AUDIO", "SYSTEM_IMAGE"):
         return "audio" if item.name == "SYSTEM_AUDIO" else "image"
+    if item.fileType in ("image", "audio", "video"):
+        return item.fileType
     ref = item.input_schema.value
     if (
         ref.type == "ref"

@@ -2,7 +2,11 @@ import { workflowNodeIconSource } from '../nodes/node-icon-source';
 import { syncIteratorEndInputs } from '../utils/iterator-outputs';
 import type { CheckboxProps } from 'antd';
 import React, { useCallback, useMemo, useState } from 'react';
-import { selectedWorkflowModel } from '../nodes/model-ports';
+import {
+  newNodeInput,
+  type MediaInputKind,
+  selectedWorkflowModel,
+} from '../nodes/model-ports';
 import type { WorkflowNode, WorkflowNodeData } from '../types/domain';
 import { cloneDeep } from 'lodash';
 import { useMemoizedFn } from 'ahooks';
@@ -1151,20 +1155,10 @@ const useNodeInputRender = ({
       canPublishSetNot,
     ]
   );
-  const handleAddInputLine = useMemoizedFn(() => {
+  const handleAddInputLine = useMemoizedFn((kind?: MediaInputKind) => {
     takeSnapshot();
     setNode(id, old => {
-      old.data.inputs.push({
-        id: uuid(),
-        name: '',
-        schema: {
-          type: 'string',
-          value: {
-            type: 'ref',
-            content: {},
-          },
-        },
-      });
+      old.data.inputs.push(newNodeInput(old.data.inputs, kind));
       return {
         ...cloneDeep(old),
       };

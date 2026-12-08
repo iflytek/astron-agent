@@ -55,6 +55,7 @@ const useChatInput = (
     (file: File, index: number, multiple: boolean, fileId: string): void => {
       const fileUploadItem: FileUploadItem = {
         id: fileId,
+        localFile: file,
         name: file.name,
         size: file.size,
         loading: true,

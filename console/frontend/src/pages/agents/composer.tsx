@@ -3,7 +3,6 @@ import type { AgentFile } from '@/services/agents';
 import { Button } from 'antd';
 import {
   ArrowUpOutlined,
-  CloseOutlined,
   PaperClipOutlined,
   StopOutlined,
 } from '@ant-design/icons';
@@ -78,6 +77,17 @@ export default function AgentComposer({
         if (canSend) onSend();
       }}
     >
+      <div className="attachment-strip attachment-strip--draft">
+        {files.map(file => (
+          <AgentMedia
+            key={file.id}
+            file={file}
+            url={mediaUrl?.(file) || file.downloadUrl}
+            onRemove={() => onRemove(file.id)}
+            removeDisabled={disabled || uploading}
+          />
+        ))}
+      </div>
       <label className="agent-message-input">
         <span className="agent-sr-only">消息</span>
         <textarea
@@ -107,27 +117,6 @@ export default function AgentComposer({
         />
       </label>
       {attachmentHint && <p role="status">{attachmentHint}</p>}
-      {files.length > 0 && (
-        <div className="agents-files">
-          {files.map(file => (
-            <span key={file.id}>
-              <AgentMedia
-                file={file}
-                preview
-                url={mediaUrl?.(file) || file.downloadUrl}
-              />
-              <button
-                type="button"
-                aria-label={`移除 ${file.name}`}
-                disabled={disabled || uploading}
-                onClick={() => onRemove(file.id)}
-              >
-                <CloseOutlined />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
       <div className="agents-actions agent-composer-actions">
         {fileInput && (
           <>

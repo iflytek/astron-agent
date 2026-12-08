@@ -302,10 +302,11 @@ class RuntimeTests(TransactionTestCase):
             port("SYSTEM_IMAGE", "variable-aggregation::passthrough", "value"),
             port("result", "image-generation::one", "file"),
             port("speech", "speech-generation::one", "file"),
+            {**port("portrait", "speech-generation::one", "file"), "fileType": "image"},
             port("metadata", "code::one", "file"),
             port("filename", "image-generation::one", "file.name"),
         ]
-        expected = ["audio", "image", "image", "audio", None, None]
+        expected = ["audio", "image", "image", "audio", "image", None, None]
         for node_id in (agent["id"], "spark-llm::one"):
             self.assertEqual([input_file_type(node_id, p) for p in inputs], expected)
         self.assertIsNone(input_file_type("code::transform", inputs[0]))

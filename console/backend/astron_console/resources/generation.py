@@ -149,17 +149,26 @@ def result(job):
         status = "expired"
     if status == "running" and job.created_at < timezone.now() - timedelta(minutes=5):
         status = "unknown"
+    resumable = job.purpose == "trial" and status == "unknown" and job.status == "running"
     return {
         "id": job.pk,
         "operation": job.operation,
         "status": status,
+        **({"canResume": True} if resumable else {}),
         "files": [] if status == "expired" else job.files,
         "message": {
             "failed": "服务拒绝生成请求，请检查模型参数",
+            "output_failed": (
+                "模型已响应，但返回的文件无法读取。请检查服务是否返回有效的图片或音频。"
+            ),
             "archive_failed": "模型已生成，但产物归档失败",
             "cancelled": "生成已取消",
             "expired": "试用文件已过期",
-            "unknown": "上游结果待确认，重新生成可能再次计费",
+            "unknown": (
+                "服务仍未确认本次生成，可以继续等待。"
+                if resumable
+                else "生成服务未能确认上游结果，已停止查询。重新生成可能再次计费。"
+            ),
         }.get(status, ""),
     }
 
@@ -194,7 +203,7 @@ def finish(job, model, data, store, *, fail=None):
         elif received:
             job.status = "archive_failed"
         elif isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code < 500:
-            job.status = "failed"
+            job.status = "output_failed" if exc.response.status_code == 424 else "failed"
         else:
             job.status = "unknown"
         job.files = []
@@ -247,9 +256,24 @@ def trial(request, pk):
     model, scope = owned(request, Model, pk, READ)
     model = generation_model(scope, model.pk, model.operation)
     job, fresh, data = claim(scope, model, request.payload, "trial", pk)
-    if fresh:
-        return finish(job, model, data, trial_file)
-    return result(job)
+    outcome = finish(job, model, data, trial_file) if fresh else result(job)
+    model.refresh_from_db(fields=["verified_at"])
+    return {**outcome, "modelVerified": bool(model.verified_at)}
+
+
+@api_endpoint(["GET"])
+@upstream_errors
+def trial_status(request, pk, request_id):
+    model, scope = owned(request, Model, pk, READ)
+    job = ModelGeneration.objects.filter(
+        pk=digest(["trial", scope.uid, scope.space_id, pk, request_id]),
+        model_id=pk,
+        purpose="trial",
+        uid=scope.uid,
+        space_id=scope.space_id,
+    ).first()
+    outcome = result(job) if job else {"status": "not_found", "files": []}
+    return {**outcome, "modelVerified": bool(model.verified_at)}
 
 
 @api_endpoint(["GET"])

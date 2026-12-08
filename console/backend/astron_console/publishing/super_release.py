@@ -85,8 +85,8 @@ def snapshot(scope, agent):
     config = draft(agent)
     if reason := model_unavailability(scope, config["modelId"]):
         raise ValidationError(f"路由模型不可用（{reason}）")
-    if not config["members"]:
-        raise ValidationError("请至少配置一个成员 Agent")
+    if not config["members"] and not config.get("generationModels"):
+        raise ValidationError("请至少配置一个成员 Agent 或生成模型")
     access = {}
     for member in config["members"]:
         agent_id = member["agentId"]
@@ -136,6 +136,10 @@ def member_status(scope, config):
 
 
 def validate_members(scope, config, *, verify_versions=False):
+    if config.get("generationModels"):
+        from astron_console.resources.generation import generation_bindings
+
+        generation_bindings(scope, config["generationModels"])
     for member in member_status(scope, config):
         if not member["available"]:
             raise ValidationError(

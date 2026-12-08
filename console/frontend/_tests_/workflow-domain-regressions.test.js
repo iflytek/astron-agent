@@ -441,7 +441,6 @@ function agentSelection(node) {
         }),
       },
       '@/components/workflow/ui': { FLowCollapse: 'section' },
-      '../media-inputs': { AddMediaInputs: 'media-inputs' },
       '../components/inputs': 'inputs',
       '../components/outputs': 'outputs',
       '../components/exception-handling': 'exception-handling',

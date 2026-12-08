@@ -1,7 +1,6 @@
 """Generate an image or speech with an explicitly selected OpenAI-compatible model."""
 
 import base64
-import binascii
 import logging
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -11,7 +10,7 @@ from common.utils.model_auth import AnonymousModelAuth
 from fastapi import APIRouter, Depends, HTTPException, Response
 from openai import APIError, APIStatusError, AsyncOpenAI
 from openai.types import ImagesResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
 from agent.api.schemas.llm_completion_inputs import CompletionModelConfig
 from agent.infra.workflow_internal_auth import require_workflow_internal_api_key
@@ -46,7 +45,8 @@ async def image_bytes(client: AsyncOpenAI, inputs: GenerationInput) -> bytes:
     options: dict[str, Any] = {"model": config.domain, "prompt": inputs.input, "n": 1}
     if inputs.size:
         options["size"] = inputs.size
-    if config.domain.startswith("dall-e"):
+    model_name = config.domain.rsplit("/", 1)[-1].lower()
+    if model_name.startswith(("dall-e", "doubao-seedream-", "seedream-")):
         options["response_format"] = "b64_json"
     async with client.images.with_streaming_response.generate(**options) as response:
         data = await bounded_bytes(
@@ -73,12 +73,15 @@ async def image_bytes(client: AsyncOpenAI, inputs: GenerationInput) -> bytes:
         or url.fragment
     ):
         raise ValueError("Image URL is outside the configured origin")
-    async with httpx.AsyncClient(
-        timeout=30, follow_redirects=False, trust_env=False
-    ) as files:
-        async with files.stream("GET", item.url or "") as result_file:
-            result_file.raise_for_status()
-            return await bounded_bytes(result_file.aiter_bytes(), MAX_MEDIA_BYTES)
+    try:
+        async with httpx.AsyncClient(
+            timeout=30, follow_redirects=False, trust_env=False
+        ) as files:
+            async with files.stream("GET", item.url or "") as result_file:
+                result_file.raise_for_status()
+                return await bounded_bytes(result_file.aiter_bytes(), MAX_MEDIA_BYTES)
+    except httpx.HTTPError:
+        raise ValueError("Generated image could not be retrieved") from None
 
 
 def media_type(data: bytes, operation: str) -> str:
@@ -138,13 +141,10 @@ async def generate(inputs: GenerationInput) -> Response:
         raise HTTPException(
             422 if exc.status_code < 500 else 502, "模型服务未能完成请求"
         ) from None
-    except (
-        APIError,
-        httpx.HTTPError,
-        ValueError,
-        binascii.Error,
-        ValidationError,
-    ) as exc:
+    except ValueError as exc:
+        logger.warning("Unreadable generation output error=%s", type(exc).__name__)
+        raise HTTPException(424, "模型返回的媒体无法读取") from None
+    except (APIError, httpx.HTTPError) as exc:
         logger.warning(
             "Model generation failed operation=%s error=%s",
             inputs.operation,

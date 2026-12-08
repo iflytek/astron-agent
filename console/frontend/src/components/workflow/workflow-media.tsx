@@ -19,12 +19,25 @@ function Display({
     );
   if ('text' in data)
     return <pre className="whitespace-pre-wrap break-words">{data.text}</pre>;
+  if (
+    data.entries.every(
+      ([label, child]) => /^\d+$/.test(label) && 'file' in child
+    )
+  ) {
+    return (
+      <div className="attachment-strip">
+        {data.entries.map(([label, child]) => (
+          <Display key={label} data={child} preview={preview} />
+        ))}
+      </div>
+    );
+  }
   return (
     <dl className="grid min-w-0 gap-2">
       {data.entries.map(([key, child]) => (
         <div key={key}>
           <dt className="font-medium">{key}</dt>
-          <dd className="min-w-0">
+          <dd className="m-0 min-w-0">
             <Display data={child} preview={preview} />
           </dd>
         </div>

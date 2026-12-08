@@ -51,9 +51,7 @@ import { Agent } from '@/components/workflow/nodes/agent';
 import Remark from '@/components/workflow/nodes/components/remark';
 import NodeOperation from '@/components/workflow/nodes/components/node-operation';
 import ModelSelect from '@/components/workflow/nodes/components/model-select';
-import { Icons } from '@/components/workflow/icons';
-import { typeList } from '@/constants';
-import { convertToKBMB } from '@/components/workflow/utils/reactflowUtils';
+import { AgentMedia } from '@/components/agent-media';
 import JsonMonacoEditor from '@/components/monaco-editor/JsonMonacoEditor';
 import { generateUploadType } from '@/components/workflow/utils/reactflowUtils';
 
@@ -641,51 +639,6 @@ function isUploadFileItem(value: unknown): value is UploadFileItem {
   );
 }
 
-const UploadedFile = ({
-  params,
-  file,
-  index,
-  handleDeleteFile,
-}: {
-  params: DebugInputParameter;
-  file: UploadFileItem;
-  index: number;
-  handleDeleteFile: DebugInputActions['handleDeleteFile'];
-}): React.ReactElement => {
-  return (
-    <div
-      key={file?.id}
-      className="bg-[#EBF4FD] rounded-lg p-1 pr-4 flex items-center justify-between gap-2"
-    >
-      <div className="flex items-center gap-3">
-        <div className="flex items-center w-[28px] h-[28px] bg-[#fff] justify-center">
-          {file.loading ? (
-            <img
-              src={Icons.singleNodeDebugging.chatLoading}
-              className="w-3 h-3 flow-rotate-center"
-              alt=""
-            />
-          ) : (
-            <img
-              src={typeList.get(params?.fileType || '') || ''}
-              className="w-[16px] h-[13px]"
-              alt=""
-            />
-          )}
-        </div>
-        <span>{file?.name}</span>
-        <span className="text-desc">{convertToKBMB(file.size)}</span>
-      </div>
-      <img
-        src={Icons.singleNodeDebugging.remove}
-        className="w-[16px] h-[17px] mt-1.5 opacity-50 cursor-pointer"
-        onClick={() => handleDeleteFile(index, file?.id || '')}
-        alt=""
-      />
-    </div>
-  );
-};
-
 const getMaxSize = (fileType: string | undefined): number => {
   if (fileType === 'image') return 3;
   if (fileType === 'video') return 500;
@@ -731,17 +684,25 @@ const renderFileUpload = (
             : configuredMaxSize,
         }}
       />
-      {(Array.isArray(params.default)
-        ? params.default.filter(isUploadFileItem)
-        : []
-      ).map(file => (
-        <UploadedFile
-          params={params}
-          file={file}
-          index={index}
-          handleDeleteFile={handleDeleteFile}
-        />
-      ))}
+      <div className="attachment-strip attachment-strip--draft">
+        {(Array.isArray(params.default)
+          ? params.default.filter(isUploadFileItem)
+          : []
+        ).map(file => (
+          <AgentMedia
+            key={file.id}
+            file={{
+              id: file.id,
+              name: file.name,
+              size: file.size,
+              contentType: file.localFile?.type,
+            }}
+            localFile={file.localFile}
+            uploading={file.loading}
+            onRemove={() => handleDeleteFile(index, file.id)}
+          />
+        ))}
+      </div>
     </>
   );
 };

@@ -298,6 +298,7 @@ export interface FileUploadResponse {
 
 // 文件上传项扩展类型
 export interface FileUploadItem extends FileItem {
+  localFile?: File;
   id: string;
   name: string;
   size: number;
@@ -553,6 +554,7 @@ export interface RefInput {
 }
 
 export interface UploadFileItem {
+  localFile?: File;
   id: string;
   name: string;
   size: number;

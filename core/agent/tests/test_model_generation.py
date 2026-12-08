@@ -68,6 +68,29 @@ async def test_sdk_operation_url_anonymous_and_binary_response(operation: str) -
 
 
 @pytest.mark.asyncio
+async def test_seedream_requests_inline_image_from_compatible_gateway() -> None:
+    request = inputs("image")
+    request.connection.domain = "doubao/doubao-seedream-5.0-flash"
+    request.size = "1024x1024"
+
+    def provider(http_request: httpx.Request) -> httpx.Response:
+        payload = json.loads(http_request.content)
+        assert payload["response_format"] == "b64_json"
+        assert payload["size"] == "1024x1024"
+        return httpx.Response(
+            200,
+            json={"created": 1, "data": [{"b64_json": base64.b64encode(PNG).decode()}]},
+        )
+
+    async with AsyncOpenAI(
+        api_key="test",
+        base_url=request.connection.api,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(provider)),
+    ) as client:
+        assert await media.image_bytes(client, request) == PNG
+
+
+@pytest.mark.asyncio
 async def test_external_image_url_never_fetched() -> None:
     upstream = httpx.MockTransport(
         lambda _: httpx.Response(

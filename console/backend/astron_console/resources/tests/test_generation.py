@@ -1,13 +1,14 @@
 from datetime import timedelta
 from unittest.mock import patch
 
+import httpx
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from astron_console.accounts.models import User, UserProfile
 from astron_console.agents.models import Agent, AgentFile, AgentRun, AgentSession, AgentState
 from astron_console.knowledge.models import Artifact
-from astron_console.resources.models import Model
+from astron_console.resources.models import Model, ModelGeneration
 from astron_console.workflows.models import ExecutionContext, Workflow, WorkflowRun
 
 
@@ -33,27 +34,100 @@ class GenerationTests(TestCase):
             url, self.values if data is None else data, content_type="application/json", **kwargs
         )
 
+    @patch("astron_console.resources.generation.invoke")
+    def test_unreadable_output_has_a_terminal_replayable_status(self, invoke):
+        url = f"/api/model/{self.model.pk}/generate"
+        request = httpx.Request("POST", "http://agent.test/models/generate")
+        invoke.side_effect = httpx.HTTPStatusError(
+            "unreadable", request=request, response=httpx.Response(424, request=request)
+        )
+        first = self.post(url).json()["data"]
+        self.assertEqual(first["status"], "output_failed")
+        self.assertIn("文件无法读取", first["message"])
+        self.assertEqual(self.post(url).json()["data"], first)
+        invoke.assert_called_once()
+
     @patch("astron_console.resources.generation.write_media")
     @patch("astron_console.resources.generation.invoke", return_value=(b"img", "image/png"))
     def test_trial_replay_and_ownership(self, invoke, store):
         url = f"/api/model/{self.model.pk}/generate"
+        status_url = f"/api/model/{self.model.pk}/generation-status/{self.values['requestId']}"
+        self.assertEqual(self.client.get(status_url).json()["data"]["status"], "not_found")
         first = self.post(url).json()["data"]
         self.assertEqual(first["status"], "completed")
+        self.assertTrue(first["modelVerified"])
+        self.assertEqual(self.client.get(status_url).json()["data"], first)
         self.assertEqual(first, self.post(url).json()["data"])
         self.assertEqual(self.post(url, {**self.values, "input": "different"}).status_code, 400)
         self.model.refresh_from_db()
         self.assertIsNotNone(self.model.verified_at)
         invoke.assert_called_once()
         store.assert_called_once()
+        Model.objects.filter(pk=self.model.pk).update(
+            domain="another-model-id", update_time=timezone.now(), verified_at=None
+        )
+        recovered = self.client.get(status_url).json()["data"]
+        self.assertEqual(recovered["files"], first["files"])
+        self.assertFalse(recovered["modelVerified"])
         other = User.objects.create_user(id="other", username="other")
         UserProfile.objects.create(uid=other.pk, username="other")
         self.client.force_login(other)
+        self.assertIn(self.client.get(status_url).status_code, (403, 404))
         self.assertIn(
             self.client.get(
                 first["files"][0]["downloadUrl"].removeprefix("/console-api")
             ).status_code,
             (403, 404),
         )
+
+    def test_old_running_trial_can_be_queried_until_the_worker_finishes(self):
+        from astron_console.resources.generation import digest
+
+        request_id = self.values["requestId"]
+        job = ModelGeneration.objects.create(
+            id=digest(["trial", self.user.pk, None, self.model.pk, request_id]),
+            model_id=self.model.pk,
+            uid=self.user.pk,
+            operation="image",
+            purpose="trial",
+            input_hash="test",
+        )
+        ModelGeneration.objects.filter(pk=job.pk).update(
+            created_at=timezone.now() - timedelta(minutes=6)
+        )
+        path = f"/api/model/{self.model.pk}/generation-status/{request_id}"
+        self.assertTrue(self.client.get(path).json()["data"]["canResume"])
+        job.status = "unknown"
+        job.save(update_fields=["status"])
+        terminal = self.client.get(path).json()["data"]
+        self.assertNotIn("canResume", terminal)
+        self.assertIn("已停止查询", terminal["message"])
+
+    @patch("astron_console.resources.generation.write_media")
+    @patch("astron_console.resources.generation.invoke")
+    def test_model_changed_during_generation_keeps_output_and_current_verification(self, invoke, _):
+        def edit_connection(*args):
+            Model.objects.filter(pk=self.model.pk).update(
+                url="https://new.example/v1",
+                domain="another-image",
+                auth_mode="api_key",
+                api_key="replacement",
+                verified_at=None,
+                update_time=timezone.now(),
+            )
+            return b"img", "image/png"
+
+        invoke.side_effect = edit_connection
+        first = self.post(f"/api/model/{self.model.pk}/generate").json()["data"]
+        self.assertEqual(first["status"], "completed")
+        self.assertFalse(first["modelVerified"])
+        self.assertTrue(first["files"])
+        recovered = self.client.get(
+            f"/api/model/{self.model.pk}/generation-status/{self.values['requestId']}"
+        ).json()["data"]
+        self.assertEqual(recovered, first)
+        self.model.refresh_from_db()
+        self.assertIsNone(self.model.verified_at)
 
     @patch("astron_console.resources.generation.write_media")
     @patch("astron_console.resources.generation.invoke", return_value=(b"img", "image/png"))

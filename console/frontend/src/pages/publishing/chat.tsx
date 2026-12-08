@@ -3,7 +3,6 @@ import {
   validateAttachments,
   attachmentSupport,
 } from '@/components/agent-media';
-import { MediaGeneration } from '@/components/media-generation';
 import type { GenerationOperation, ModelCapabilities } from '@/types/model';
 import type { AgentFile } from '@/services/agents';
 import { useEffect, useRef, useState } from 'react';
@@ -817,11 +816,13 @@ function PublishedConversation({
                 <div className="agents-question-row">
                   <div className="agents-question">
                     <Question value={run.question} />
-                    {run.files
-                      ?.filter(file => file.direction !== 'output')
-                      .map(file => (
-                        <Attachment key={file.id} file={file} />
-                      ))}
+                    <div className="attachment-strip">
+                      {run.files
+                        ?.filter(file => file.direction !== 'output')
+                        .map(file => (
+                          <Attachment key={file.id} file={file} />
+                        ))}
+                    </div>
                   </div>
                   {!workflow && (
                     <span className="agent-message-avatar agent-user-avatar">
@@ -844,11 +845,13 @@ function PublishedConversation({
                         answer={run.answer}
                         isSending={busy && run === latest}
                       />
-                      {run.files
-                        ?.filter(file => file.direction === 'output')
-                        .map(file => (
-                          <Attachment key={file.id} file={file} />
-                        ))}
+                      <div className="attachment-strip">
+                        {run.files
+                          ?.filter(file => file.direction === 'output')
+                          .map(file => (
+                            <Attachment key={file.id} file={file} />
+                          ))}
+                      </div>
                       {run.status !== 'completed' && (
                         <span
                           role="status"
@@ -979,14 +982,6 @@ function PublishedConversation({
             </form>
           ) : (
             <>
-              <MediaGeneration
-                key={session}
-                operations={detail.generationOperations}
-                endpoint={() => `/published/${botId}/generate`}
-                context={{ sessionId: session, shareKey }}
-                disabled={!session || locked || running}
-                onResult={() => setRevision(n => n + 1)}
-              />
               <AgentComposer
                 value={message}
                 onChange={setMessage}

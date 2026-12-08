@@ -4,7 +4,6 @@ import {
   attachmentSupport,
   validateAttachments,
 } from '@/components/agent-media';
-import { MediaGeneration } from '@/components/media-generation';
 import type { GenerationOperation, ModelCapabilities } from '@/types/model';
 import { uploadAgentFile, type AgentFile } from '@/services/agents';
 import { useEffect, useRef, useState, type ReactElement } from 'react';
@@ -134,15 +133,17 @@ function Turn({
       <div className={styles.questionRow}>
         <div className={styles.question}>
           {run.question}
-          {run.files
-            ?.filter(file => file.direction !== 'output')
-            .map(file => (
-              <AgentMedia
-                key={file.id}
-                file={file}
-                url={`/console-api/super-agents/${agentId}/files/${file.id}`}
-              />
-            ))}
+          <div className="attachment-strip">
+            {run.files
+              ?.filter(file => file.direction !== 'output')
+              .map(file => (
+                <AgentMedia
+                  key={file.id}
+                  file={file}
+                  url={`/console-api/super-agents/${agentId}/files/${file.id}`}
+                />
+              ))}
+          </div>
         </div>
       </div>
       <div className={styles.answer}>
@@ -174,16 +175,18 @@ function Turn({
           isSending={active}
         />
 
-        {run.files
-          ?.filter(file => file.direction === 'output')
-          .map(file => (
-            <AgentMedia
-              key={file.id}
-              file={file}
-              preview
-              url={`/console-api/super-agents/${agentId}/files/${file.id}`}
-            />
-          ))}
+        <div className="attachment-strip">
+          {run.files
+            ?.filter(file => file.direction === 'output')
+            .map(file => (
+              <AgentMedia
+                key={file.id}
+                file={file}
+                preview
+                url={`/console-api/super-agents/${agentId}/files/${file.id}`}
+              />
+            ))}
+        </div>
         {!active && run.status !== 'completed' && (
           <p role="status" className={styles.runTerminalNote}>
             {RUN_STATUS_LABELS[run.status] || run.status}
@@ -830,16 +833,6 @@ export default function SuperConversation({
             {!ready && (
               <p className={styles.readinessBanner}>{disabledReason}</p>
             )}
-            <MediaGeneration
-              operations={generationOperations}
-              endpoint={async () =>
-                `/super-agents/${id}/sessions/${sessionRef.current || (await createSession())}/generate`
-              }
-              disabled={sendDisabled}
-              onResult={() => {
-                if (sessionRef.current) void readMessages(sessionRef.current);
-              }}
-            />
             <div
               onDragOver={e => {
                 if (e.dataTransfer.types.includes('Files')) e.preventDefault();
@@ -859,14 +852,31 @@ export default function SuperConversation({
               className={styles.composerCapsule}
               data-disabled={!ready || undefined}
             >
+              <div className="attachment-strip attachment-strip--draft">
+                {files.map(file => (
+                  <AgentMedia
+                    key={file.id}
+                    file={file}
+                    url={`/console-api/super-agents/${id}/files/${file.id}`}
+                    removeDisabled={busy || uploading}
+                    onRemove={() =>
+                      setFiles(current =>
+                        current.filter(item => item.id !== file.id)
+                      )
+                    }
+                  />
+                ))}
+              </div>
               <Input.TextArea
                 className={styles.composerInput}
                 variant="borderless"
                 aria-label={debug ? '测试消息' : '消息'}
                 placeholder={
-                  debug
-                    ? '输入测试消息'
-                    : `向 ${agentName || 'Super Agent'} 发送任务`
+                  generationOperations?.length
+                    ? '描述你希望生成的内容，或输入问题'
+                    : debug
+                      ? '输入测试消息'
+                      : `向 ${agentName || 'Super Agent'} 发送任务`
                 }
                 autoSize={{ minRows: 1, maxRows: 6 }}
                 maxLength={32000}
@@ -887,27 +897,6 @@ export default function SuperConversation({
               {attachmentState.message && (
                 <p role="status">{attachmentState.message}</p>
               )}
-              {files.map(file => (
-                <div key={file.id}>
-                  <AgentMedia
-                    file={file}
-                    preview
-                    url={`/console-api/super-agents/${id}/files/${file.id}`}
-                  />
-                  <Button
-                    type="text"
-                    disabled={busy || uploading}
-                    aria-label={`移除 ${file.name}`}
-                    onClick={() =>
-                      setFiles(current =>
-                        current.filter(item => item.id !== file.id)
-                      )
-                    }
-                  >
-                    移除
-                  </Button>
-                </div>
-              ))}
               <div className={styles.composerBottomBar}>
                 <input
                   hidden

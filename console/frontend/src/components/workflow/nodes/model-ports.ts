@@ -14,6 +14,45 @@ export function selectedWorkflowModel(
   return models.find(model => String(model.id) === String(modelId));
 }
 
+export type MediaInputKind = 'image' | 'audio';
+
+export function modelMediaKind(
+  port: WorkflowInput
+): MediaInputKind | undefined {
+  if (
+    port.customParameterType === 'audio_input' ||
+    port.name === 'SYSTEM_AUDIO'
+  )
+    return 'audio';
+  if (
+    port.customParameterType === 'image_understanding' ||
+    port.name === 'SYSTEM_IMAGE'
+  )
+    return 'image';
+  return undefined;
+}
+
+export function newNodeInput(
+  inputs: WorkflowInput[],
+  kind?: MediaInputKind
+): WorkflowInput {
+  const input: WorkflowInput = {
+    id: uuid(),
+    name: '',
+    schema: { type: 'string', value: { type: 'ref', content: {} } },
+  };
+  if (kind) {
+    const names = new Set(inputs.map(port => port.name));
+    let name: string = kind;
+    for (let index = 2; names.has(name); index++) name = `${kind}_${index}`;
+    input.name = name;
+    input.fileType = kind;
+    input.customParameterType =
+      kind === 'image' ? 'image_understanding' : 'audio_input';
+  }
+  return input;
+}
+
 // Old graphs can store a model's reserved or generated file input as an object.
 export function debugInputType(
   nodeId: string,
@@ -27,9 +66,12 @@ export function debugInputType(
   if (!nodeId.startsWith('spark-llm::') && !nodeId.startsWith('agent::'))
     return { fileType, type };
   const value = input.schema.value;
-  if (input.name === 'SYSTEM_AUDIO') fileType = 'audio';
-  else if (input.name === 'SYSTEM_IMAGE') fileType = 'image';
-  else if (value.type === 'ref' && value.content.name === 'file') {
+  fileType = modelMediaKind(input) ?? fileType;
+  if (
+    !['image', 'audio', 'video'].includes(fileType ?? '') &&
+    value.type === 'ref' &&
+    value.content.name === 'file'
+  ) {
     const producer = value.content.nodeId?.split('::')[0];
     if (producer === 'image-generation') fileType = 'image';
     if (producer === 'speech-generation') fileType = 'audio';
@@ -44,8 +86,7 @@ export function debugInputType(
 }
 
 export const isImagePort = (port: WorkflowInput): boolean =>
-  port.customParameterType === 'image_understanding' ||
-  port.name === 'SYSTEM_IMAGE';
+  modelMediaKind(port) === 'image';
 
 export const isReasoningPort = (port: WorkflowOutput): boolean =>
   port.customParameterType === 'deepseekr1' ||

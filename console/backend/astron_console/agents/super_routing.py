@@ -19,6 +19,13 @@ ROUTING_RULES = (
     "Use a listed available agentId and a new ASCII taskId. Combine related work for one member. "
     "For tasks that need attachments include fileIds in source order. Use only listed IDs and "
     "choose a member whose inputTypes include their types. Only that task receives those files. "
+    "For a request to create an image or synthesize speech, prefer the Super Agent's own "
+    "listed generation operations. Dispatch a task to it with generation containing "
+    '{"operation":"image"} or {"operation":"speech"} and use task for the full image prompt '
+    "or exact script to speak. Optional generation parameters: size for image, voice and "
+    "format (mp3/wav) for speech. Inspect relevant files in a prerequisite task first. "
+    "Only claim a file after the generation task succeeds. Never repeat a failed or "
+    "unconfirmed generation automatically. "
     "Only delegate tasks that can start now. Delegate independent work together. "
     "For dependent work, first delegate the prerequisite only. After seeing its result, decide "
     "whether to delegate the next task, change the assignment, gather more facts or ask the user. "
@@ -110,6 +117,7 @@ def checked_assignment(assignment, members, seen, assigned, results, files):
     if "text" in task and "task" not in task:
         task["task"] = task.pop("text")
     file_ids = task.pop("fileIds", [])
+    generation = task.pop("generation", None)
     if task.keys() != {"taskId", "agentId", "task", "reason", "dependsOn"}:
         raise ValueError("Invalid member task fields")
     task_id, agent_id = task["taskId"], task["agentId"]
@@ -134,6 +142,26 @@ def checked_assignment(assignment, members, seen, assigned, results, files):
             raise ValueError("The selected member cannot process this attachment type")
     if file_ids:
         task["fileIds"] = file_ids
+    if generation is not None:
+        operation = generation.get("operation") if isinstance(generation, dict) else None
+        if operation not in ("image", "speech") or operation not in members[agent_id].get(
+            "generationOperations", []
+        ):
+            raise ValueError("Select a listed generation operation")
+        allowed = (
+            {"operation", "size"} if operation == "image" else {"operation", "voice", "format"}
+        )
+        if (
+            generation.keys() - allowed
+            or file_ids
+            or not all(
+                isinstance(value, str) and len(value) <= 128 for value in generation.values()
+            )
+        ):
+            raise ValueError("Invalid generation parameters")
+        task["generation"] = generation
+    elif members[agent_id].get("generationOperations") and not file_ids:
+        raise ValueError("Select a generation operation or attachments for the Super Agent")
     if not all(
         isinstance(task[key], str) and 1 <= len(task[key].strip()) <= limit
         for key, limit in (("task", 32000), ("reason", 500))

@@ -128,8 +128,10 @@ def agent_data(agent, scope):
     references = state.config.get("members", []) if state else []
     members = [current_member(scope, reference) for reference in references]
     model_reason = model_unavailability(scope, agent.model_id)
-    ready = not model_reason and any(
-        member["available"] and member["responsibility"] for member in members
+    bindings = state.config.get("generationModels", {}) if state else {}
+    ready = not model_reason and (
+        bool(bindings)
+        or any(member["available"] and member["responsibility"] for member in members)
     )
     can_edit = can(scope, WRITE)
     return {
@@ -137,7 +139,7 @@ def agent_data(agent, scope):
         "name": agent.bot_name or "",
         "description": agent.bot_desc or "",
         "modelId": agent.model_id,
-        "generationModels": state.config.get("generationModels", {}) if state else {},
+        "generationModels": bindings,
         "modelUnavailableReason": model_reason,
         "members": members,
         "timeoutSeconds": state.config.get("timeoutSeconds") if state else None,

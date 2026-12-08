@@ -17,6 +17,7 @@ urlpatterns = [
     path("config-info/get-list-by-category", config_views.configs),
     path("config-info/get-by-category-and-code", config_views.configs, {"single": True}),
     path("api/model/<int:pk>/generate", generation.trial),
+    path("api/model/<int:pk>/generation-status/<str:request_id>", generation.trial_status),
     path("api/model/<int:pk>/generations/<str:job_id>/file", generation.trial_download),
     path("model/chat-trial", model_trials.trial),
     path("api/model", model_views.save_model),
