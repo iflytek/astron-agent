@@ -79,7 +79,12 @@ async def test_seedream_requests_inline_image_from_compatible_gateway() -> None:
         assert payload["size"] == "1024x1024"
         return httpx.Response(
             200,
-            json={"created": 1, "data": [{"b64_json": base64.b64encode(PNG).decode()}]},
+            json={
+                "created": 1,
+                "model": request.connection.domain,
+                "usage": {"generated_images": 1, "total_tokens": 64},
+                "data": [{"b64_json": base64.b64encode(PNG).decode()}],
+            },
         )
 
     async with AsyncOpenAI(

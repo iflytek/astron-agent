@@ -9,7 +9,7 @@ import httpx
 from common.utils.model_auth import AnonymousModelAuth
 from fastapi import APIRouter, Depends, HTTPException, Response
 from openai import APIError, APIStatusError, AsyncOpenAI
-from openai.types import ImagesResponse
+from openai.types import Image
 from pydantic import BaseModel, ConfigDict, Field
 
 from agent.api.schemas.llm_completion_inputs import CompletionModelConfig
@@ -40,6 +40,12 @@ async def bounded_bytes(chunks: Any, limit: int) -> bytes:
     return bytes(data)
 
 
+class GeneratedImages(BaseModel):
+    # Compatible gateways report usage and image dimensions in their own formats.
+    # Only the official image payload is needed to archive the result.
+    data: list[Image] = Field(min_length=1, max_length=1)
+
+
 async def image_bytes(client: AsyncOpenAI, inputs: GenerationInput) -> bytes:
     config = inputs.connection
     options: dict[str, Any] = {"model": config.domain, "prompt": inputs.input, "n": 1}
@@ -52,10 +58,7 @@ async def image_bytes(client: AsyncOpenAI, inputs: GenerationInput) -> bytes:
         data = await bounded_bytes(
             response.iter_bytes(), 4 * MAX_MEDIA_BYTES // 3 + 65536
         )
-    result = ImagesResponse.model_validate_json(data)
-    if not result.data or len(result.data) != 1:
-        raise ValueError("Missing generated image")
-    item = result.data[0]
+    item = GeneratedImages.model_validate_json(data).data[0]
     if item.b64_json:
         image = base64.b64decode(item.b64_json, validate=True)
         if len(image) > MAX_MEDIA_BYTES:
