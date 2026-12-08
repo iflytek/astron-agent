@@ -57,6 +57,7 @@ import { compareOperators } from '@/constants';
 import { SourceHandle } from '@/components/workflow/nodes/components/handle';
 import { useIfElseNodeCompareOperator } from '@/components/workflow/hooks/use-if-else-node-compare-operator';
 import { useNodeCommon } from '@/components/workflow/hooks/use-node-common';
+import { ValidationField } from '@/components/workflow/nodes/components/validation-indicator';
 import { useMemoizedFn } from 'ahooks';
 
 import inputAddIcon from '@/assets/imgs/workflow/input-add-icon.png';
@@ -246,31 +247,9 @@ const RightInput = ({
   );
 };
 
-const ErrorRow = ({
-  condition,
-  inputs,
-  index,
-}: IfElsePropsFor<'condition' | 'inputs' | 'index'>): React.ReactElement => (
-  <div className="flex-1 flex items-center gap-2.5 text-xs overflow-hidden text-[#F74E43]">
-    <div className="flex flex-col w-1/4">
-      {
-        inputs?.find(input => input.id === condition.leftVarIndex)?.schema
-          ?.value?.contentErrMsg
-      }
-    </div>
-    <div className="flex flex-col flex-1">
-      {condition.compareOperatorErrMsg}
-    </div>
-    <div className="flex flex-col flex-1"></div>
-    <div className="flex flex-col w-1/4">
-      {
-        inputs?.find(input => input.id === condition.rightVarIndex)?.schema
-          ?.value?.contentErrMsg
-      }
-    </div>
-    <span className="w-4 flex-shrink-0"></span>
-  </div>
-);
+const ErrorRow = (
+  _props: IfElsePropsFor<'condition' | 'inputs' | 'index'>
+): React.ReactElement | null => null;
 
 const ConditionRow = ({
   condition,
@@ -295,32 +274,43 @@ const ConditionRow = ({
   const { handleRemoveLine } = useIfElseLines(id);
   const { handleConditionChange } = useIfElseCondition(id);
 
+  const leftErr = inputs?.find(input => input.id === condition.leftVarIndex)
+    ?.schema?.value?.contentErrMsg;
+  const rightInput = inputs?.find(
+    input => input.id === condition.rightVarIndex
+  );
+  const rightErr = rightInput?.schema?.value?.contentErrMsg;
+
   return (
     <div key={condition.id} className="flex flex-col mt-2.5 overflow-hidden">
       <div className="flex-1 flex items-center text-desc gap-2.5">
         <div className="w-1/4">
-          <LeftCascader
-            {...{
-              condition,
-              inputs,
-              references,
-              handleChangeInputParam,
-              checkNode,
-              id,
-            }}
-          />
+          <ValidationField error={leftErr} hasArrow>
+            <LeftCascader
+              {...{
+                condition,
+                inputs,
+                references,
+                handleChangeInputParam,
+                checkNode,
+                id,
+              }}
+            />
+          </ValidationField>
         </div>
         <div className="flex-1">
-          <OperatorSelect
-            {...{
-              condition,
-              index,
-              handleConditionChange,
-              id,
-              checkNode,
-              caseData,
-            }}
-          />
+          <ValidationField error={condition.compareOperatorErrMsg} hasArrow>
+            <OperatorSelect
+              {...{
+                condition,
+                index,
+                handleConditionChange,
+                id,
+                checkNode,
+                caseData,
+              }}
+            />
+          </ValidationField>
         </div>
         <div className="flex-1">
           <FlowSelect
@@ -351,16 +341,21 @@ const ConditionRow = ({
           />
         </div>
         <div className="w-1/4">
-          <RightInput
-            {...{
-              condition,
-              inputs,
-              references,
-              handleChangeInputParam,
-              checkNode,
-              id,
-            }}
-          />
+          <ValidationField
+            error={rightErr}
+            hasArrow={rightInput?.schema?.value?.type !== 'literal'}
+          >
+            <RightInput
+              {...{
+                condition,
+                inputs,
+                references,
+                handleChangeInputParam,
+                checkNode,
+                id,
+              }}
+            />
+          </ValidationField>
         </div>
         {caseData?.conditions?.length > 1 && (
           <img

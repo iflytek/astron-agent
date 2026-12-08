@@ -1,11 +1,30 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Alert, Button, Drawer, Input, Modal, Select, Spin, Tag } from 'antd';
+import copy from 'copy-to-clipboard';
+import {
+  Alert,
+  Button,
+  Drawer,
+  Input,
+  Modal,
+  Segmented,
+  Select,
+  Spin,
+  Tag,
+  message,
+} from 'antd';
 import { useSearchParams } from 'react-router-dom';
 import type { Member } from '@/services/super-agents';
 import {
-  SearchOutlined,
-  ReloadOutlined,
+  ApiOutlined,
   ArrowRightOutlined,
+  CheckCircleFilled,
+  CopyOutlined,
+  DeploymentUnitOutlined,
+  LinkOutlined,
+  ReloadOutlined,
+  SearchOutlined,
+  ShopOutlined,
+  WechatOutlined,
 } from '@ant-design/icons';
 import agentAvatar from '@/assets/imgs/avatars/agent-chat-avatar.svg';
 import workflowAvatar from '@/assets/imgs/avatars/agent-workflow-avatar.svg';
@@ -51,6 +70,36 @@ const channelName = (channel: string): string =>
   ({ MARKET: '市场', API: 'API', INTERNAL: '内部调用', WECHAT: '微信' })[
     channel
   ] || channel;
+const channelMeta = (
+  channel: string
+): { label: string; desc: string; icon: ReactNode } => {
+  if (channel === 'API') {
+    return {
+      label: 'API',
+      desc: '通过接口与应用密钥集成调用',
+      icon: <ApiOutlined />,
+    };
+  }
+  if (channel === 'WECHAT') {
+    return {
+      label: '微信公众号',
+      desc: '绑定公众号自动回复消息',
+      icon: <WechatOutlined />,
+    };
+  }
+  if (channel === 'INTERNAL') {
+    return {
+      label: '内部调用',
+      desc: '供空间内成员与应用协同调用',
+      icon: <DeploymentUnitOutlined />,
+    };
+  }
+  return {
+    label: '市场',
+    desc: '发布至空间或公开应用市场',
+    icon: <ShopOutlined />,
+  };
+};
 const resourceNames: Record<Bot['resourceKind'], string> = {
   agent: 'Agent',
   workflow: '工作流',
@@ -77,7 +126,9 @@ function ReleaseDetails({
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
-  const [detailTab, setDetailTab] = useState('channels');
+  const [detailTab, setDetailTab] = useState<'channels' | 'analytics'>(
+    'channels'
+  );
   const [shareKey, setShareKey] = useState('');
   const [calling, setCalling] = useState<ApiCallTarget | null>(null);
   const [publishInApiDialog, setPublishInApiDialog] = useState(false);
@@ -168,45 +219,83 @@ function ReleaseDetails({
   );
   const canPublish = !busy && !loading && !loadError && !!preparation;
   const hasApi = bot.publications.some(pub => pub.channel === 'API');
+  const channelOptions = superAgent
+    ? ['MARKET', 'API', 'WECHAT', 'INTERNAL']
+    : ['MARKET', 'API', 'WECHAT'];
+  const shareUrl =
+    shareKey && bot.botId !== null
+      ? `${window.location.origin}/published/${bot.botId}?shareKey=${encodeURIComponent(shareKey)}`
+      : '';
+  const editorHref =
+    bot.resourceKind === 'workflow'
+      ? `/work_flow/${bot.workflowId}/arrange`
+      : superAgent
+        ? `/space/super-agents/${bot.botId}/config`
+        : `/space/config/${bot.botId}/base`;
+
+  const copyShareUrl = async () => {
+    if (!shareUrl) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+        message.success('已复制分享链接');
+        return;
+      }
+    } catch {
+      // Fall back to copy-to-clipboard for non-HTTPS contexts
+    }
+    if (copy(shareUrl)) {
+      message.success('已复制分享链接');
+    } else {
+      message.error('复制失败，请手动复制');
+    }
+  };
+
   return (
     <div className={styles.detail}>
-      <div className={styles.objectHeading}>
-        <Tag>{resourceNames[bot.resourceKind]}</Tag>
-        {bot.botDesc && <p>{bot.botDesc}</p>}
-        <p>
-          当前版本{' '}
-          {bot.currentVersionId == null
-            ? '尚未生效'
-            : `#${bot.currentVersionId}`}
-        </p>
-        <Button
-          type="link"
-          href={
-            bot.resourceKind === 'workflow'
-              ? `/work_flow/${bot.workflowId}/arrange`
-              : superAgent
-                ? `/space/super-agents/${bot.botId}/config`
-                : `/space/config/${bot.botId}/base`
-          }
-        >
+      <div className={styles.objectSummaryCard}>
+        <div className={styles.objectSummaryMeta}>
+          <div className={styles.objectSummaryBadges}>
+            <span className={styles.kindPill}>
+              {resourceNames[bot.resourceKind]}
+            </span>
+            <span
+              className={
+                bot.currentVersionId == null
+                  ? styles.versionPillMuted
+                  : styles.versionPillLive
+              }
+            >
+              {bot.currentVersionId == null
+                ? '尚未生效'
+                : `当前版本 #${bot.currentVersionId}`}
+            </span>
+          </div>
+          <p className={styles.objectSummaryDesc}>
+            {bot.botDesc ||
+              '暂无描述，发布后会从编辑器已保存配置生成版本快照。'}
+          </p>
+        </div>
+        <Button className={styles.editorLinkBtn} href={editorHref}>
           前往编辑器 <ArrowRightOutlined />
         </Button>
       </div>
-      <nav className={styles.detailTabs} aria-label="发布详情">
-        <Button
-          type={detailTab === 'channels' ? 'primary' : 'text'}
-          onClick={() => setDetailTab('channels')}
-        >
-          发布渠道
-        </Button>
-        <Button
-          type={detailTab === 'analytics' ? 'primary' : 'text'}
-          disabled={bot.botId === null}
-          onClick={() => setDetailTab('analytics')}
-        >
-          使用分析
-        </Button>
-      </nav>
+
+      <div className={styles.detailTabBar}>
+        <Segmented
+          value={detailTab}
+          onChange={value => setDetailTab(value as 'channels' | 'analytics')}
+          options={[
+            { label: '发布渠道', value: 'channels' },
+            {
+              label: '使用分析',
+              value: 'analytics',
+              disabled: bot.botId === null,
+            },
+          ]}
+        />
+      </div>
+
       {error && <Alert showIcon type="error" message={error} />}
       {notice && <Alert showIcon type="success" message={notice} />}
       {loadError && (
@@ -222,10 +311,11 @@ function ReleaseDetails({
           }
         />
       )}
+
       {detailTab === 'analytics' && bot.botId !== null ? (
         <Analytics botId={bot.botId} />
       ) : (
-        <>
+        <div className={styles.detailSections}>
           {bot.legacyPublicationNeedsReview && (
             <Alert
               type="warning"
@@ -243,11 +333,14 @@ function ReleaseDetails({
               description="请检查历史发布的依赖并重新发布。新调用从当前版本解析依赖。"
             />
           )}
+
           <section className={styles.detailSection}>
-            <h2>发布新版本</h2>
-            <p className={styles.hint}>
-              发布会从编辑器的已保存配置创建新版本。生效后，所有已启用渠道使用这个版本。
-            </p>
+            <div className={styles.sectionHeader}>
+              <h2>发布新版本</h2>
+              <p className={styles.hint}>
+                从编辑器已保存配置创建新版本，生效后所有已启用渠道同步更新。
+              </p>
+            </div>
             {superAgent && !!bot.members?.length && (
               <ul className={styles.releaseMembers} aria-label="已保存的成员">
                 {bot.members.map(member => (
@@ -255,35 +348,60 @@ function ReleaseDetails({
                     <strong>{member.name}</strong>
                     <span>{member.responsibility || '待填写分工'}</span>
                     {!member.available && (
-                      <span>{member.unavailableReason || '成员不可用'}</span>
+                      <span className={styles.memberWarn}>
+                        {member.unavailableReason || '成员不可用'}
+                      </span>
                     )}
                   </li>
                 ))}
               </ul>
             )}
             {loading && (
-              <div role="status">
+              <div role="status" className={styles.inlineLoading}>
                 <Spin size="small" /> 正在读取发布配置…
               </div>
             )}
             <fieldset disabled={!canPublish} className={styles.publishForm}>
-              <label>
-                发布渠道
-                <Select
-                  aria-label="发布渠道"
-                  disabled={!canPublish}
-                  value={channel}
-                  onChange={setChannel}
-                  options={[
-                    { value: 'MARKET', label: '市场' },
-                    { value: 'API', label: 'API' },
-                    { value: 'WECHAT', label: '微信公众号' },
-                    ...(superAgent
-                      ? [{ value: 'INTERNAL', label: '内部调用' }]
-                      : []),
-                  ]}
-                />
-              </label>
+              <div
+                className={styles.channelCardGrid}
+                role="radiogroup"
+                aria-label="发布渠道"
+              >
+                {channelOptions.map(item => {
+                  const meta = channelMeta(item);
+                  const active = channel === item;
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={!canPublish}
+                      className={`${styles.channelChoiceCard} ${
+                        active ? styles.channelChoiceCardActive : ''
+                      }`}
+                      onClick={() => setChannel(item)}
+                    >
+                      <div className={styles.channelChoiceTop}>
+                        <span className={styles.channelChoiceIcon}>
+                          {meta.icon}
+                        </span>
+                        {active && (
+                          <CheckCircleFilled
+                            className={styles.channelChoiceCheck}
+                          />
+                        )}
+                      </div>
+                      <strong className={styles.channelChoiceTitle}>
+                        {meta.label}
+                      </strong>
+                      <span className={styles.channelChoiceDesc}>
+                        {meta.desc}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
               {preparation?.requiresApproval && (
                 <p className={styles.hint}>
                   {channel === 'WECHAT'
@@ -364,88 +482,118 @@ function ReleaseDetails({
               </div>
             </fieldset>
           </section>
+
           <section className={styles.detailSection}>
             <div className={styles.panelHeading}>
               <h2>已发布渠道</h2>
               {market && (
-                <Button href={`/published/${bot.botId}`}>打开市场版本</Button>
+                <Button size="small" href={`/published/${bot.botId}`}>
+                  打开市场版本
+                </Button>
               )}
             </div>
-            {!bot.publications.length && (
-              <p className={styles.hint}>
+            {!bot.publications.length ? (
+              <div className={styles.channelEmptyCard}>
                 尚未发布。选择上方渠道，发布第一个版本。
-              </p>
-            )}
-            <ul className={styles.channelList}>
-              {bot.publications.map(pub => (
-                <li key={pub.id}>
-                  <div>
-                    <strong>{channelName(pub.channel)}</strong>
-                    {pub.channel === 'WECHAT' && pub.targetId && (
-                      <small>{pub.targetId}</small>
-                    )}
-                  </div>
-                  {!!pub.memberStatus?.some(member => !member.available) && (
-                    <ul
-                      className={styles.releaseMembers}
-                      aria-label="渠道不可用成员"
-                    >
-                      {pub.memberStatus
-                        .filter(member => !member.available)
-                        .map(member => (
-                          <li key={member.agentId}>
-                            <strong>{member.name}</strong>
-                            <span>
-                              {member.unavailableReason || '成员不可用'}
+              </div>
+            ) : (
+              <ul className={styles.channelList}>
+                {bot.publications.map(pub => {
+                  const meta = channelMeta(pub.channel);
+                  return (
+                    <li key={pub.id} className={styles.channelRowCard}>
+                      <div className={styles.channelRowInfo}>
+                        <span className={styles.channelRowIcon}>
+                          {meta.icon}
+                        </span>
+                        <div className={styles.channelRowText}>
+                          <div className={styles.channelRowTitleLine}>
+                            <strong>{channelName(pub.channel)}</strong>
+                            <span className={styles.channelLivePill}>
+                              已上线
                             </span>
-                          </li>
-                        ))}
-                    </ul>
-                  )}
-                  {pub.channel === 'API' && bot.botId !== null && (
-                    <Button
-                      onClick={() => {
-                        if (bot.botId !== null) {
-                          setPublishInApiDialog(false);
-                          setCalling({ botId: bot.botId });
-                        }
-                      }}
-                    >
-                      API 调用方式
-                    </Button>
-                  )}
-                  {pub.channel === 'WECHAT' ? (
-                    <Button onClick={() => setChannel('WECHAT')}>
-                      管理微信渠道
-                    </Button>
-                  ) : (
-                    <Button
-                      danger
-                      disabled={busy || preparation?.requiresApproval}
-                      onClick={() =>
-                        confirm(
-                          `下架${channelName(pub.channel)}渠道？`,
-                          `“${bot.botName}”的此渠道将停止接收新调用。`,
-                          async () => {
-                            await http.post(`/publish/bots/${bot.botId}`, {
-                              publishType: pub.channel,
-                              action: 'OFFLINE',
-                            });
-                            if (mounted.current) {
-                              setNotice('已下架此渠道。');
-                              if (pub.channel === 'MARKET') setShareKey('');
+                          </div>
+                          {pub.channel === 'WECHAT' && pub.targetId && (
+                            <small>{pub.targetId}</small>
+                          )}
+                          {!!pub.memberStatus?.some(
+                            member => !member.available
+                          ) && (
+                            <ul
+                              className={styles.releaseMembers}
+                              aria-label="渠道不可用成员"
+                            >
+                              {pub.memberStatus
+                                .filter(member => !member.available)
+                                .map(member => (
+                                  <li key={member.agentId}>
+                                    <strong>{member.name}</strong>
+                                    <span className={styles.memberWarn}>
+                                      {member.unavailableReason || '成员不可用'}
+                                    </span>
+                                  </li>
+                                ))}
+                            </ul>
+                          )}
+                        </div>
+                      </div>
+                      <div className={styles.channelRowActions}>
+                        {pub.channel === 'API' && bot.botId !== null && (
+                          <Button
+                            size="small"
+                            onClick={() => {
+                              if (bot.botId !== null) {
+                                setPublishInApiDialog(false);
+                                setCalling({ botId: bot.botId });
+                              }
+                            }}
+                          >
+                            API 调用方式
+                          </Button>
+                        )}
+                        {pub.channel === 'WECHAT' ? (
+                          <Button
+                            size="small"
+                            onClick={() => setChannel('WECHAT')}
+                          >
+                            管理微信渠道
+                          </Button>
+                        ) : (
+                          <Button
+                            size="small"
+                            danger
+                            disabled={busy || preparation?.requiresApproval}
+                            onClick={() =>
+                              confirm(
+                                `下架${channelName(pub.channel)}渠道？`,
+                                `“${bot.botName}”的此渠道将停止接收新调用。`,
+                                async () => {
+                                  await http.post(
+                                    `/publish/bots/${bot.botId}`,
+                                    {
+                                      publishType: pub.channel,
+                                      action: 'OFFLINE',
+                                    }
+                                  );
+                                  if (mounted.current) {
+                                    setNotice('已下架此渠道。');
+                                    if (pub.channel === 'MARKET')
+                                      setShareKey('');
+                                  }
+                                },
+                                true
+                              )
                             }
-                          },
-                          true
-                        )
-                      }
-                    >
-                      下架
-                    </Button>
-                  )}
-                </li>
-              ))}
-            </ul>
+                          >
+                            下架
+                          </Button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
             {!!bot.pendingApprovals.length && (
               <p className={styles.hint}>
                 有 {bot.pendingApprovals.length}{' '}
@@ -453,17 +601,23 @@ function ReleaseDetails({
               </p>
             )}
           </section>
+
           {hasApi && bot.botId !== null && (
             <section className={styles.detailSection}>
-              <h2>API 应用授权</h2>
+              <div className={styles.sectionHeader}>
+                <h2>API 应用授权</h2>
+              </div>
               <ApiApplications key={bot.botId} botId={bot.botId} />
             </section>
           )}
+
           {market && (
             <section className={styles.detailSection}>
-              <h2>分享</h2>
-              <div className={styles.actions}>
+              <div className={styles.panelHeading}>
+                <h2>分享链接</h2>
                 <Button
+                  size="small"
+                  icon={<LinkOutlined />}
                   disabled={busy}
                   onClick={() =>
                     void act(async () => {
@@ -478,16 +632,23 @@ function ReleaseDetails({
                     })
                   }
                 >
-                  获取分享链接
+                  {shareKey ? '刷新分享链接' : '获取分享链接'}
                 </Button>
               </div>
-              {shareKey && (
-                <div className={styles.share}>
+              {shareKey ? (
+                <div className={styles.shareCard}>
                   <Input
                     aria-label="分享链接"
                     readOnly
-                    value={`${window.location.origin}/published/${bot.botId}?shareKey=${encodeURIComponent(shareKey)}`}
+                    value={shareUrl}
+                    className={styles.shareInput}
                   />
+                  <Button
+                    icon={<CopyOutlined />}
+                    onClick={() => void copyShareUrl()}
+                  >
+                    复制
+                  </Button>
                   <Button
                     danger
                     disabled={busy}
@@ -508,14 +669,19 @@ function ReleaseDetails({
                       )
                     }
                   >
-                    撤销链接
+                    撤销
                   </Button>
                 </div>
+              ) : (
+                <p className={styles.hint}>
+                  点击右上角按钮生成可访问市场版本的专属分享链接。
+                </p>
               )}
             </section>
           )}
-        </>
+        </div>
       )}
+
       {calling && (
         <ApiCallDialog
           target={calling}
@@ -653,240 +819,270 @@ function PublishingCatalog() {
       active = false;
     };
   }, [spaceId, enterpriseId, page, query, kind, revision]);
+
   return (
     <main className={styles.page}>
-      <header className={styles.header}>
-        <div>
-          <h1>发布管理</h1>
-          <p>管理 Agent、工作流和 Super Agent 的发布渠道。</p>
-        </div>
-        <Button href="/store/agent">
-          浏览市场 <ArrowRightOutlined />
-        </Button>
-      </header>
-      <nav className={styles.tabs} aria-label="发布管理">
-        <button
-          type="button"
-          aria-current={tab === 'releases' ? 'page' : undefined}
-          onClick={() => setTab('releases')}
-        >
-          发布与分享
-        </button>
-        <button
-          type="button"
-          aria-current={tab === 'approvals' ? 'page' : undefined}
-          onClick={() => setTab('approvals')}
-        >
-          发布审批
-        </button>
-        <Button type="link" href="/management/app">
-          应用与密钥 <ArrowRightOutlined />
-        </Button>
-      </nav>
-      {tab === 'approvals' ? (
-        <ApprovalList key={scopeKey} spaceId={spaceId} spaceType={spaceType} />
-      ) : (
-        <>
-          <div className={styles.catalogToolbar}>
-            <Input
-              prefix={<SearchOutlined />}
-              aria-label="搜索发布对象"
-              placeholder="搜索发布对象"
-              value={search}
-              allowClear
-              onChange={event => setSearch(event.target.value)}
-            />
-            <Select
-              aria-label="资源类型"
-              value={kind}
-              onChange={value => {
-                setKind(value);
-                setPage(1);
-              }}
-              options={[
-                { value: 'all', label: '全部类型' },
-                { value: 'agent', label: 'Agent' },
-                { value: 'workflow', label: '工作流' },
-                { value: 'super-agent', label: 'Super Agent' },
-              ]}
-            />
-            <span className={styles.resultCount}>
-              {loading ? '正在读取…' : `共 ${total} 个对象`}
-            </span>
-            <Button
-              icon={<ReloadOutlined />}
-              aria-label="刷新发布列表"
-              onClick={() => setRevision(value => value + 1)}
+      <div className={styles.pageInner}>
+        <header className={styles.header}>
+          <div>
+            <h1>发布管理</h1>
+            <p>管理 Agent、工作流和 Super Agent 的发布渠道。</p>
+          </div>
+        </header>
+        <nav className={styles.tabs} aria-label="发布管理">
+          <button
+            type="button"
+            aria-current={tab === 'releases' ? 'page' : undefined}
+            onClick={() => setTab('releases')}
+          >
+            发布与分享
+          </button>
+          <button
+            type="button"
+            aria-current={tab === 'approvals' ? 'page' : undefined}
+            onClick={() => setTab('approvals')}
+          >
+            发布审批
+          </button>
+        </nav>
+        {tab === 'approvals' ? (
+          <div className={styles.catalogSurface}>
+            <ApprovalList
+              key={scopeKey}
+              spaceId={spaceId}
+              spaceType={spaceType}
             />
           </div>
-          {loadError ? (
-            <Alert
-              showIcon
-              type="error"
-              message="无法读取发布列表"
-              description={loadError}
-              action={
-                <Button onClick={() => setRevision(value => value + 1)}>
-                  重试
-                </Button>
-              }
-            />
-          ) : loading ? (
-            <div role="status" className={styles.empty}>
-              <Spin />
-              <p>正在读取发布列表…</p>
+        ) : (
+          <div className={styles.catalogSurface}>
+            <div className={styles.catalogToolbar}>
+              <Input
+                prefix={<SearchOutlined />}
+                aria-label="搜索发布对象"
+                placeholder="搜索发布对象"
+                value={search}
+                allowClear
+                onChange={event => setSearch(event.target.value)}
+              />
+              <Select
+                aria-label="资源类型"
+                value={kind}
+                onChange={value => {
+                  setKind(value);
+                  setPage(1);
+                }}
+                options={[
+                  { value: 'all', label: '全部类型' },
+                  { value: 'agent', label: 'Agent' },
+                  { value: 'workflow', label: '工作流' },
+                  { value: 'super-agent', label: 'Super Agent' },
+                ]}
+              />
+              <span className={styles.resultCount}>
+                {loading ? '正在读取…' : `共 ${total} 个对象`}
+              </span>
+              <Button
+                icon={<ReloadOutlined />}
+                aria-label="刷新发布列表"
+                onClick={() => setRevision(value => value + 1)}
+              />
             </div>
-          ) : !bots.length ? (
-            <section className={styles.empty}>
-              <h2>
-                {query || kind !== 'all'
-                  ? '没有匹配的发布对象'
-                  : '从第一个发布版本开始'}
-              </h2>
-              <p>
-                {query || kind !== 'all'
-                  ? '换个关键词，或查看全部类型。'
-                  : '创建并保存 Agent 或工作流后，即可在这里管理渠道与版本。'}
-              </p>
-              {query || kind !== 'all' ? (
-                <Button
-                  onClick={() => {
-                    setSearch('');
-                    setQuery('');
-                    setKind('all');
-                    setPage(1);
-                  }}
-                >
-                  清除筛选
-                </Button>
-              ) : (
-                <div className={styles.emptyActions}>
-                  <Button href="/space/agent">前往 Agent</Button>
-                  <Button href="/work_flow">前往工作流</Button>
-                </div>
-              )}
-            </section>
-          ) : (
-            <>
-              <div className={styles.releaseTable}>
-                <table>
-                  <thead>
-                    <tr>
-                      <th scope="col">发布对象</th>
-                      <th scope="col">类型</th>
-                      <th scope="col">当前版本与渠道</th>
-                      <th scope="col">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {bots.map(bot => (
-                      <tr key={resourceKey(bot)}>
-                        <td>
-                          <button
-                            className={styles.objectLink}
-                            onClick={() => setSelected(bot)}
-                          >
-                            <img
-                              className={styles.objectAvatar}
-                              src={
-                                bot.avatar ||
-                                (bot.resourceKind === 'workflow'
-                                  ? workflowAvatar
-                                  : agentAvatar)
-                              }
-                              alt=""
-                              onError={event => {
-                                const fallback =
-                                  bot.resourceKind === 'workflow'
-                                    ? workflowAvatar
-                                    : agentAvatar;
-                                if (
-                                  event.currentTarget.getAttribute('src') !==
-                                  fallback
-                                ) {
-                                  event.currentTarget.src = fallback;
-                                }
-                              }}
-                            />
-                            <span>{bot.botName || '未命名'}</span>
-                          </button>
-                          <p className={styles.description}>
-                            {bot.botDesc || '暂无描述'}
-                          </p>
-                        </td>
-                        <td>
-                          <span className={styles.kind}>
-                            {resourceNames[bot.resourceKind]}
-                          </span>
-                        </td>
-                        <td>
-                          <div className={styles.channelSummary}>
-                            <span>
-                              {bot.currentVersionId == null
-                                ? '无当前版本'
-                                : `#${bot.currentVersionId}`}
-                            </span>
-                            {bot.publications.length ? (
-                              [
-                                ...new Set(
-                                  bot.publications.map(pub => pub.channel)
-                                ),
-                              ].map(channel => (
-                                <Tag key={channel}>{channelName(channel)}</Tag>
-                              ))
-                            ) : (
-                              <span className={styles.hint}>尚未发布</span>
-                            )}
-                            {!!bot.pendingApprovals.length && (
-                              <Tag color="gold">
-                                待审批 {bot.pendingApprovals.length}
-                              </Tag>
-                            )}
-                            {bot.legacyPublicationNeedsReview && (
-                              <Tag color="orange">历史发布需检查</Tag>
-                            )}
-                          </div>
-                        </td>
-                        <td>
-                          <Button type="link" onClick={() => setSelected(bot)}>
-                            管理发布 <ArrowRightOutlined />
-                          </Button>
-                        </td>
+            {loadError ? (
+              <Alert
+                showIcon
+                type="error"
+                message="无法读取发布列表"
+                description={loadError}
+                action={
+                  <Button onClick={() => setRevision(value => value + 1)}>
+                    重试
+                  </Button>
+                }
+              />
+            ) : loading ? (
+              <div role="status" className={styles.empty}>
+                <Spin />
+                <p>正在读取发布列表…</p>
+              </div>
+            ) : !bots.length ? (
+              <section className={styles.empty}>
+                <h2>
+                  {query || kind !== 'all'
+                    ? '没有匹配的发布对象'
+                    : '从第一个发布版本开始'}
+                </h2>
+                <p>
+                  {query || kind !== 'all'
+                    ? '换个关键词，或查看全部类型。'
+                    : '创建并保存 Agent 或工作流后，即可在这里管理渠道与版本。'}
+                </p>
+                {query || kind !== 'all' ? (
+                  <Button
+                    onClick={() => {
+                      setSearch('');
+                      setQuery('');
+                      setKind('all');
+                      setPage(1);
+                    }}
+                  >
+                    清除筛选
+                  </Button>
+                ) : (
+                  <div className={styles.emptyActions}>
+                    <Button href="/space/agent">前往 Agent</Button>
+                    <Button href="/space/workflows">前往工作流</Button>
+                  </div>
+                )}
+              </section>
+            ) : (
+              <>
+                <div className={styles.releaseTable}>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th scope="col">发布对象</th>
+                        <th scope="col">类型</th>
+                        <th scope="col">当前版本与渠道</th>
+                        <th scope="col">操作</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <div className={styles.pagination}>
-                <span>共 {total} 个对象</span>
-                <Button
-                  disabled={page === 1}
-                  onClick={() => setPage(value => value - 1)}
-                >
-                  上一页
-                </Button>
-                <span>第 {page} 页</span>
-                <Button
-                  disabled={page * 20 >= total}
-                  onClick={() => setPage(value => value + 1)}
-                >
-                  下一页
-                </Button>
-              </div>
-            </>
-          )}
-        </>
-      )}
-      {launchError && (
-        <Alert
-          type="error"
-          showIcon
-          message="无法打开发布详情"
-          description={launchError}
-        />
-      )}
+                    </thead>
+                    <tbody>
+                      {bots.map(bot => (
+                        <tr key={resourceKey(bot)}>
+                          <td>
+                            <div className={styles.objectCell}>
+                              <img
+                                className={styles.objectAvatar}
+                                src={
+                                  bot.avatar ||
+                                  (bot.resourceKind === 'workflow'
+                                    ? workflowAvatar
+                                    : agentAvatar)
+                                }
+                                alt=""
+                                onError={event => {
+                                  const fallback =
+                                    bot.resourceKind === 'workflow'
+                                      ? workflowAvatar
+                                      : agentAvatar;
+                                  if (
+                                    event.currentTarget.getAttribute('src') !==
+                                    fallback
+                                  ) {
+                                    event.currentTarget.src = fallback;
+                                  }
+                                }}
+                              />
+                              <div className={styles.objectCellBody}>
+                                <button
+                                  type="button"
+                                  className={styles.objectLink}
+                                  onClick={() => setSelected(bot)}
+                                >
+                                  <span>{bot.botName || '未命名'}</span>
+                                </button>
+                                <p className={styles.description}>
+                                  {bot.botDesc || '暂无描述'}
+                                </p>
+                              </div>
+                            </div>
+                          </td>
+                          <td>
+                            <span className={styles.kindPill}>
+                              {resourceNames[bot.resourceKind]}
+                            </span>
+                          </td>
+                          <td>
+                            <div className={styles.channelSummary}>
+                              <span
+                                className={
+                                  bot.currentVersionId == null
+                                    ? styles.versionMuted
+                                    : styles.versionLive
+                                }
+                              >
+                                {bot.currentVersionId == null
+                                  ? '未发布'
+                                  : `#${bot.currentVersionId}`}
+                              </span>
+                              {bot.publications.length ? (
+                                [
+                                  ...new Set(
+                                    bot.publications.map(pub => pub.channel)
+                                  ),
+                                ].map(channel => (
+                                  <Tag key={channel} bordered={false}>
+                                    {channelName(channel)}
+                                  </Tag>
+                                ))
+                              ) : (
+                                <span className={styles.hint}>
+                                  无已上线渠道
+                                </span>
+                              )}
+                              {!!bot.pendingApprovals.length && (
+                                <Tag color="gold" bordered={false}>
+                                  待审批 {bot.pendingApprovals.length}
+                                </Tag>
+                              )}
+                              {bot.legacyPublicationNeedsReview && (
+                                <Tag color="orange" bordered={false}>
+                                  历史发布需检查
+                                </Tag>
+                              )}
+                            </div>
+                          </td>
+                          <td>
+                            <Button onClick={() => setSelected(bot)}>
+                              管理发布
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {total > 20 && (
+                  <div className={styles.pagination}>
+                    <span>共 {total} 个对象</span>
+                    <Button
+                      size="small"
+                      disabled={page === 1}
+                      onClick={() => setPage(value => value - 1)}
+                    >
+                      上一页
+                    </Button>
+                    <span>第 {page} 页</span>
+                    <Button
+                      size="small"
+                      disabled={page * 20 >= total}
+                      onClick={() => setPage(value => value + 1)}
+                    >
+                      下一页
+                    </Button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+        {launchError && (
+          <Alert
+            type="error"
+            showIcon
+            message="无法打开发布详情"
+            description={launchError}
+          />
+        )}
+      </div>
+
       <Drawer
-        title={selected?.botName || '发布详情'}
+        title={
+          <div className={styles.drawerTitleWrap}>
+            <span>{selected?.botName || '发布详情'}</span>
+            <span className={styles.drawerTitleSub}>管理发布</span>
+          </div>
+        }
         open={!!selected}
         onClose={() => {
           setSelected(null);
@@ -903,7 +1099,7 @@ function PublishingCatalog() {
             );
           }
         }}
-        width="min(680px, 100vw)"
+        width="min(660px, 100vw)"
         destroyOnClose
         rootClassName={styles.releaseDrawer}
       >

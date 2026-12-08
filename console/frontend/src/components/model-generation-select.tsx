@@ -20,11 +20,15 @@ export function GenerationModelSelect({
   value,
   onChange,
   disabled,
+  label: customLabel,
+  selectClassName,
 }: {
   operation: GenerationOperation;
   value?: number;
   onChange: (id?: number) => void;
   disabled?: boolean;
+  label?: string;
+  selectClassName?: string;
 }) {
   const [options, setOptions] = useState<ModelInfo[]>([]);
   const [revision, reload] = useState(0);
@@ -55,11 +59,12 @@ export function GenerationModelSelect({
       });
     return () => controller.abort();
   }, [operation, spaceId, enterpriseId, revision]);
-  const label = generationLabels[operation] + '模型';
+  const label = customLabel || generationLabels[operation] + '模型';
   return (
-    <div className="flex flex-col gap-1 text-sm">
-      <span>{label}</span>
+    <div className="flex flex-col gap-1.5 text-sm">
+      <span className="text-xs font-medium text-[#526580]">{label}</span>
       <Select
+        className={selectClassName}
         aria-label={label}
         placeholder="选择模型"
         value={value}
@@ -73,8 +78,11 @@ export function GenerationModelSelect({
         onChange={onChange}
       />
       {error && (
-        <span role="alert">
-          {error}{' '}
+        <span
+          role="alert"
+          className="flex items-center gap-2 text-xs text-[#c93545]"
+        >
+          <span>{error}</span>
           <Button size="small" onClick={() => reload(n => n + 1)}>
             重试
           </Button>
@@ -84,7 +92,9 @@ export function GenerationModelSelect({
         !loading &&
         !error &&
         !options.some(row => row.modelId === value) && (
-          <span role="alert">已绑定模型不可用，请重新选择。</span>
+          <span role="alert" className="text-xs text-[#c93545]">
+            已绑定模型不可用，请重新选择。
+          </span>
         )}
     </div>
   );

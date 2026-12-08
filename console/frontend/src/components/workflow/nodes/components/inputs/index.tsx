@@ -26,6 +26,7 @@ import ChatHistory from '@/components/workflow/nodes/components/chat-history';
 import useFlowsManager from '@/components/workflow/store/use-flows-manager';
 import { useNodeCommon } from '@/components/workflow/hooks/use-node-common';
 import { EnabledChatHistory } from '@/components/workflow/nodes/components/single-input';
+import { ValidationField } from '@/components/workflow/nodes/components/validation-indicator';
 
 interface InputFieldProps extends NodeComponentProps {
   item: WorkflowInput;
@@ -51,35 +52,49 @@ function NameField({
   const kind = modelMediaKind(item);
   const Icon = kind === 'image' ? PictureOutlined : AudioOutlined;
   return (
-    <div className="flex items-center gap-1">
-      {kind && (
-        <Tooltip title={t(`workflow.nodes.common.${kind}Input`)}>
-          <Icon aria-label={t(`workflow.nodes.common.${kind}Input`)} />
-        </Tooltip>
-      )}
-      <FlowNodeInput
-        nodeId={id}
-        id={`${id}-${item.id}-name`}
-        className="min-w-0 flex-1"
-        aria-label="参数名称"
-        maxLength={30}
-        value={item.name}
-        onChange={value =>
-          handleChangeInputParam(
-            item.id,
-            (data, val) => {
-              if (kind) {
-                data.fileType = kind;
-                data.customParameterType =
-                  kind === 'image' ? 'image_understanding' : 'audio_input';
-              }
-              data.name = val;
-            },
-            value
-          )
-        }
-      />
-    </div>
+    <ValidationField error={item?.nameErrMsg}>
+      <div
+        className={`workflow-parameter-name-box${
+          kind
+            ? ` workflow-parameter-name-media workflow-parameter-name-${kind}`
+            : ''
+        }`}
+      >
+        {kind && (
+          <Tooltip title={t(`workflow.nodes.common.${kind}Input`)}>
+            <span
+              className={`workflow-media-kind-badge workflow-media-kind-badge--${kind}`}
+              aria-label={t(`workflow.nodes.common.${kind}Input`)}
+            >
+              <Icon />
+            </span>
+          </Tooltip>
+        )}
+        <FlowNodeInput
+          nodeId={id}
+          id={`${id}-${item.id}-name`}
+          className="min-w-0 flex-1"
+          aria-label="参数名称"
+          aria-invalid={Boolean(item?.nameErrMsg)}
+          maxLength={30}
+          value={item.name}
+          onChange={value =>
+            handleChangeInputParam(
+              item.id,
+              (data, val) => {
+                if (kind) {
+                  data.fileType = kind;
+                  data.customParameterType =
+                    kind === 'image' ? 'image_understanding' : 'audio_input';
+                }
+                data.name = val;
+              },
+              value
+            )
+          }
+        />
+      </div>
+    </ValidationField>
   );
 }
 export function TypeSelector({
@@ -172,24 +187,27 @@ export function LiteralField({
   handleChangeInputParam,
 }: InputChangeProps): React.ReactElement {
   return (
-    <FlowNodeInput
-      nodeId={id}
-      aria-label={`${item.name || '参数'}的值`}
-      value={
-        item.schema.value.type === 'literal'
-          ? typeof item.schema.value.content === 'string'
-            ? item.schema.value.content
-            : JSON.stringify(item.schema.value.content)
-          : ''
-      }
-      onChange={value =>
-        handleChangeInputParam(
-          item.id,
-          (data, val) => (data.schema.value.content = val),
-          value
-        )
-      }
-    />
+    <ValidationField error={item?.schema?.value?.contentErrMsg}>
+      <FlowNodeInput
+        nodeId={id}
+        aria-label={`${item.name || '参数'}的值`}
+        aria-invalid={Boolean(item?.schema?.value?.contentErrMsg)}
+        value={
+          item.schema.value.type === 'literal'
+            ? typeof item.schema.value.content === 'string'
+              ? item.schema.value.content
+              : JSON.stringify(item.schema.value.content)
+            : ''
+        }
+        onChange={value =>
+          handleChangeInputParam(
+            item.id,
+            (data, val) => (data.schema.value.content = val),
+            value
+          )
+        }
+      />
+    </ValidationField>
   );
 }
 
@@ -257,36 +275,27 @@ function ReferenceField({
     );
 
   return (
-    <FlowCascader
-      aria-label={`${item.name || '参数'}引用的变量`}
-      value={cascaderValue}
-      options={references}
-      handleTreeSelect={handleSelect}
-      onBlur={() => {
-        checkNode(id);
-        autoSaveCurrentFlow();
-      }}
-    />
+    <ValidationField error={item?.schema?.value?.contentErrMsg} hasArrow>
+      <FlowCascader
+        aria-label={`${item.name || '参数'}引用的变量`}
+        value={cascaderValue}
+        options={references}
+        handleTreeSelect={handleSelect}
+        onBlur={() => {
+          checkNode(id);
+          autoSaveCurrentFlow();
+        }}
+      />
+    </ValidationField>
   );
 }
 
 export function ErrorMessages({
-  item,
+  item: _item,
 }: {
   item: WorkflowInput;
-}): React.ReactElement {
-  const errors = [item?.nameErrMsg, item?.schema?.value?.contentErrMsg].filter(
-    Boolean
-  );
-  return errors.length ? (
-    <div className="workflow-parameter-errors" role="status">
-      {errors.map((error, index) => (
-        <p key={index}>{error}</p>
-      ))}
-    </div>
-  ) : (
-    <></>
-  );
+}): React.ReactElement | null {
+  return null;
 }
 
 function index({

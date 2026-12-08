@@ -1,11 +1,33 @@
 import { Link } from 'react-router-dom';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Alert, Button, Input } from 'antd';
+import {
+  CheckCircleOutlined,
+  CloseOutlined,
+  DeleteOutlined,
+  ExperimentOutlined,
+  PaperClipOutlined,
+  SendOutlined,
+} from '@ant-design/icons';
 import type { ModelCapabilities, ModelInfo } from '@/types/model';
 import { LLMSource } from '@/types/model';
 import http from '@/utils/http';
 import { MediaGeneration } from '@/components/media-generation';
 import { mediaAccept } from '@/components/agent-media';
+import styles from '../../model-workspace.module.scss';
+
+const CAPABILITY_LABELS = [
+  ['textOutput', '文本输出'],
+  ['reasoning', '深度思考'],
+  ['imageInput', '图片输入'],
+  ['audioInput', '音频输入'],
+] as const;
+
+const CAPABILITY_STATUS_TEXT = {
+  supported: '支持',
+  unsupported: '不支持',
+  unknown: '待验证',
+} as const;
 
 export default function ModelTrial({ model }: { model: ModelInfo }) {
   const [input, setInput] = useState('');
@@ -15,8 +37,10 @@ export default function ModelTrial({ model }: { model: ModelInfo }) {
   >([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [dragging, setDragging] = useState(false);
   const [capabilities, setCapabilities] = useState(model.capabilities);
   const [verified, setVerified] = useState(Boolean(model.verifiedAt));
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const purpose = model.operation || 'chat';
   const catalog = model.llmSource === LLMSource.OFFICIAL;
   const fileCapability = (file: File) =>
@@ -41,7 +65,8 @@ export default function ModelTrial({ model }: { model: ModelInfo }) {
     setError('');
   };
   const test = async () => {
-    if (busy || !input.trim() || unsupported || catalog) return;
+    if (busy || !input.trim() || unsupported || catalog || !model.enabled)
+      return;
     const text = input.trim();
     const current = [...turns.slice(-5), { text, files, answer: '' }];
     const size = current
@@ -88,86 +113,151 @@ export default function ModelTrial({ model }: { model: ModelInfo }) {
       setBusy(false);
     }
   };
+
   return (
-    <section
-      className="flex flex-col gap-3 rounded-xl bg-white p-5"
-      aria-label="模型试用"
-    >
-      <h2 className="text-base font-semibold">模型试用</h2>
+    <section className={styles.detailCard} aria-label="模型试用">
+      <div className={styles.detailCardHeader}>
+        <div className={styles.detailCardTitleGroup}>
+          <ExperimentOutlined className={styles.detailCardIcon} />
+          <h2>模型试用</h2>
+          {purpose !== 'chat' && (
+            <span
+              className={
+                verified ? styles.statusPillSuccess : styles.statusPillNeutral
+              }
+            >
+              {verified && <CheckCircleOutlined />}
+              {verified ? '已验证生成' : '首次生成后标记已验证'}
+            </span>
+          )}
+        </div>
+        {purpose === 'chat' && turns.length > 0 && (
+          <Button
+            size="small"
+            icon={<DeleteOutlined />}
+            disabled={busy}
+            onClick={() => setTurns([])}
+          >
+            清空记录
+          </Button>
+        )}
+      </div>
+
+      {!catalog && !model.enabled && (
+        <Alert
+          className={styles.inlineNotice}
+          type="warning"
+          showIcon
+          message="该模型当前未启用，请在模型列表启用后再进行在线试用。"
+        />
+      )}
+
       {purpose !== 'chat' ? (
-        <>
-          <p>
-            {verified ? '已验证生成' : '已保存，首次成功生成后标记为已验证。'}
-          </p>
-          <MediaGeneration
-            operation={purpose}
-            modelId={model.modelId}
-            disabled={!model.enabled}
-            onVerified={setVerified}
-          />
-        </>
+        <MediaGeneration
+          operation={purpose}
+          modelId={model.modelId}
+          disabled={!model.enabled}
+          onVerified={setVerified}
+        />
       ) : (
-        <>
-          <div className="flex flex-wrap gap-x-4 text-sm">
-            {(
-              [
-                ['textOutput', '文本输出'],
-                ['reasoning', '思考'],
-                ['imageInput', '图片输入'],
-                ['audioInput', '音频输入'],
-              ] as const
-            ).map(([key, label]) => (
-              <span key={key}>
-                {label} ·{' '}
-                {
-                  {
-                    supported: '支持',
-                    unsupported: '不支持',
-                    unknown: '待验证',
-                  }[capabilities?.[key] || 'unknown']
-                }
-              </span>
-            ))}
+        <div className={styles.trialBody}>
+          <div className={styles.capabilityGrid}>
+            {CAPABILITY_LABELS.map(([key, label]) => {
+              const state = capabilities?.[key] || 'unknown';
+              const toneClass =
+                state === 'supported'
+                  ? styles.capabilitySupported
+                  : state === 'unsupported'
+                    ? styles.capabilityUnsupported
+                    : styles.capabilityUnknown;
+              return (
+                <span
+                  key={key}
+                  className={`${styles.capabilityPill} ${toneClass}`}
+                >
+                  <span className={styles.capabilityDot} aria-hidden="true" />
+                  <span>{label}</span>
+                  <span className={styles.capabilityState}>
+                    {CAPABILITY_STATUS_TEXT[state]}
+                  </span>
+                </span>
+              );
+            })}
           </div>
+
           {catalog ? (
-            <p>
-              使用自己的模型连接即可试用。{' '}
-              <Link to="/management/model/personalModel">添加模型连接</Link>
-            </p>
+            <div className={styles.catalogBanner}>
+              <p>使用自己的模型连接即可在线对话与多模态能力验证。</p>
+              <Link to="/management/model/personalModel">
+                <Button type="primary" size="small">
+                  添加模型连接
+                </Button>
+              </Link>
+            </div>
           ) : (
             <>
-              {turns.length > 0 && (
-                <div aria-live="polite" className="flex flex-col gap-3">
-                  {turns.map((turn, index) => (
-                    <div key={index}>
-                      <p>
-                        <strong>你</strong> · {turn.text}
-                      </p>
-                      {turn.files.map((file, index) => (
-                        <span className="mr-2 text-sm" key={index}>
-                          {file.name}
-                        </span>
-                      ))}
-                      <p className="whitespace-pre-wrap">{turn.answer}</p>
-                    </div>
-                  ))}
-                  <Button
-                    size="small"
-                    className="self-start"
-                    disabled={busy}
-                    onClick={() => setTurns([])}
-                  >
-                    清空试用记录
-                  </Button>
-                </div>
-              )}
               <div
-                className="flex flex-col gap-3"
+                aria-live="polite"
+                className={
+                  turns.length > 0 ? styles.chatFeed : styles.chatFeedEmpty
+                }
+              >
+                {turns.length === 0 ? (
+                  <p>
+                    输入消息开始测试模型响应，支持拖拽或粘贴图片与音频附件。
+                  </p>
+                ) : (
+                  turns.map((turn, index) => (
+                    <div key={index} className={styles.chatTurn}>
+                      <div className={styles.chatUserRow}>
+                        <div className={styles.chatUserBubble}>
+                          {turn.files.length > 0 && (
+                            <div className={styles.chatTurnFiles}>
+                              {turn.files.map((file, fileIndex) => (
+                                <span
+                                  className={styles.chatFileBadge}
+                                  key={fileIndex}
+                                >
+                                  <PaperClipOutlined />
+                                  {file.name}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          <p className={styles.chatTurnText}>{turn.text}</p>
+                        </div>
+                      </div>
+                      <div className={styles.chatAssistantRow}>
+                        <div className={styles.chatAssistantBubble}>
+                          <p className={styles.chatTurnText}>{turn.answer}</p>
+                        </div>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div
+                className={`${styles.chatComposer} ${
+                  dragging ? styles.chatComposerDragging : ''
+                }`}
                 onDragOver={event => {
-                  if (event.dataTransfer.types.includes('Files'))
+                  if (event.dataTransfer.types.includes('Files')) {
                     event.preventDefault();
+                    setDragging(true);
+                  }
+                }}
+                onDragLeave={event => {
+                  if (
+                    !event.currentTarget.contains(
+                      event.relatedTarget as Node | null
+                    )
+                  ) {
+                    setDragging(false);
+                  }
                 }}
                 onDrop={event => {
+                  setDragging(false);
                   if (event.dataTransfer.files.length) {
                     event.preventDefault();
                     attach(event.dataTransfer.files);
@@ -180,69 +270,103 @@ export default function ModelTrial({ model }: { model: ModelInfo }) {
                   }
                 }}
               >
-                <label>
-                  试用消息
-                  <Input.TextArea
-                    rows={2}
-                    value={input}
-                    maxLength={16000}
-                    disabled={busy}
-                    onChange={e => setInput(e.target.value)}
-                  />
-                </label>
-                <label>
-                  图片或音频（选填）{' '}
-                  <input
-                    type="file"
-                    multiple
-                    accept={mediaAccept}
-                    disabled={busy}
-                    onChange={e => {
-                      attach(e.target.files);
-                      e.target.value = '';
-                    }}
-                  />
-                </label>
-                {files.map((file, index) => (
-                  <div key={index}>
-                    {file.name}{' '}
+                {files.length > 0 && (
+                  <div className={styles.attachmentChips}>
+                    {files.map((file, index) => (
+                      <span key={index} className={styles.attachmentChip}>
+                        <PaperClipOutlined />
+                        <span className={styles.attachmentName}>
+                          {file.name}
+                        </span>
+                        <button
+                          type="button"
+                          className={styles.attachmentRemove}
+                          disabled={busy}
+                          aria-label={`移除 ${file.name}`}
+                          onClick={() =>
+                            setFiles(current =>
+                              current.filter((_, i) => i !== index)
+                            )
+                          }
+                        >
+                          <CloseOutlined />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <Input.TextArea
+                  rows={3}
+                  value={input}
+                  maxLength={16000}
+                  disabled={busy}
+                  variant="borderless"
+                  placeholder="输入试用消息，支持粘贴或拖拽图片、音频文件…"
+                  onChange={e => setInput(e.target.value)}
+                  onPressEnter={e => {
+                    if (
+                      !e.shiftKey &&
+                      !e.nativeEvent.isComposing &&
+                      model.enabled
+                    ) {
+                      e.preventDefault();
+                      void test();
+                    }
+                  }}
+                />
+
+                <div className={styles.chatComposerFooter}>
+                  <div className={styles.chatComposerLeft}>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      multiple
+                      accept={mediaAccept}
+                      disabled={busy}
+                      className="hidden"
+                      onChange={e => {
+                        attach(e.target.files);
+                        e.target.value = '';
+                      }}
+                    />
                     <Button
                       size="small"
+                      icon={<PaperClipOutlined />}
                       disabled={busy}
-                      aria-label={`移除 ${file.name}`}
-                      onClick={() =>
-                        setFiles(current =>
-                          current.filter((_, i) => i !== index)
-                        )
-                      }
+                      onClick={() => fileInputRef.current?.click()}
                     >
-                      移除
+                      添加图片或音频
                     </Button>
+                    <span className={styles.composerHint}>
+                      支持 JPEG / PNG / WAV / MP3
+                    </span>
                   </div>
-                ))}
+                  <Button
+                    type="primary"
+                    icon={<SendOutlined />}
+                    loading={busy}
+                    disabled={
+                      Boolean(unsupported) || !input.trim() || !model.enabled
+                    }
+                    onClick={() => void test()}
+                  >
+                    发送试用消息
+                  </Button>
+                </div>
               </div>
+
               {files.some(file => fileCapability(file) !== 'supported') && (
-                <p role="status">
+                <p role="status" className={styles.capabilityWarning}>
                   {unsupported
                     ? '当前模型不支持此附件格式，请更换附件。'
                     : '该输入能力尚待验证，发送样例后可查看结果。'}
                 </p>
               )}
-              <Button
-                className="self-start"
-                type="primary"
-                loading={busy}
-                disabled={
-                  Boolean(unsupported) || !input.trim() || !model.enabled
-                }
-                onClick={() => void test()}
-              >
-                发送试用消息
-              </Button>
               {error && <Alert type="error" showIcon message={error} />}
             </>
           )}
-        </>
+        </div>
       )}
     </section>
   );

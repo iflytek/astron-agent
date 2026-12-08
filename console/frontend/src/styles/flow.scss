@@ -1092,3 +1092,81 @@
     background: #dfe6f1;
   }
 }
+
+.flow-upload-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+
+  .attachment-strip--draft {
+    padding: 2px 2px;
+  }
+
+  .attachment-image .attachment-thumbnail.ant-btn {
+    width: 56px;
+    height: 56px;
+    border-radius: 8px;
+  }
+}
+
+.flow-upload-compact {
+  display: block;
+
+  .ant-upload-drag {
+    border: 1px dashed #cfd9ea !important;
+    border-radius: 10px !important;
+    background: #f8faff !important;
+    transition: border-color 150ms ease, background-color 150ms ease;
+
+    &:hover:not(.ant-upload-disabled) {
+      border-color: #315ff4 !important;
+      background: #f2f6ff !important;
+    }
+  }
+
+  .ant-upload-btn {
+    padding: 9px 12px !important;
+  }
+
+  .flow-upload-compact-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 22px;
+  }
+
+  .flow-upload-compact-main {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    color: #18243d;
+    font-size: 13px;
+    font-weight: 500;
+  }
+
+  .flow-upload-compact-icon {
+    color: #315ff4;
+    font-size: 15px;
+    flex-shrink: 0;
+  }
+
+  .flow-upload-compact-label {
+    white-space: nowrap;
+  }
+
+  .flow-upload-compact-hint {
+    color: #607089;
+    font-size: 11px;
+    line-height: 16px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 55%;
+
+    &.is-error {
+      color: #c93545;
+    }
+  }
+}

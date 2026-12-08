@@ -129,13 +129,20 @@ const MessageAsk = ({
   chat,
   renderInputElement,
 }: Pick<ChatContext, 'chat' | 'renderInputElement'>): React.ReactElement => {
+  const orderedInputs = [...(chat?.inputs || [])].sort((a, b) => {
+    const aIsFile = Boolean(a?.fileType);
+    const bIsFile = Boolean(b?.fileType);
+    if (aIsFile === bIsFile) return 0;
+    return aIsFile ? -1 : 1;
+  });
+
   return (
     <div className="workflow-chat-ask" key={chat.id}>
       <div className="flex items-center gap-4">
         <img src={icons.chatUser} className="w-9 h-9" alt="" />
       </div>
-      <div className="workflow-chat-ask-bubble w-fit min-w-[50px] p-3 flex flex-col gap-2.5 rounded-xl overflow-hidden">
-        {chat?.inputs?.map((input, index) => (
+      <div className="workflow-chat-ask-bubble w-fit min-w-[50px] flex flex-col gap-2.5 overflow-hidden">
+        {orderedInputs.map((input, index) => (
           <div key={index}>
             {renderInputElement(chat as ChatListItemExtended, input)}
           </div>
@@ -864,18 +871,28 @@ const useChatContent = ({
 
   const renderInputElement = useMemoizedFn(
     (chat: ChatListItemExtended, input: StartNodeType): React.ReactElement => {
-      const inputName = chat?.inputs?.length && chat.inputs.length > 1 && (
-        <div className="workflow-chat-input-name inline-block">
-          {input?.name}
-        </div>
-      );
+      const allInputs = chat?.inputs || [];
+      const textInputs = allInputs.filter(item => !item?.fileType);
+      const isPrimaryUserText =
+        !input.fileType &&
+        input?.name === 'AGENT_USER_INPUT' &&
+        textInputs.length === 1;
+      const showLabel = allInputs.length > 1 && !isPrimaryUserText;
+
       if (input.fileType) {
         const files = Array.isArray(input.default)
           ? input.default
           : [input.default];
         return (
-          <div>
-            {inputName}
+          <div className="workflow-chat-input-media-group">
+            {showLabel && (
+              <span
+                className="workflow-chat-input-pill"
+                title={input?.name || ''}
+              >
+                {input?.name}
+              </span>
+            )}
             <div className="attachment-strip">
               {files.map((file, index) => (
                 <WorkflowMedia key={index} value={file} preview>
@@ -898,18 +915,22 @@ const useChatContent = ({
           </div>
         );
       }
+
       return (
-        <div className="flex items-start gap-2.5">
-          {inputName}
-          <div className="workflow-chat-user-content inline-block flex-1 overflow-hidden min-h-[29px]">
+        <div className="workflow-chat-input-text-group">
+          {showLabel && (
+            <span
+              className="workflow-chat-input-pill"
+              title={input?.name || ''}
+            >
+              {input?.name}
+            </span>
+          )}
+          <div className="workflow-chat-user-content">
             {typeof input?.default === 'string' ? (
               <MarkdownRender content={input?.default} isSending={false} />
             ) : (
-              <div
-                style={{
-                  lineHeight: '29px',
-                }}
-              >{`${input?.default}`}</div>
+              <div>{`${input?.default}`}</div>
             )}
           </div>
         </div>

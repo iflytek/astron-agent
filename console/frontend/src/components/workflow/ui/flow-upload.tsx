@@ -3,12 +3,12 @@ import http from '@/utils/http';
 import useSpaceStore from '@/store/space-store';
 import type { UploadPolicy } from '../types/drawer/chat-debugger';
 import { Upload, message, type UploadProps } from 'antd';
+import { CloudUploadOutlined } from '@ant-design/icons';
 import useFlowsManager from '@/components/workflow/store/use-flows-manager';
 import { v4 as uuid } from 'uuid';
 import { getFixedUrl, getCsrfToken } from '@/components/workflow/utils';
 
 const { Dragger } = Upload;
-import uploadAct from '@/assets/imgs/knowledge/icon_zhishi_upload_act.png';
 
 interface FlowUploadProps {
   multiple?: boolean;
@@ -160,18 +160,33 @@ const FlowUpload: React.FC<FlowUploadProps> = ({
     disabled: unavailable,
   };
 
+  const compactHint =
+    policy?.error ||
+    (!uploadFile && !canvasPolicy
+      ? '读取格式中…'
+      : `${extensions.slice(0, 4).join('/')}${
+          extensions.length > 4 ? '…' : ''
+        } · ≤${limit}MiB`);
+
   return (
-    <Dragger {...fileProps} className="icon-upload">
-      <div className="flex flex-col justify-center items-center gap-2">
-        <img src={uploadAct} className="w-8 h-8" alt="" />
-        <div className="font-medium mt-6">
-          拖拽文件至此，或者<span className="text-[#6356EA]">选择文件</span>
-        </div>
-        <span className="text-desc mt-2">
-          {policy?.error ||
-            (!uploadFile && !canvasPolicy
-              ? '正在读取输入格式…'
-              : `支持 ${extensions.join('、')}，最多 ${limit} MiB`)}
+    <Dragger {...fileProps} className="flow-upload-compact">
+      <div className="flow-upload-compact-row">
+        <span className="flow-upload-compact-main">
+          <CloudUploadOutlined className="flow-upload-compact-icon" />
+          <span className="flow-upload-compact-label">拖拽或点击上传</span>
+        </span>
+        <span
+          className={`flow-upload-compact-hint${
+            policy?.error ? ' is-error' : ''
+          }`}
+          title={
+            policy?.error ||
+            (extensions.length
+              ? `支持 ${extensions.join('、')}，最多 ${limit} MiB`
+              : undefined)
+          }
+        >
+          {compactHint}
         </span>
       </div>
     </Dragger>

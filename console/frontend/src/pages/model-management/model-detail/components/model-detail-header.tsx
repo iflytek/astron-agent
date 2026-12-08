@@ -20,8 +20,10 @@ const ModelDetailHeader: React.FC<ModelDetailHeaderProps> = ({
   const { t } = useTranslation();
   const navigate = useNavigate();
   return (
-    <header>
+    <header className={styles.detailTopBar}>
       <Button
+        type="text"
+        className={styles.detailBackBtn}
         icon={<ArrowLeftOutlined />}
         onClick={() => navigate('/management/model/personalModel')}
       >

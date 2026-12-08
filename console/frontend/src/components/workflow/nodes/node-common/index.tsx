@@ -71,27 +71,67 @@ export const Inputs = memo(
       size: 'xs' | 'base';
     }): React.ReactElement => {
       const hasError = item?.nameErrMsg || item?.schema?.value?.contentErrMsg;
+      const mediaKind =
+        item?.fileType === 'image' ||
+        (item as { customParameterType?: string })?.customParameterType ===
+          'image_understanding' ||
+        item?.name === 'SYSTEM_IMAGE'
+          ? 'image'
+          : item?.fileType === 'audio' ||
+              (item as { customParameterType?: string })
+                ?.customParameterType === 'audio_input' ||
+              item?.name === 'SYSTEM_AUDIO'
+            ? 'audio'
+            : null;
 
-      const containerStyle = {
-        backgroundColor: hasError ? '#F0AE784D' : '#F2F5FE',
-        color: hasError ? '#ff7300' : '',
-      };
+      const containerStyle: React.CSSProperties = hasError
+        ? {
+            backgroundColor: '#fff5f5',
+            border: '1px solid #f5b4b8',
+            color: '#c93545',
+          }
+        : mediaKind === 'image'
+          ? {
+              backgroundColor: '#eef3ff',
+              border: '1px solid #d5e2ff',
+              color: '#1f42b6',
+            }
+          : mediaKind === 'audio'
+            ? {
+                backgroundColor: '#e8f7f1',
+                border: '1px solid #c4ebd9',
+                color: '#156643',
+              }
+            : {
+                backgroundColor: '#f2f5fe',
+                border: '1px solid transparent',
+                color: '#18243d',
+              };
 
-      const labelStyle = {
-        color: hasError ? '#f4c69e' : '#7F7F7F',
+      const labelStyle: React.CSSProperties = {
+        color: hasError
+          ? '#c93545'
+          : mediaKind === 'image'
+            ? '#315ff4'
+            : mediaKind === 'audio'
+              ? '#19714a'
+              : '#607089',
+        display: 'inline-flex',
+        alignItems: 'center',
       };
 
       const displayName = item?.name?.trim()
         ? item?.name
         : t('workflow.nodes.common.undefined');
+      const typeIcon = useFlowTypeRender(item);
 
       return (
         <div
           key={item?.id}
-          className={`flex items-center gap-0.5 px-1 py-0.5 rounded text-${size} font-medium`}
+          className={`flex items-center gap-1 px-1.5 py-0.5 rounded-md text-${size} font-medium`}
           style={containerStyle}
         >
-          <span style={labelStyle}>{useFlowTypeRender(item)}</span>
+          {typeIcon && <span style={labelStyle}>{typeIcon}</span>}
           <span className="whitespace-nowrap">{displayName}</span>
         </div>
       );
@@ -661,49 +701,55 @@ const renderFileUpload = (
     params.schema?.type || params.type || ''
   );
   const configuredMaxSize = getMaxSize(params.fileType);
+  const uploadedFiles = Array.isArray(params.default)
+    ? params.default.filter(isUploadFileItem)
+    : [];
+  const showDropzone = multiple || uploadedFiles.length === 0;
+
   return (
-    <>
-      <FlowUpload
-        {...{
-          multiple,
-          field: params.name,
-          nodeId,
-          publicPolicy: params.uploadPolicy,
-          removeFile: fileId => handleDeleteFile(index, fileId),
-          uploadType: generateUploadType(params.fileType ?? ''),
-          uploadComplete: (event, fileId) =>
-            uploadComplete(event, index, fileId),
-          handleFileUpload: (file, fileId) =>
-            handleFileUpload(file, index, multiple, fileId),
-          uploadFile: uploadFile
-            ? (file, fileId) => uploadFile(file, params.name, index, fileId)
-            : undefined,
-          disabled,
-          maxSize: uploadFile
-            ? Math.min(configuredMaxSize, 19)
-            : configuredMaxSize,
-        }}
-      />
-      <div className="attachment-strip attachment-strip--draft">
-        {(Array.isArray(params.default)
-          ? params.default.filter(isUploadFileItem)
-          : []
-        ).map(file => (
-          <AgentMedia
-            key={file.id}
-            file={{
-              id: file.id,
-              name: file.name,
-              size: file.size,
-              contentType: file.localFile?.type,
-            }}
-            localFile={file.localFile}
-            uploading={file.loading}
-            onRemove={() => handleDeleteFile(index, file.id)}
-          />
-        ))}
+    <div className="flow-upload-field">
+      <div hidden={!showDropzone}>
+        <FlowUpload
+          {...{
+            multiple,
+            field: params.name,
+            nodeId,
+            publicPolicy: params.uploadPolicy,
+            removeFile: fileId => handleDeleteFile(index, fileId),
+            uploadType: generateUploadType(params.fileType ?? ''),
+            uploadComplete: (event, fileId) =>
+              uploadComplete(event, index, fileId),
+            handleFileUpload: (file, fileId) =>
+              handleFileUpload(file, index, multiple, fileId),
+            uploadFile: uploadFile
+              ? (file, fileId) => uploadFile(file, params.name, index, fileId)
+              : undefined,
+            disabled,
+            maxSize: uploadFile
+              ? Math.min(configuredMaxSize, 19)
+              : configuredMaxSize,
+          }}
+        />
       </div>
-    </>
+      {uploadedFiles.length > 0 && (
+        <div className="attachment-strip attachment-strip--draft">
+          {uploadedFiles.map(file => (
+            <AgentMedia
+              key={file.id}
+              file={{
+                id: file.id,
+                name: file.name,
+                size: file.size,
+                contentType: file.localFile?.type,
+              }}
+              localFile={file.localFile}
+              uploading={file.loading}
+              onRemove={() => handleDeleteFile(index, file.id)}
+            />
+          ))}
+        </div>
+      )}
+    </div>
   );
 };
 

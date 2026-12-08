@@ -39,11 +39,6 @@ const formatDate = (d: Date): string => {
   return `${y}-${m}-${day}`;
 };
 
-const checkNameConventions = (string: string): boolean => {
-  const regex = /^[a-zA-Z0-9_-]+$/;
-  return regex.test(string);
-};
-
 const maskKey = (key = ''): string =>
   key.length <= 8
     ? key.replace(/./g, '*') // 太短直接全打码
@@ -152,9 +147,11 @@ function index(): React.JSX.Element {
     return tags.filter((v, i, arr) => arr.indexOf(v) === i);
   }, [modelDetail, model]);
 
+  const isCustomModel = modelDetail?.llmSource === LLMSource.CUSTOM;
+
   return (
-    <div className={styles.page}>
-      <div className={styles.inner}>
+    <div className={`${styles.page} ${styles.detailPage}`}>
+      <div className={styles.detailInner}>
         <ModelDetailHeader
           modelDetail={modelDetail}
           closed={closed}
@@ -162,7 +159,9 @@ function index(): React.JSX.Element {
           formatDate={formatDate}
         />
         {loading ? (
-          <Skeleton active paragraph={{ rows: 8 }} />
+          <div className={styles.detailCard}>
+            <Skeleton active paragraph={{ rows: 8 }} />
+          </div>
         ) : error ? (
           <Alert
             className={styles.feedback}
@@ -187,20 +186,25 @@ function index(): React.JSX.Element {
               llmSource={llmSource}
             />
 
-            {modelDetail && (
-              <ModelTrial
-                key={`${modelDetail.llmSource}:${modelDetail.modelId}`}
-                model={modelDetail}
+            <div
+              className={
+                isCustomModel
+                  ? styles.detailWorkspaceGrid
+                  : styles.detailWorkspaceSingle
+              }
+            >
+              {modelDetail && (
+                <ModelTrial
+                  key={`${modelDetail.llmSource}:${modelDetail.modelId}`}
+                  model={modelDetail}
+                />
+              )}
+              <ModelConfigSection
+                modelDetail={modelDetail}
+                modelParams={modelParams}
+                maskKey={maskKey}
               />
-            )}
-            <ModelConfigSection
-              modelDetail={modelDetail}
-              llmSource={llmSource}
-              modelParams={modelParams}
-              setModelParams={setModelParams}
-              checkNameConventions={checkNameConventions}
-              maskKey={maskKey}
-            />
+            </div>
           </div>
         )}
       </div>

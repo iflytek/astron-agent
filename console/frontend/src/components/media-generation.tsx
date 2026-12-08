@@ -9,6 +9,19 @@ import useSpaceStore from '@/store/space-store';
 import useUserStore from '@/store/user-store';
 import { AgentMedia } from './agent-media';
 
+const IMAGE_SIZE_PRESETS = [
+  { label: '默认', value: '' },
+  { label: '1024x1024', value: '1024x1024' },
+  { label: '1024x1792', value: '1024x1792' },
+  { label: '1792x1024', value: '1792x1024' },
+  { label: '2048x2048', value: '2048x2048' },
+] as const;
+
+const SPEECH_FORMATS = [
+  { label: 'MP3', value: 'mp3' },
+  { label: 'WAV', value: 'wav' },
+] as const;
+
 interface GenerationResult {
   status:
     | 'completed'
@@ -209,82 +222,157 @@ function GenerationForm({
 
   return (
     <form
-      className="flex flex-col gap-4"
+      className="flex flex-col gap-5"
       onSubmit={event => {
         event.preventDefault();
         void generate();
       }}
     >
-      <label className="flex flex-col gap-2">
-        {image ? '图片描述' : '朗读文本'}
+      <label className="flex flex-col gap-2 text-sm font-medium text-[#18243d]">
+        <span>{image ? '图片描述' : '朗读文本'}</span>
         <Input.TextArea
           value={input}
           disabled={busy}
           maxLength={16000}
           rows={4}
+          className="rounded-xl"
           placeholder={
             image ? '描述画面中的主体、风格和细节' : '输入希望合成为语音的文字'
           }
           onChange={event => setInput(event.target.value)}
         />
       </label>
-      <div className="flex flex-wrap items-end gap-4">
-        <label className="flex flex-col gap-2">
-          {image ? '尺寸（选填）' : '音色（选填）'}
-          <Input
-            value={option}
-            disabled={busy}
-            placeholder={image ? '例如 1024x1024' : '例如 alloy'}
-            onChange={event => setOption(event.target.value)}
-          />
-        </label>
-        {!image && (
-          <label className="flex flex-col gap-2">
-            音频格式
-            <select
-              value={format}
-              disabled={busy}
-              onChange={event => setFormat(event.target.value)}
-            >
-              <option value="mp3">MP3</option>
-              <option value="wav">WAV</option>
-            </select>
-          </label>
-        )}
-      </div>
-      <div className="flex flex-wrap items-center gap-3">
-        <Button
-          type={paused ? 'default' : 'primary'}
-          htmlType="submit"
-          loading={busy}
-          disabled={disabled || !input.trim()}
-        >
-          {paused || result?.status === 'unknown'
-            ? '重新生成（可能再次计费）'
-            : image
-              ? '生成图片'
-              : '合成语音'}
-        </Button>
-        {busy && (
-          <Button
-            htmlType="button"
-            onClick={() => {
-              pause(
-                '已停止等待。服务可能仍在生成，可继续等待本次结果。',
-                false
+
+      {image ? (
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {IMAGE_SIZE_PRESETS.map(preset => {
+              const active = option.trim() === preset.value;
+              return (
+                <button
+                  key={preset.label}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setOption(preset.value)}
+                  className={`h-8 rounded-full border px-3.5 text-xs font-medium transition-colors ${
+                    active
+                      ? 'border-[#315ff4] bg-[#315ff4] text-white'
+                      : 'border-[#dfe6f1] bg-[#f7f9fd] text-[#4e5f7a] hover:border-[#8aa5f5] hover:text-[#18243d]'
+                  }`}
+                >
+                  {preset.label}
+                </button>
               );
-            }}
-          >
-            停止等待
-          </Button>
-        )}
-        {paused && (
-          <Button type="primary" htmlType="button" onClick={resume}>
-            继续等待
-          </Button>
-        )}
-        {feedback && <span role="status">{feedback}</span>}
-      </div>
+            })}
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="min-w-[220px] flex-1">
+              <span className="sr-only">尺寸（选填）</span>
+              <Input
+                value={option}
+                disabled={busy}
+                aria-label="尺寸（选填）"
+                placeholder="自定义尺寸（选填，例如 1024x1024）"
+                onChange={event => setOption(event.target.value)}
+              />
+            </label>
+            <Button
+              type={paused ? 'default' : 'primary'}
+              htmlType="submit"
+              loading={busy}
+              disabled={disabled || !input.trim()}
+            >
+              {paused || result?.status === 'unknown'
+                ? '重新生成（可能再次计费）'
+                : '生成图片'}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <label className="flex flex-col gap-1.5 text-sm font-medium text-[#18243d]">
+              <span>音色（选填）</span>
+              <Input
+                value={option}
+                disabled={busy}
+                placeholder="例如 alloy"
+                onChange={event => setOption(event.target.value)}
+              />
+            </label>
+            <div className="flex flex-col gap-1.5 text-sm font-medium text-[#18243d]">
+              <span>音频格式</span>
+              <div
+                className="inline-flex h-8 w-fit items-center rounded-lg border border-[#dfe6f1] bg-[#f7f9fd] p-0.5"
+                role="radiogroup"
+                aria-label="音频格式"
+              >
+                {SPEECH_FORMATS.map(item => {
+                  const active = format === item.value;
+                  return (
+                    <button
+                      key={item.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={busy}
+                      onClick={() => setFormat(item.value)}
+                      className={`h-7 rounded-md px-4 text-xs font-semibold transition-colors ${
+                        active
+                          ? 'bg-[#315ff4] text-white shadow-sm'
+                          : 'bg-transparent text-[#607089] hover:text-[#18243d]'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              type={paused ? 'default' : 'primary'}
+              htmlType="submit"
+              loading={busy}
+              disabled={disabled || !input.trim()}
+            >
+              {paused || result?.status === 'unknown'
+                ? '重新生成（可能再次计费）'
+                : '合成语音'}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {(busy || paused || feedback) && (
+        <div className="flex flex-wrap items-center gap-3">
+          {busy && (
+            <Button
+              htmlType="button"
+              onClick={() => {
+                pause(
+                  '已停止等待。服务可能仍在生成，可继续等待本次结果。',
+                  false
+                );
+              }}
+            >
+              停止等待
+            </Button>
+          )}
+          {paused && (
+            <Button type="primary" htmlType="button" onClick={resume}>
+              继续等待
+            </Button>
+          )}
+          {feedback && (
+            <span role="status" className="text-xs text-[#607089]">
+              {feedback}
+            </span>
+          )}
+        </div>
+      )}
+
       {result && result.status !== 'completed' && (
         <Alert
           type={result.status === 'unknown' ? 'warning' : 'error'}
@@ -292,9 +380,19 @@ function GenerationForm({
           message={result.message || '生成失败，请检查模型设置后重试。'}
         />
       )}
-      {result?.files.map(file => (
-        <AgentMedia key={file.id} file={file} preview />
-      ))}
+
+      {Boolean(result?.files.length) && (
+        <div className="flex flex-col gap-3 rounded-xl border border-[#dfe6f1] bg-[#f7f9fd] p-4">
+          <div className="text-xs font-semibold text-[#607089]">
+            {image ? '生成结果预览' : '语音合成结果'}
+          </div>
+          <div className="flex flex-wrap gap-3">
+            {result?.files.map(file => (
+              <AgentMedia key={file.id} file={file} preview />
+            ))}
+          </div>
+        </div>
+      )}
     </form>
   );
 }
