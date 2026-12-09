@@ -54,9 +54,16 @@ export async function getAllModels(
 }
 
 export async function getModelDetail(
-  params: ModelDetailParams
+  params: ModelDetailParams,
+  options?: {
+    signal?: AbortSignal;
+    suppressErrorToast?: boolean;
+  }
 ): Promise<ModelInfo> {
-  return await http.get('/api/model/detail', { params });
+  return await http.get('/api/model/detail', {
+    params,
+    ...options,
+  });
 }
 
 export function revealModelCredential(

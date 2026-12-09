@@ -100,8 +100,8 @@ const translation = {
   // Success messages
   modelEnableSuccess: 'Model enabled successfully',
   modelDisableSuccess: 'Model disabled successfully',
-  modelCreateSuccess: 'Model created successfully',
-  modelUpdateSuccess: 'Model updated successfully',
+  modelCreateSuccess: 'Model configuration saved',
+  modelUpdateSuccess: 'Model configuration saved',
   modelDeleteSuccess: 'Model deleted successfully',
   // Error messages
   modelEnableFailed: 'Failed to enable model',
@@ -130,7 +130,43 @@ const translation = {
   image: 'Image generation',
   speech: 'Text to speech',
   saveModel: 'Save model',
-  verifyAndSave: 'Verify and save',
+  statusEnabled: 'Enabled',
+  statusDisabled: 'Disabled',
+  trialTitle: 'Model Trial',
+  trialClearHistory: 'Clear history',
+  trialModelDisabled:
+    'This model is disabled. Enable it in the model list to run a trial.',
+  trialCatalogHint: 'Add your own model connection to try this model.',
+  trialAddConnection: 'Add model connection',
+  trialPlaceholder:
+    'Enter a trial message, or paste/drop image or audio files…',
+  trialAttachMedia: 'Attach image or audio',
+  trialAttachmentLimits: 'JPEG / PNG / WAV / MP3, up to 10 files / 19 MiB',
+  trialRemoveAttachment: 'Remove {{name}}',
+  trialSend: 'Send',
+  trialInvalidFileType: 'Select JPEG, PNG, WAV, or MP3 files',
+  trialTooManyFiles: 'Up to 10 files per message',
+  trialFileSizeLimit:
+    'Total attachments exceed 19 MiB. Remove files or clear the trial history.',
+  trialUnsupportedImage:
+    'This model does not support image input. Remove the image attachment to continue.',
+  trialUnsupportedAudio:
+    'This model does not support audio input. Remove the audio attachment to continue.',
+  trialUnsupportedMedia:
+    'This model does not support image or audio input. Remove those attachments to continue.',
+  trialUnsupportedHistoryImage:
+    'This model does not support image input. Trial history contains image attachments; clear history to continue.',
+  trialUnsupportedHistoryAudio:
+    'This model does not support audio input. Trial history contains audio attachments; clear history to continue.',
+  trialUnsupportedHistoryMedia:
+    'This model does not support image or audio input. Trial history contains unsupported attachments; clear history to continue.',
+  trialUnsupportedDraftAndHistoryImage:
+    'This model does not support image input. Both the draft and trial history contain image attachments; remove draft image attachments and clear history to continue.',
+  trialUnsupportedDraftAndHistoryAudio:
+    'This model does not support audio input. Both the draft and trial history contain audio attachments; remove draft audio attachments and clear history to continue.',
+  trialUnsupportedDraftAndHistoryMedia:
+    'This model does not support image or audio input. Both the draft and trial history contain unsupported attachments; remove unsupported draft attachments and clear history to continue.',
+  trialFailed: 'Trial failed',
   enterServiceKey: 'Enter the API key for this service',
   providerLabel: 'Provider',
   providerFilter: 'Provider',

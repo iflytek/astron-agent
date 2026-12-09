@@ -101,18 +101,20 @@ const SpaceCard: React.FC<SpaceCardProps> = ({
           )}
         </div>
 
-        <Tooltip
-          title={space.description}
-          placement="bottom"
-          getPopupContainer={() => document.body}
-          overlayStyle={{
-            maxWidth: `${calculateTooltipWidth(space.description)}px`,
-            lineHeight: '24px',
-            overflow: 'auto',
-          }}
-        >
-          <p className={styles.spaceDescription}>{space.description}</p>
-        </Tooltip>
+        {space.description?.trim() && (
+          <Tooltip
+            title={space.description}
+            placement="bottom"
+            getPopupContainer={() => document.body}
+            overlayStyle={{
+              maxWidth: `${calculateTooltipWidth(space.description)}px`,
+              lineHeight: '24px',
+              overflow: 'auto',
+            }}
+          >
+            <p className={styles.spaceDescription}>{space.description}</p>
+          </Tooltip>
+        )}
       </div>
 
       <div className={styles.cardFooter}>

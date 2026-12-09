@@ -239,18 +239,11 @@ function SandboxConfigModal({
             <div id="sandbox-enabled-label" className={styles.enableLabel}>
               {'启用 ' + name}
             </div>
-            <p
-              id="sandbox-enabled-description"
-              className={styles.enableDescription}
-            >
-              保存后应用更改。
-            </p>
           </div>
           <Form.Item name="enabled" valuePropName="checked" noStyle>
             <Switch
               className={styles.enableSwitch}
               aria-labelledby="sandbox-enabled-label"
-              aria-describedby="sandbox-enabled-description"
               checkedChildren="已启用"
               unCheckedChildren="已停用"
             />
@@ -469,10 +462,6 @@ function SandboxConfiguration(): React.ReactElement {
         <header className={styles.pageHeader}>
           <div>
             <h1>脚本沙箱</h1>
-            <p className="mt-2 mb-0 max-w-[720px] text-[13px] leading-5 text-[#607089]">
-              启用后，Agent 可以通过 execute
-              在所选沙箱中运行命令。工作流代码节点也可使用此配置。
-            </p>
           </div>
           <Button
             icon={<ReloadOutlined />}

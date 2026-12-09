@@ -1166,7 +1166,6 @@ function SkillPage(): React.ReactElement {
       <header className={styles.pageHeader}>
         <div>
           <h1>Skill 文件</h1>
-          <p>用目录组织 SKILL.md、脚本和参考文件，供 Agent 按需加载。</p>
         </div>
         <div className={styles.headerActions}>
           <Button

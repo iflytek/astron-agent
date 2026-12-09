@@ -349,45 +349,6 @@
   flex-direction: column;
   gap: 16px;
 }
-.capabilityGrid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.capabilityPill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  font-size: 12px;
-  line-height: 18px;
-}
-.capabilityDot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-}
-.capabilityState {
-  opacity: 0.82;
-}
-.capabilitySupported {
-  background: #e6f6ee;
-  border-color: #c8ebd9;
-  color: #156643;
-}
-.capabilityUnsupported {
-  background: #fdecef;
-  border-color: #f8cfd6;
-  color: #b42339;
-}
-.capabilityUnknown {
-  background: #f5f7fb;
-  border-color: #e4eaf3;
-  color: #607089;
-}
 .catalogBanner {
   display: flex;
   align-items: center;
@@ -414,18 +375,6 @@
   border-radius: 12px;
   background: #f7f9fd;
   border: 1px solid #e6ecf6;
-}
-.chatFeedEmpty {
-  padding: 24px 16px;
-  border-radius: 12px;
-  background: #f7f9fd;
-  border: 1px dashed #d5dfef;
-  text-align: center;
-}
-.chatFeedEmpty p {
-  margin: 0;
-  color: #607089;
-  font-size: 13px;
 }
 .chatTurn {
   display: flex;
@@ -605,10 +554,6 @@
   color: #526580;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
-}
-.readonlyBadge {
-  font-size: 12px;
-  color: #788aa6;
 }
 .paramSpecList {
   display: flex;

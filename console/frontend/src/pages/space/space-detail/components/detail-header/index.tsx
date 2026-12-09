@@ -124,18 +124,20 @@ const DetailHeader: React.FC<DetailHeaderProps> = ({
               {getRoleText(roleToRoleType(spaceInfo.userRole))}
             </span>
           </div>
-          <Tooltip
-            title={spaceInfo.description}
-            placement="bottomLeft"
-            getPopupContainer={() => infoContentRef.current || document.body}
-            overlayStyle={{
-              maxWidth: '60vw',
-              maxHeight: 'calc(100vh - 180px)',
-              overflow: 'auto',
-            }}
-          >
-            <p className={styles.description}>{spaceInfo.description}</p>
-          </Tooltip>
+          {spaceInfo.description?.trim() && (
+            <Tooltip
+              title={spaceInfo.description}
+              placement="bottomLeft"
+              getPopupContainer={() => infoContentRef.current || document.body}
+              overlayStyle={{
+                maxWidth: '60vw',
+                maxHeight: 'calc(100vh - 180px)',
+                overflow: 'auto',
+              }}
+            >
+              <p className={styles.description}>{spaceInfo.description}</p>
+            </Tooltip>
+          )}
         </div>
       </div>
       <div className={styles.actions}>

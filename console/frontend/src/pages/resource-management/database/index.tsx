@@ -51,7 +51,6 @@ const DataBase = (): JSX.Element => {
     <>
       <ResourceCatalog
         title="数据库"
-        description="管理结构化数据表，为 Agent 和工作流提供数据读写能力。"
         search={page.searchValue}
         onSearch={page.search}
         onCreate={createDatabase}

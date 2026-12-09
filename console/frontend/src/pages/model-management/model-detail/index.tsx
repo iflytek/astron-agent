@@ -1,12 +1,25 @@
-import React, { memo, useEffect, useState, useMemo } from 'react';
+import React, {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useParams, useSearchParams, useLocation } from 'react-router-dom';
+import { isCancel } from 'axios';
 import { Alert, Button, Skeleton } from 'antd';
 import styles from '../model-workspace.module.scss';
 import { getModelDetail } from '@/services/model';
 import dayjs from 'dayjs';
 import ModelDetailHeader from './components/model-detail-header';
 import ModelInfoDisplay from './components/model-info-display';
-import ModelTrial from './components/model-trial';
+import ModelTrial, {
+  getModelIdentityKey,
+  matchesModelIdentity,
+  type ModelIdentityShape,
+  type ModelSyncMeta,
+} from './components/model-trial';
 import ModelConfigSection from './components/model-config-section';
 import {
   ModelInfo,
@@ -50,7 +63,11 @@ function index(): React.JSX.Element {
   const [searchParams] = useSearchParams();
   const llmSource = searchParams.get('llmSource');
   const modelIcon = searchParams.get('modelIcon');
-  const [modelDetail, setModelDetail] = useState<ModelInfo | null>(null);
+  const [detailState, setDetailState] = useState<{
+    model: ModelInfo | null;
+    sessionId: number;
+  }>({ model: null, sessionId: 0 });
+  const modelDetail = detailState.model;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
@@ -64,54 +81,174 @@ function index(): React.JSX.Element {
 
   const [modelParams, setModelParams] = useState<ModelConfigParam[]>([]);
 
+  const mountedRef = useRef(true);
+  const detailSessionRef = useRef(0);
+  const activeContextRef = useRef<{
+    sessionId: number;
+    identity: ModelIdentityShape | null;
+    latestSyncSeq: number;
+  }>({ sessionId: 0, identity: null, latestSyncSeq: 0 });
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      detailSessionRef.current += 1;
+      activeContextRef.current = {
+        sessionId: detailSessionRef.current,
+        identity: null,
+        latestSyncSeq: 0,
+      };
+    };
+  }, []);
+
   useEffect(() => {
     let active = true;
-    setLoading(true);
-    setError('');
-    setModelDetail(null);
-    setModelParams([]);
-    const params = {
-      modelId: id ? parseInt(id, 10) : undefined,
-      llmSource: llmSource ? parseInt(llmSource, 10) : undefined,
+    const sessionId = ++detailSessionRef.current;
+    const controller = new AbortController();
+    const parsedModelId = id ? parseInt(id, 10) : undefined;
+    const parsedLlmSource =
+      llmSource !== null && llmSource !== ''
+        ? parseInt(llmSource, 10)
+        : undefined;
+    const requestedIdentity: ModelIdentityShape = {
+      modelId: Number.isFinite(parsedModelId) ? parsedModelId : undefined,
+      llmSource: Number.isFinite(parsedLlmSource) ? parsedLlmSource : undefined,
     };
 
-    getModelDetail(params)
-      .then(data => {
-        if (!active) return;
-        if (!data) throw new Error('未找到该模型');
-        if (data) {
-          setModelDetail({
-            ...data,
-            updateTime: data?.updateTime
-              ? dayjs(data.updateTime).format('YYYY-MM-DD HH:mm:ss')
-              : '',
-          });
+    activeContextRef.current = {
+      sessionId,
+      identity: requestedIdentity,
+      latestSyncSeq: 0,
+    };
+    setLoading(true);
+    setError('');
+    setDetailState({ model: null, sessionId: 0 });
+    setModelParams([]);
+    const params = {
+      modelId: requestedIdentity.modelId,
+      llmSource: requestedIdentity.llmSource,
+    };
 
-          if (data?.llmSource === LLMSource.CUSTOM) {
-            setModelParams(
-              (data.config ? JSON.parse(data.config) : [])?.map(
-                (item: ModelConfigParam) => ({
-                  ...item,
-                  id: uuid(),
-                  min: item?.constraintContent?.[0]?.name,
-                  max: item?.constraintContent?.[1]?.name,
-                })
-              )
-            );
-          }
+    const isCurrentSession = (): boolean =>
+      active && mountedRef.current && detailSessionRef.current === sessionId;
+
+    getModelDetail(params, { signal: controller.signal })
+      .then(data => {
+        if (!isCurrentSession()) return;
+        if (!data) throw new Error('未找到该模型');
+        if (
+          requestedIdentity.modelId !== undefined &&
+          !matchesModelIdentity(requestedIdentity, data)
+        ) {
+          return;
+        }
+        const formattedDetail: ModelInfo = {
+          ...data,
+          updateTime: data?.updateTime
+            ? dayjs(data.updateTime).format('YYYY-MM-DD HH:mm:ss')
+            : '',
+        };
+        activeContextRef.current = {
+          sessionId,
+          identity: {
+            id: data.id,
+            modelId: data.modelId,
+            llmSource: data.llmSource,
+            operation: data.operation,
+            modelType: data.modelType,
+          },
+          latestSyncSeq: 0,
+        };
+        setDetailState({ model: formattedDetail, sessionId });
+
+        if (data?.llmSource === LLMSource.CUSTOM) {
+          setModelParams(
+            (data.config ? JSON.parse(data.config) : [])?.map(
+              (item: ModelConfigParam) => ({
+                ...item,
+                id: uuid(),
+                min: item?.constraintContent?.[0]?.name,
+                max: item?.constraintContent?.[1]?.name,
+              })
+            )
+          );
         }
       })
-      .catch((error: unknown) => {
-        if (active)
-          setError(error instanceof Error ? error.message : '模型详情加载失败');
+      .catch((err: unknown) => {
+        if (!isCurrentSession() || isCancel(err)) return;
+        setError(err instanceof Error ? err.message : '模型详情加载失败');
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (isCurrentSession()) setLoading(false);
       });
     return (): void => {
       active = false;
+      controller.abort();
+      detailSessionRef.current += 1;
+      activeContextRef.current = {
+        sessionId: detailSessionRef.current,
+        identity: null,
+        latestSyncSeq: 0,
+      };
     };
   }, [id, llmSource, revision]);
+
+  const createModelSyncHandler = useCallback(
+    (boundSessionId: number, boundModel: ModelInfo) =>
+      (next: ModelInfo, meta?: ModelSyncMeta): void => {
+        if (!mountedRef.current) return;
+        const activeContext = activeContextRef.current;
+        if (
+          detailSessionRef.current !== boundSessionId ||
+          activeContext.sessionId !== boundSessionId
+        ) {
+          return;
+        }
+        if (
+          meta?.expectedModel &&
+          !matchesModelIdentity(activeContext.identity, meta.expectedModel)
+        ) {
+          return;
+        }
+        if (
+          !matchesModelIdentity(boundModel, next) ||
+          !matchesModelIdentity(activeContext.identity, next)
+        ) {
+          return;
+        }
+        if (
+          typeof meta?.requestSeq === 'number' &&
+          meta.requestSeq <= activeContext.latestSyncSeq
+        ) {
+          return;
+        }
+        if (typeof meta?.requestSeq === 'number') {
+          activeContext.latestSyncSeq = meta.requestSeq;
+        }
+        setDetailState(current => {
+          if (
+            current.sessionId !== boundSessionId ||
+            !current.model ||
+            !matchesModelIdentity(current.model, next)
+          ) {
+            return current;
+          }
+          return {
+            sessionId: current.sessionId,
+            model: {
+              ...current.model,
+              capabilities: next.capabilities,
+              verifiedAt:
+                next.verifiedAt !== undefined
+                  ? next.verifiedAt
+                  : current.model.verifiedAt,
+            },
+          };
+        });
+      },
+    []
+  );
 
   const modelCategoryTags = useMemo(() => {
     const tags: string[] = [];
@@ -195,8 +332,12 @@ function index(): React.JSX.Element {
             >
               {modelDetail && (
                 <ModelTrial
-                  key={`${modelDetail.llmSource}:${modelDetail.modelId}`}
+                  key={getModelIdentityKey(modelDetail)}
                   model={modelDetail}
+                  onModelSync={createModelSyncHandler(
+                    detailState.sessionId,
+                    modelDetail
+                  )}
                 />
               )}
               <ModelConfigSection

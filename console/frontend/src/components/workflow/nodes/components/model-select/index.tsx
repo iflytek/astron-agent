@@ -19,11 +19,7 @@ import React, { useState, memo } from 'react';
 import { useMemoizedFn } from 'ahooks';
 import { cloneDeep } from 'lodash';
 import { Tooltip } from 'antd';
-import {
-  applyModelPorts,
-  isImagePort,
-  isReasoningPort,
-} from '../../model-ports';
+import { applyModelPorts } from '../../model-ports';
 import { useTranslation } from 'react-i18next';
 import { FlowSelect } from '@/components/workflow/ui';
 import useFlowsManager from '@/components/workflow/store/use-flows-manager';
@@ -287,14 +283,6 @@ function index({ id, data }: NodeComponentProps): React.ReactElement {
   const missingModel =
     catalogStatus === 'ready' && hasReference && !currentSelectModel;
 
-  const retainedPorts =
-    currentSelectModel &&
-    id.startsWith('spark-llm') &&
-    ((currentSelectModel.multiMode !== true &&
-      currentSelectModel.capabilities?.imageInput !== 'supported' &&
-      data.inputs.some(isImagePort)) ||
-      (currentSelectModel.isThink !== true &&
-        data.outputs.some(isReasoningPort)));
   return (
     <div className="rounded-md relative">
       <div className="flex items-center gap-2">
@@ -354,11 +342,6 @@ function index({ id, data }: NodeComponentProps): React.ReactElement {
           >
             {t('workflow.nodes.modelSelect.retry')}
           </Button>
-        </p>
-      )}
-      {catalogStatus === 'ready' && retainedPorts && (
-        <p role="status" className="text-xs">
-          {t('workflow.nodes.modelSelect.retainedPorts')}
         </p>
       )}
       {missingModel && (

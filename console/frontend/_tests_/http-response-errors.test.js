@@ -275,3 +275,68 @@ test('generation dialog and history can preview the same private file concurrent
     );
   }
 });
+
+test('suppressErrorToast suppresses global HTTP 400 and 502 toasts while rejecting original errors and keeping default requests unchanged', async t => {
+  for (const [status, content] of [
+    [400, '模型明确拒绝了此输入类型，可移除该附件或更换模型'],
+    [502, '模型试用失败，请检查连接、输入格式和模型可用性'],
+  ]) {
+    const server = await startServer(t, status, {
+      code: status,
+      message: content,
+    });
+    const { http, messages, redirects } = createClient();
+
+    await assert.rejects(
+      http.post(
+        `${server.url}/model/chat-trial`,
+        { prompt: 'trial' },
+        { suppressErrorToast: true }
+      ),
+      error => {
+        assert.equal(error.code, status);
+        assert.equal(error.message, content);
+        return true;
+      }
+    );
+    assert.deepEqual(messages, []);
+    assert.deepEqual(redirects, []);
+
+    await assert.rejects(
+      http.post(`${server.url}/api/other`, { name: 'normal' }),
+      error => {
+        assert.equal(error.code, status);
+        assert.equal(error.message, content);
+        return true;
+      }
+    );
+    assert.deepEqual(messages, [content]);
+    assert.deepEqual(redirects, []);
+  }
+});
+
+test('suppressErrorToast suppresses HTTP 200 business error toast and preserves HTTP 401 redirect', async t => {
+  const bizServer = await startServer(t, 200, {
+    code: 8125,
+    message: '业务失败',
+  });
+  const authServer = await startServer(t, 401, {
+    code: 401,
+    message: '未登录',
+  });
+  const { http, messages, redirects } = createClient();
+
+  await assert.rejects(
+    http.get(bizServer.url, { suppressErrorToast: true }),
+    error => error.code === 8125 && error.message === '业务失败'
+  );
+  assert.deepEqual(messages, []);
+  assert.deepEqual(redirects, []);
+
+  await assert.rejects(
+    http.get(authServer.url, { suppressErrorToast: true }),
+    error => error.code === 101
+  );
+  assert.deepEqual(messages, []);
+  assert.deepEqual(redirects, ['login']);
+});

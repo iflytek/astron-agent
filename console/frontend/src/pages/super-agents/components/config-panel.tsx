@@ -389,7 +389,6 @@ export default function ConfigPanel({
               onClick={onOpenAddAgent}
             >
               <span>未添加成员 Agent</span>
-              <small>点击添加当前空间可用的普通 Agent</small>
             </button>
           ) : (
             <div className={styles.emptyMemberStatic}>未添加成员 Agent</div>
