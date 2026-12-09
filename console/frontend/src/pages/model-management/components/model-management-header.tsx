@@ -39,9 +39,6 @@ const ModelManagementHeader: React.FC<ModelManagementHeaderProps> = ({
       <div className={styles.heading}>
         <div>
           <h1>{t('model.modelManagement')}</h1>
-          <p className={styles.hint}>
-            选择供应商配置模型，或管理已接入的模型与调用参数。
-          </p>
         </div>
         {personal && (
           <Button

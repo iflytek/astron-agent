@@ -23,7 +23,6 @@ const RpaPage: FC = () => {
     <>
       <ResourceCatalog
         title="RPA"
-        description="管理自动化助手连接，查看机器人资源并运行任务。"
         search={page.searchValue}
         onSearch={page.search}
         onCreate={create}

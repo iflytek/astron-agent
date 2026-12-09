@@ -20,9 +20,11 @@ const CardItem: React.FC<CardItemProps> = ({ database, onClick, onDelete }) => (
         {database.name}
       </button>
     </div>
-    <p className={styles.description} title={database.description}>
-      {database.description || '暂无说明'}
-    </p>
+    {database.description?.trim() && (
+      <p className={styles.description} title={database.description}>
+        {database.description}
+      </p>
+    )}
     <footer className={styles.footer}>
       <Button
         type="text"

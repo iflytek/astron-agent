@@ -150,9 +150,6 @@ const OfficialModelContent: React.FC = () => {
             <h2 className="text-base font-semibold">
               {t('model.officialProviderIntro')}
             </h2>
-            <p className={styles.hint}>
-              选择供应商后，填写模型名称、接口地址、API 密钥和参数配置。
-            </p>
           </div>
           <Select
             className={styles.providerFilter}

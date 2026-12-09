@@ -155,7 +155,6 @@ function Memory({
       <div className="agent-page-heading">
         <div>
           <h2>长期记忆</h2>
-          <p>让 Agent 在未来的对话中记住你的偏好。</p>
         </div>
         <span className="agent-scope-note">仅当前空间、用户与 Agent 可用</span>
       </div>
@@ -223,11 +222,6 @@ function Memory({
                   }
                   onChange={event => setApiKey(event.target.value)}
                 />
-                <small>
-                  {config.hasApiKey
-                    ? '点击眼睛查看已保存的密钥，留空可保留原值。'
-                    : '配置后即可连接记忆服务。'}
-                </small>
               </label>
               <div className="agent-setting-row">
                 <div>
@@ -448,13 +442,6 @@ function ResourceSelect({
   disabled?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const descriptions: Record<string, string> = {
-    插件工具: '让 Agent 搜索信息或执行操作',
-    工作流工具: '将已有工作流作为工具使用',
-    知识库: '连接 Agent 回答问题时可检索的知识',
-    Skill: '添加 Agent 可复用的专业技能',
-    'MCP 服务': '连接外部应用与服务',
-  };
   return (
     <section className="agent-resource-section">
       <div className="agent-resource-heading">
@@ -513,7 +500,6 @@ function ResourceSelect({
           onClick={() => setExpanded(true)}
         >
           <span>未添加{title === 'Skill' ? '技能' : title}</span>
-          <small>{descriptions[title]}</small>
         </button>
       )}
     </section>
@@ -1061,7 +1047,6 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
                     <h2>
                       配置 <span>构建模式</span>
                     </h2>
-                    <p>设定 Agent 的行为，在右侧对话中测试效果。</p>
                   </div>
                   <AgentModelPicker
                     modelId={draft.modelId}
@@ -1092,12 +1077,9 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
                         }}
                       />
                     </div>
-                    <p>限制单次回答中调用工具的决策轮数。</p>
                   </div>
                   <label className="agent-prompt-field">
-                    <span>
-                      提示词 <small>告诉 Agent 如何帮助用户</small>
-                    </span>
+                    <span>提示词</span>
                     <textarea
                       placeholder="定义 Agent 的身份、任务、行为和回答方式…"
                       maxLength={2048}
@@ -1235,9 +1217,6 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
                 <div className="agents-actions agents-save-bar">
                   <span className="agent-save-status" role="status">
                     {isDirty ? '待应用的修改' : '配置已保存'}
-                    <small>
-                      {isDirty ? '应用后，新消息使用最新配置' : '可以开始调试'}
-                    </small>
                   </span>
                   {isDirty && (
                     <Button disabled={busy} onClick={discard}>
@@ -1356,7 +1335,9 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
                         <div className="agent-version-content">
                           <div className="agent-version-description">
                             <h3>{definition.botName || agent.botName}</h3>
-                            <p>{definition.botDesc || '暂无描述'}</p>
+                            {definition.botDesc?.trim() && (
+                              <p>{definition.botDesc}</p>
+                            )}
                           </div>
                           <dl>
                             <div>

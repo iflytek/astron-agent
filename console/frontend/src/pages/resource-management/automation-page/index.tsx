@@ -848,9 +848,6 @@ const AutomationPage: FC = () => {
         <div className={styles.toolbar}>
           <div>
             <h1 className={styles.pageTitle}>定时自动化</h1>
-            <p className={styles.toolbarHint}>
-              管理工作流的执行周期、输入参数与运行历史。
-            </p>
           </div>
           <Space wrap>
             <Button

@@ -128,7 +128,6 @@ const ModelConfigSection: React.FC<ModelConfigSectionProps> = ({
               <SlidersOutlined className={styles.detailCardIcon} />
               <h2>{t('model.modelParameters')}</h2>
             </div>
-            <span className={styles.readonlyBadge}>只读规格</span>
           </div>
           <div className={styles.paramSpecList}>
             {modelParams.map((param, idx) => (

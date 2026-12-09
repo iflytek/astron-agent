@@ -281,7 +281,6 @@ const PlatformAccountManagement = (): React.ReactElement => {
       <header className={styles.header}>
         <div>
           <h1>平台账号管理</h1>
-          <p>管理平台能力的连接配置与鉴权凭证。</p>
         </div>
         <Button
           disabled={loading}

@@ -307,12 +307,11 @@ function ModelCard({
       />
 
       {/* 描述 */}
-      <p
-        className={styles.modelDesc}
-        title={model.desc} // 原生浏览器提示
-      >
-        {model.desc}
-      </p>
+      {model.desc?.trim() && (
+        <p className={styles.modelDesc} title={model.desc}>
+          {model.desc}
+        </p>
+      )}
 
       <Button type="link" className={styles.detailButton} onClick={handleUse}>
         查看详情

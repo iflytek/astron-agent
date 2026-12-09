@@ -97,8 +97,8 @@ const translation = {
   // 成功消息
   modelEnableSuccess: '模型启用成功',
   modelDisableSuccess: '模型禁用成功',
-  modelCreateSuccess: '模型创建成功',
-  modelUpdateSuccess: '模型更新成功',
+  modelCreateSuccess: '模型配置已保存',
+  modelUpdateSuccess: '模型配置已保存',
   modelDeleteSuccess: '模型删除成功',
   // 错误消息
   modelEnableFailed: '模型启用失败',
@@ -127,7 +127,37 @@ const translation = {
   image: '图像生成',
   speech: '文字转语音',
   saveModel: '保存模型',
-  verifyAndSave: '校验并保存',
+  statusEnabled: '已启用',
+  statusDisabled: '未启用',
+  trialTitle: '模型试用',
+  trialClearHistory: '清空记录',
+  trialModelDisabled: '该模型当前未启用，请在模型列表启用后再试用。',
+  trialCatalogHint: '目录模型需先添加自己的模型连接后再试用。',
+  trialAddConnection: '添加模型连接',
+  trialPlaceholder: '输入试用消息，支持粘贴或拖拽图片、音频文件…',
+  trialAttachMedia: '添加图片或音频',
+  trialAttachmentLimits: 'JPEG / PNG / WAV / MP3，最多 10 个，共 19 MiB',
+  trialRemoveAttachment: '移除 {{name}}',
+  trialSend: '发送试用消息',
+  trialInvalidFileType: '请选择 JPEG、PNG、WAV 或 MP3 文件',
+  trialTooManyFiles: '每条消息最多添加 10 个文件',
+  trialFileSizeLimit: '当前对话附件合计超过 19 MiB，请移除附件或清空试用记录。',
+  trialUnsupportedImage: '当前模型不支持图片输入，请移除图片附件后再试。',
+  trialUnsupportedAudio: '当前模型不支持音频输入，请移除音频附件后再试。',
+  trialUnsupportedMedia: '当前模型不支持图片、音频输入，请移除相关附件后再试。',
+  trialUnsupportedHistoryImage:
+    '当前模型不支持图片输入，试用记录中包含图片附件，请清空记录后再试。',
+  trialUnsupportedHistoryAudio:
+    '当前模型不支持音频输入，试用记录中包含音频附件，请清空记录后再试。',
+  trialUnsupportedHistoryMedia:
+    '当前模型不支持图片、音频输入，试用记录中包含相关附件，请清空记录后再试。',
+  trialUnsupportedDraftAndHistoryImage:
+    '当前模型不支持图片输入，当前草稿和试用记录中均包含图片附件，请移除草稿图片附件并清空记录后再试。',
+  trialUnsupportedDraftAndHistoryAudio:
+    '当前模型不支持音频输入，当前草稿和试用记录中均包含音频附件，请移除草稿音频附件并清空记录后再试。',
+  trialUnsupportedDraftAndHistoryMedia:
+    '当前模型不支持图片、音频输入，当前草稿和试用记录中均包含不支持的附件，请移除草稿相关附件并清空记录后再试。',
+  trialFailed: '试用失败',
   enterServiceKey: '填写当前服务的 API Key',
   providerLabel: '模型供应商',
   providerFilter: '供应商筛选',

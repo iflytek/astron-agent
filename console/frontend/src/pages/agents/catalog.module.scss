@@ -179,6 +179,7 @@
 .cardMenus {
   display: flex;
   flex: none;
+  margin-left: auto;
   gap: 2px;
   :global(.ant-btn) {
     position: relative;
@@ -202,7 +203,6 @@
   color: #526580;
   font-size: 13px;
   line-height: 20px;
-  min-height: 40px;
   margin: 12px 0;
 }
 .resources {
@@ -210,12 +210,10 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  margin-bottom: 12px;
+  margin: 12px 0;
 }
-.resourceLabel {
-  color: var(--console-muted);
-  font-size: 12px;
-  margin-right: 3px;
+.description + .resources {
+  margin-top: 0;
 }
 .resourceChip {
   display: inline-flex;
