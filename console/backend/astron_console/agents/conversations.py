@@ -18,8 +18,9 @@ from astron_console.http import api_endpoint
 from astron_console.resources.common import number
 
 from .conversation_models import AgentFile, AgentRun, AgentSession
-from .definitions import definition, get_agent, resolve_version
+from .definitions import definition, effective_definition, get_agent, resolve_version
 from .files import file_data
+from .media import MessageInputs
 from .resource_resolution import resolve_resources, snapshot_references
 from .steering import pending_messages, received_messages, record_received
 
@@ -41,7 +42,7 @@ def session_data(row):
     }
 
 
-def run_data(row):
+def run_data(row, *, super_agent=False):
     outputs = AgentFile.objects.filter(run_id=row.pk, direction="output")
     return {
         "id": row.pk,
@@ -51,7 +52,7 @@ def run_data(row):
         "events": row.events,
         "status": row.status,
         "createdAt": row.create_time,
-        "files": row.files + [file_data(x) for x in outputs],
+        "files": row.files + [file_data(x, super_agent=super_agent) for x in outputs],
         "regenerateId": row.regenerate_id,
         "pendingSteering": pending_messages(row),
     }
@@ -76,7 +77,12 @@ def recover_interrupted(session):
     if not session.active_run_id:
         return
     # Heartbeats keep live runs fresh; a killed worker cannot leave a permanent lock.
-    deadline = timezone.now() - timedelta(seconds=45)
+    from astron_console.resources.models import ModelGeneration
+
+    live_generation = ModelGeneration.objects.filter(
+        pk=session.active_run_id, purpose="agent", status="running"
+    ).exists()
+    deadline = timezone.now() - timedelta(seconds=300 if live_generation else 45)
     AgentRun.objects.filter(
         pk=session.active_run_id, status="running", update_time__lt=deadline
     ).update(status="interrupted", finished_at=timezone.now(), error_code="worker_disconnected")
@@ -146,14 +152,19 @@ def stop(request, agent_id, run_id):
     return {"id": row.pk, "status": row.status, "cancelRequested": row.status == "running"}
 
 
-def input_content(question, uploads):
-    content = question
-    for row in uploads:
-        content += (
-            f"\n\n<用户上传文件 name={json.dumps(row.name, ensure_ascii=False)}>"
-            f"\n{row.text}\n</用户上传文件>"
-        )
-    return content
+def owned_uploads(session, ids):
+    if not isinstance(ids, list) or len(ids) > 10 or any(not isinstance(i, str) for i in ids):
+        raise ValidationError("文件引用无效，最多10个附件")
+    rows = AgentFile.objects.filter(
+        agent_id=session.agent_id,
+        uid=session.uid,
+        space_id=session.space_id,
+        direction="input",
+        publicfilegrant__isnull=True,
+    ).in_bulk(ids)
+    if any(i not in rows for i in ids):
+        raise ValidationError("文件不存在或未授权，请移除或重新上传")
+    return [rows[i] for i in dict.fromkeys(ids)]
 
 
 def run_question(row):
@@ -169,19 +180,48 @@ def included_steering_ids(row):
 
 def append_user_message(messages, content):
     if messages and messages[-1]["role"] == "user":
-        messages[-1]["content"] += "\n\n" + content
+        previous = messages[-1]["content"]
+        if isinstance(previous, str) and isinstance(content, str):
+            messages[-1]["content"] += "\n\n" + content
+        else:
+            left = [{"type": "text", "text": previous}] if isinstance(previous, str) else previous
+            right = [{"type": "text", "text": content}] if isinstance(content, str) else content
+            messages[-1]["content"] = left + [{"type": "text", "text": "\n\n"}] + right
     else:
         messages.append({"role": "user", "content": content})
+
+
+def artifact_answers(session):
+    outputs = (
+        AgentFile.objects.filter(
+            direction="output",
+            agent_id=session.agent_id,
+            uid=session.uid,
+            space_id=session.space_id,
+            run_id__in=AgentRun.objects.filter(
+                session=session, status="completed", answer=""
+            ).values("id"),
+        )
+        .order_by("create_time", "id")
+        .values_list("run_id", "name")
+    )
+    names = {}
+    for run_id, name in outputs:
+        names.setdefault(run_id, []).append(name)
+    return {run_id: "已生成文件 " + "、".join(files) for run_id, files in names.items()}
 
 
 def session_turns(session):
     runs = list(AgentRun.objects.filter(session=session).order_by("create_time", "id"))
     roots, turns, steered = {}, {}, {}
+    artifacts = artifact_answers(session)
     for row in runs:
         root = roots.get(row.regenerate_id, row.regenerate_id) if row.regenerate_id else row.pk
         roots[row.pk] = root
         turns.setdefault(root, None)
         # A failed retry does not erase an earlier completed answer.
+        if not row.answer and row.pk in artifacts:
+            row.answer = artifacts[row.pk]
         if row.status == "completed" and row.answer:
             turns[root] = row
         if row.status != "running":
@@ -190,7 +230,8 @@ def session_turns(session):
     return roots, turns, steered
 
 
-def history_for(session, before=None, *, turn_index=None):
+def history_for(session, before=None, *, turn_index=None, inputs=None, load_files=None):
+    inputs = inputs or MessageInputs()
     roots, turns, steered = turn_index if turn_index is not None else session_turns(session)
     positions = list(turns)
     if before is not None:
@@ -202,14 +243,9 @@ def history_for(session, before=None, *, turn_index=None):
         included = set(included_steering_ids(row)) if row else set()
         instructions = steered.get(root, {})
         if row is not None:
-            uploads = AgentFile.objects.filter(
-                pk__in=[f["id"] for f in row.files if f.get("id")],
-                agent_id=session.agent_id,
-                uid=session.uid,
-                space_id=session.space_id,
-                direction="input",
-            )
-            append_user_message(result, input_content(run_question(row), uploads))
+            ids = [f["id"] for f in row.files if f.get("id")]
+            uploads = load_files(ids) if load_files else owned_uploads(session, ids)
+            append_user_message(result, inputs.content(run_question(row), uploads))
             result.append({"role": "assistant", "content": row.answer})
         for item_id, message in instructions.items():
             if item_id not in included:
@@ -252,7 +288,7 @@ def prepare(request, agent_id, session_id):
     if target and target.definition:
         from astron_console.workflows.models import ExecutionContext
 
-        config, version_id = target.definition, target.version_id
+        config, version_id = effective_definition(target.definition), target.version_id
         previous = ExecutionContext.objects.filter(pk=target.pk).first()
         execution_snapshots = previous.snapshots if previous else None
     elif session.kind == "debug":
@@ -262,19 +298,13 @@ def prepare(request, agent_id, session_id):
         config, version_id = resolved["definition"], resolved["versionId"]
     if requested_version is not None and number(requested_version) != version_id:
         raise ValidationError("该运行使用的版本不可更改")
-    runtime = resolve_resources(scope, config)
+    runtime = resolve_resources(scope, config, with_capabilities=True)
     frozen = snapshot_references(scope, config)
     ids = [f["id"] for f in target.files] if target else values.get("files", [])
-    if not isinstance(ids, list) or len(ids) > 10 or any(not isinstance(i, str) for i in ids):
-        raise ValidationError("文件引用无效")
-    ids = list(dict.fromkeys(ids))
-    uploads = list(
-        AgentFile.objects.filter(
-            pk__in=ids, agent_id=agent.pk, uid=scope.uid, space_id=scope.space_id, direction="input"
-        )
+    uploads = owned_uploads(session, ids)
+    inputs = MessageInputs(
+        runtime["model_config"]["provider"], runtime.pop("mediaCapabilities", {})
     )
-    if len(uploads) != len(ids):
-        raise ValidationError("文件不存在或未授权")
     with transaction.atomic():
         session = AgentSession.objects.select_for_update().get(pk=session.pk)
         recover_interrupted(session)
@@ -290,10 +320,8 @@ def prepare(request, agent_id, session_id):
                 if item_id not in included:
                     question += "\n\n" + message
                     replayed_ids.append(item_id)
-        content = input_content(question, uploads)
-        if len(content) > 200000:
-            raise ValidationError("本次输入总长度超过200000字符")
-        history = history_for(session, target, turn_index=turns)
+        content = inputs.content(question, uploads)
+        history = history_for(session, target, turn_index=turns, inputs=inputs)
         run = AgentRun.objects.create(
             session=session,
             question=question,

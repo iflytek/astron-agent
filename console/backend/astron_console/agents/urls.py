@@ -1,5 +1,7 @@
 from django.urls import include, path
 
+from astron_console.resources import generation
+
 from . import (
     conversations,
     files,
@@ -11,11 +13,19 @@ from . import (
 )
 
 urlpatterns = [
+    path("agents/<int:agent_id>/sessions/<str:session_id>/generate", generation.agent_turn),
+    path(
+        "super-agents/<int:agent_id>/sessions/<str:session_id>/generate",
+        generation.agent_turn,
+        {"super_agent": True},
+    ),
     path("", include("astron_console.agents.definition_urls")),
     path("super-agents", super_definitions.collection),
     path("super-agents/candidates", super_definitions.candidates),
     path("super-agents/models", super_definitions.models),
     path("super-agents/<int:agent_id>", super_definitions.item),
+    path("super-agents/<int:agent_id>/files", files.upload, {"super_agent": True}),
+    path("super-agents/<int:agent_id>/files/<str:file_id>", files.download, {"super_agent": True}),
     path("super-agents/<int:agent_id>/sessions", super_conversations.sessions),
     path("super-agents/<int:agent_id>/sessions/<str:session_id>", super_conversations.session_item),
     path(

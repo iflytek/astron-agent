@@ -447,6 +447,39 @@ async def test_batch_deadline_keeps_partial_results_and_cleans_up_queued_connect
 
 
 @pytest.mark.asyncio
+async def test_batch_timeout_wins_over_error_returned_during_cleanup(
+    monkeypatch: pytest.MonkeyPatch, mcp_server: Any
+) -> None:
+    from plugin.link.api.schemas.community.tools.mcp.mcp_tools_schema import MCPItemInfo
+
+    monkeypatch.setattr(mcp_server, "_DISCOVERY_BUDGET_SECONDS", 0.1)
+    monkeypatch.setattr(mcp_server, "_DISCOVERY_CLEANUP_SECONDS", 0.05)
+    initialization_error = MCPItemInfo(
+        server_url="slow",
+        server_status=ErrCode.MCP_SERVER_INITIAL_ERR.code,
+        server_message=ErrCode.MCP_SERVER_INITIAL_ERR.msg,
+        tools=[],
+    )
+
+    async def discover(url: str, transport: MCPTransport) -> MCPItemInfo:
+        if url == "slow":
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                # An SDK task group can surface a closed stream during unwinding.
+                return initialization_error
+        return initialization_error.model_copy(update={"server_url": url})
+
+    monkeypatch.setattr(mcp_server, "_process_mcp_server_by_url", discover)
+    fast, slow = await mcp_server._discover_servers(
+        MCPToolListRequest(mcp_server_urls=["fast", "slow"]), Mock()
+    )
+    assert fast.server_status == ErrCode.MCP_SERVER_INITIAL_ERR.code
+    assert slow.server_status == ErrCode.MCP_SERVER_CONNECT_ERR.code
+    assert "timed out" in slow.server_message
+
+
+@pytest.mark.asyncio
 async def test_caller_cancellation_closes_all_discovery_workers(
     monkeypatch: pytest.MonkeyPatch, mcp_server: Any
 ) -> None:
@@ -531,13 +564,9 @@ async def test_batch_deadline_interrupts_stalled_official_sdk_session_terminatio
             await asyncio.Event().wait()
         return httpx.Response(202)
 
-    real_client = httpx.AsyncClient
-
-    def create_client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
-        kwargs["transport"] = httpx.MockTransport(respond)
-        return real_client(*args, **kwargs)
-
-    monkeypatch.setattr(mcp_transport.httpx, "AsyncClient", create_client)
+    monkeypatch.setattr(
+        mcp_transport, "BoundMcpTransport", lambda *_: httpx.MockTransport(respond)
+    )
     existing_tasks = asyncio.all_tasks()
     before = asyncio.get_running_loop().time()
     result = await asyncio.wait_for(

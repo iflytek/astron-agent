@@ -12,13 +12,11 @@ export const useModelFilters = (): {
   contextLength?: number;
   contextMaxLength?: number;
   searchInput: string;
-  filterType: number;
   providerFilter: string;
   showShelfOnly: boolean;
   handleCategorySelect: (checkedLeaves: CategoryNode[]) => void;
   handleContextLengthChange: (length?: number) => void;
   handleSearchInputChange: (value: string) => void;
-  handleFilterTypeChange: (type: number) => void;
   handleProviderFilterChange: (provider?: string) => void;
   handleSetContextMaxLength: (length: number) => void;
 } => {
@@ -167,13 +165,6 @@ export const useModelFilters = (): {
     [actions]
   );
 
-  const handleFilterTypeChange = useCallback(
-    (type: number): void => {
-      actions.setFilterType(type);
-    },
-    [actions]
-  );
-
   const handleProviderFilterChange = useCallback(
     (provider?: string): void => {
       actions.setProviderFilter(provider || '');
@@ -194,13 +185,11 @@ export const useModelFilters = (): {
     contextLength: state.contextLength,
     contextMaxLength: state.contextMaxLength,
     searchInput: state.searchInput,
-    filterType: state.filterType,
     providerFilter: state.providerFilter,
     showShelfOnly: state.showShelfOnly,
     handleCategorySelect,
     handleContextLengthChange,
     handleSearchInputChange,
-    handleFilterTypeChange,
     handleProviderFilterChange,
     handleSetContextMaxLength,
   };

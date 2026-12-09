@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from astron_console.accounts.models import User, UserProfile
 from astron_console.agents import conversations, super_conversations
-from astron_console.agents.conversation_models import AgentRun, AgentSession
+from astron_console.agents.conversation_models import AgentFile, AgentRun, AgentSession
 from astron_console.agents.definitions import definition
 from astron_console.agents.models import Agent, AgentState, AgentVersion
 from astron_console.agents.super_definitions import SUPER_AGENT_VERSION
@@ -134,6 +134,104 @@ class SuperConversationTests(TransactionTestCase):
         state.save(update_fields=["config"])
         self.save_member_version(member)
         return member
+
+    def test_router_generates_with_its_own_frozen_model_and_no_member(self):
+        image = Model.objects.create(
+            uid=self.user.pk, operation="image", auth_mode="none", url="https://model.invalid/v1"
+        )
+        state = AgentState.objects.get(agent_id=self.manager.pk)
+        state.config = {"generationModels": {"image": image.pk}, "members": []}
+        state.save()
+        scope = ResourceScope(self.user.pk, None, None)
+        services.submit(scope, self.manager.pk, "MARKET")
+        self.session.kind = "chat"
+        self.session.save()
+        state.config = {"members": []}
+        state.save(update_fields=["config"])
+
+        async def upstream(payload, *, direct_completion=False, read_timeout=120):
+            self.assertTrue(direct_completion)
+            request = json.loads(payload["messages"][1]["content"])
+            self.assertEqual(request["members"][0]["generationOperations"], ["image"])
+            if request["results"]:
+                self.assertEqual(request["results"][0]["answer"], "已生成文件 image.png")
+                decision = self.decision("finish", message="插图已生成")
+            else:
+                task = {
+                    **self.assignment(self.manager.pk),
+                    "task": "山间小屋",
+                    "generation": {"operation": "image"},
+                }
+                decision = self.decision("dispatch", task)
+            async for frame in self.output(decision):
+                yield frame
+
+        with (
+            patch.object(conversations, "upstream", side_effect=upstream),
+            patch(
+                "astron_console.resources.generation.invoke", return_value=(b"img", "image/png")
+            ) as invoke,
+            patch("astron_console.resources.generation.write_media"),
+        ):
+            result = self.turn("draw")
+            self.assertIn("插图已生成", result)
+            self.turn("draw")
+            invoke.assert_called_once_with(image, {"input": "山间小屋", "operation": "image"})
+        row = AgentRun.objects.get(session=self.session)
+        self.assertEqual(AgentFile.objects.get(run_id=row.pk, direction="output").name, "image.png")
+
+    def test_member_receives_only_routed_attachments_and_request_id_binds_file_order(self):
+        files = [
+            AgentFile.objects.create(
+                agent_id=self.manager.pk,
+                uid=self.user.pk,
+                name=f"{label}.png",
+                object_key=label,
+                size=1,
+                content_type="image/png",
+            )
+            for label in ("red", "blue")
+        ]
+        file_ids = [row.pk for row in files]
+        captured = []
+
+        async def upstream(payload, *, direct_completion=False, read_timeout=120):
+            if direct_completion:
+                request = json.loads(payload["messages"][1]["content"])
+                self.assertEqual([item["id"] for item in request["attachments"]], file_ids)
+                result = (
+                    self.decision("finish", message="seen")
+                    if request["results"]
+                    else self.decision(
+                        "dispatch", {**self.assignment(self.worker.pk), "fileIds": [file_ids[1]]}
+                    )
+                )
+            else:
+                captured.append(payload["messages"][0]["content"])
+                result = "seen"
+            async for frame in self.output(result):
+                yield frame
+
+        values = {"requestId": "with-media", "message": "describe blue", "files": file_ids}
+        with (
+            patch.object(conversations, "upstream", side_effect=upstream),
+            patch("astron_console.agents.media.storage.read", return_value=b"B") as read,
+        ):
+            response = self.client.post(self.endpoint(), values, content_type="application/json")
+
+            async def collect():
+                return b"".join([part async for part in response.streaming_content])
+
+            self.assertIn(b"seen", async_to_sync(collect)())
+            self.assertEqual(
+                captured[0][1], {"type": "image", "mime_type": "image/png", "base64": "Qg=="}
+            )
+            read.assert_called_once_with("blue", "", limit=1)
+        values["files"] = list(reversed(file_ids))
+        self.assertEqual(
+            self.client.post(self.endpoint(), values, content_type="application/json").status_code,
+            400,
+        )
 
     def test_latest_configuration_no_router_tools_and_duplicate_request(self):
         with patch.object(conversations, "upstream", side_effect=self.completion) as upstream:

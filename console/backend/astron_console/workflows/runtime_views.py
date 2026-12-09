@@ -1,18 +1,28 @@
 """Authenticated run, resume, history and trace endpoints for the workflow canvas."""
 
+import io
 import json
 import logging
 
 from django.core.exceptions import ValidationError
-from django.http import Http404, StreamingHttpResponse
+from django.http import FileResponse, Http404, StreamingHttpResponse
 from django.utils import timezone
 
 from astron_console.http import api_endpoint
+from astron_console.publishing.public_files import hide_workflow_file_references
 from astron_console.resources.common import page, scope_for, upstream_errors
 from astron_console.resources.local_sandbox import delete_resource_file, resource_files
 
 from .authorization import EXECUTE, READ, current_workflow_version, get_workflow
 from .execution_context import cancel_root, select_graph
+from .input_files import (
+    display_event,
+    display_node_debug,
+    file_metadata,
+    input_file_data,
+    run_input_files,
+    run_input_references,
+)
 from .lifecycle import (
     claim_run,
     prepare_run,
@@ -63,6 +73,68 @@ def owned_run(request, run_id, permission=READ):
         raise Http404
     get_workflow(scope, run.workflow_id, permission)
     return reconcile(run)
+
+
+def canvas_upload_policy(request, values):
+    from .upload_policy import input_policy
+
+    scope = scope_for(request, EXECUTE)
+    workflow = get_workflow(scope, values.get("flowId"), EXECUTE)
+    graph, _ = select_graph(workflow, values.get("version") or None)
+    policy = input_policy(graph, scope, values.get("field"), node_id=values.get("nodeId") or "")
+    return scope, workflow, policy
+
+
+@api_endpoint(["GET"])
+def upload_formats(request):
+    return canvas_upload_policy(request, request.GET)[2]
+
+
+@api_endpoint(["POST"])
+@upstream_errors
+def upload_input(request):
+    from astron_console.publishing.public_files import store_workflow_input
+
+    from .upload_policy import require_extension
+
+    scope, workflow, policy = canvas_upload_policy(request, request.payload)
+    upload = request.FILES.get("files")
+    category = require_extension(policy, upload.name if upload else "")
+    binding = ["canvas", workflow.pk, scope.uid, scope.space_id]
+    return [store_workflow_input(upload, category, binding)]
+
+
+@api_endpoint(["GET"])
+@upstream_errors
+def input_content(request, run_id, file_id):
+    from astron_console.knowledge import storage
+    from astron_console.knowledge.clients import ResourceServiceError
+    from astron_console.publishing.public_files import (
+        WORKFLOW_FILE_MAX_BYTES,
+        workflow_input_bucket,
+    )
+
+    run = owned_run(request, run_id)
+    for _, _, ref, identifier in run_input_references(run):
+        if identifier == file_id:
+            data = input_file_data(run, ref)
+            metadata = file_metadata(data)
+            try:
+                body = storage.read(
+                    data["key"], workflow_input_bucket(), limit=WORKFLOW_FILE_MAX_BYTES
+                )
+            except ResourceServiceError:
+                raise Http404("工作流输入文件不可用") from None
+            result = FileResponse(
+                io.BytesIO(body),
+                as_attachment=True,
+                filename=metadata["name"],
+                content_type=metadata["contentType"],
+            )
+            result["Cache-Control"] = "private, no-store"
+            result["X-Content-Type-Options"] = "nosniff"
+            return result
+    raise Http404
 
 
 @api_endpoint(["POST"])
@@ -134,7 +206,12 @@ def retry(request, run_id):
 @api_endpoint(["GET"])
 def detail(request, run_id):
     run = owned_run(request, run_id)
-    return {**run_data(run), "events": run.events}
+    files = run_input_files(run)
+    return {
+        **run_data(run),
+        "output": hide_workflow_file_references(run.output),
+        "events": [display_event(run, event, files) for event in run.events],
+    }
 
 
 @api_endpoint(["GET"])
@@ -145,11 +222,20 @@ def eligibility(request):
 
 
 def dialogue_data(run):
+    files = run_input_files(run)
     question = [
         {
             "name": name,
             "type": "string",
-            "default": value,
+            "default": files.get(name, value),
+            **(
+                {
+                    "fileType": "file",
+                    "type": "array-string" if isinstance(value, list) else "string",
+                }
+                if name in files
+                else {}
+            ),
             "description": "",
             "required": False,
             "validationSchema": None,
@@ -158,9 +244,14 @@ def dialogue_data(run):
         }
         for name, value in run.inputs.items()
     ]
-    answer = {"messageContent": "", "content": run.output, "reasoningContent": ""}
+    answer = {
+        "messageContent": "",
+        "content": hide_workflow_file_references(run.output),
+        "reasoningContent": "",
+    }
+    events = [display_event(run, event, files) for event in run.events]
     output = {}
-    for event in run.events:
+    for event in events:
         node = (event.get("workflow_step") or {}).get("node") or {}
         if str(node.get("id", "")).startswith("node-end::"):
             output = node.get("outputs", {})
@@ -171,7 +262,7 @@ def dialogue_data(run):
         "question": json.dumps(question, ensure_ascii=False),
         "answer": json.dumps(answer, ensure_ascii=False),
         "answerItem": json.dumps(output, ensure_ascii=False),
-        "data": json.dumps(run.events, ensure_ascii=False),
+        "data": json.dumps(events, ensure_ascii=False),
         "sid": run.pk,
         "status": run.status,
         "resolvedAgents": run.resolved_agents,
@@ -286,10 +377,13 @@ def traces(request, flow_id, run_id=None):
             raise Http404
         reconcile(run)
         nodes = []
+        files = run_input_files(run)
         for event in run.events:
+            event = display_event(run, event, files)
             node = (event.get("workflow_step") or {}).get("node")
             debug = event.get("node_debug")
             if debug:
+                debug = display_node_debug(run, debug, files)
                 from astron_console.resources.common import parsed
 
                 node = {
@@ -355,7 +449,10 @@ def statistics(request):
 
 
 def prepare_node(request, node_id, code_params=None):
+    from astron_console.publishing.public_files import is_workflow_file_reference
+
     from .execution_context import graph_nodes, graph_value, select_graph
+    from .upload_policy import input_file_type
 
     scope = scope_for(request, EXECUTE)
     workflow = get_workflow(scope, request.payload.get("flowId"), EXECUTE)
@@ -377,6 +474,17 @@ def prepare_node(request, node_id, code_params=None):
         value = item.get("schema", {}).get("value", {})
         if value.get("type") == "literal":
             inputs[item["name"]] = value.get("content")
+    # Core replaces a reference with the uploaded URL for isolated node debug. Preserve
+    # the media type and represent that literal as a URL, even on legacy object ports.
+    if node_id.startswith(("spark-llm::", "agent::")):
+        for port in selected["data"].get("inputs", []):
+            value = inputs.get(port["name"])
+            values = value if isinstance(value, list) else [value]
+            if any(is_workflow_file_reference(item) for item in values):
+                kind = input_file_type(node_id, port)
+                if kind in ("audio", "image", "video"):
+                    port["fileType"] = kind
+                    port["schema"]["type"] = "array-string" if isinstance(value, list) else "string"
     run = prepare_run(
         scope,
         workflow,
@@ -490,11 +598,14 @@ async def _node_debug(request, node_id, code_params=None):
                 core_code = int(code)
             if value.get("code") not in (0, "0"):
                 raise ValueError("Core node failed")
+        files = run_input_files(run)
         data = value.get("data") or {}
+        if files:
+            data = hide_workflow_file_references(data)
         run.events.append({"node_debug": data, "node_id": node_id})
         run.output = str(data.get("output", ""))
         status, error = "completed", ""
-        return response({**data, "runId": run.pk})
+        return response({**display_node_debug(run, data, files), "runId": run.pk})
     except asyncio.CancelledError:
         status, error = "interrupted", "client_disconnected"
         raise

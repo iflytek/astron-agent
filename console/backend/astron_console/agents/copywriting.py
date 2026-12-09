@@ -33,7 +33,13 @@ PROMPTS = {
 }
 
 
-async def completion(payload, *, max_length):
+class UnsupportedInput(UpstreamError):
+    def __init__(self, kind):
+        self.kind = kind
+        super().__init__("模型不支持此类输入")
+
+
+async def completion(payload, *, max_length, observed=None):
     """Require both a normal terminal frame and DONE; never return partial output."""
     pieces = []
     length = 0
@@ -47,6 +53,12 @@ async def completion(payload, *, max_length):
                 done = True
                 break
             chunk = json.loads(raw)
+            if (
+                isinstance(chunk, dict)
+                and chunk.get("code")
+                and chunk.get("unsupportedInput") in ("audio", "image")
+            ):
+                raise UnsupportedInput(chunk["unsupportedInput"])
             if not isinstance(chunk, dict) or chunk.get("code") != 0:
                 raise UpstreamError("AI描述生成失败，请稍后重试")
             choices = chunk.get("choices")
@@ -55,6 +67,8 @@ async def completion(payload, *, max_length):
             choice = choices[0]
             if not isinstance(choice, dict) or not isinstance(choice.get("delta"), dict):
                 raise ValueError("Invalid completion delta")
+            if observed is not None and choice["delta"].get("reasoning_content"):
+                observed["reasoningSummary"] = "supported"
             content = choice["delta"].get("content", "")
             if not isinstance(content, str) or finished:
                 raise ValueError("Invalid completion content")

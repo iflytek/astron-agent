@@ -4,6 +4,7 @@ from typing import Union, cast
 
 import httpx
 from common.otlp.trace.span import Span
+from common.utils.model_auth import ModelAuthMode, validate_model_auth
 from pydantic import BaseModel, Field
 
 from agent.domain.models.providers import ModelHandle, create_provider_model
@@ -19,7 +20,9 @@ class BaseApiBuilder(BaseModel):
     uid: str = Field(default="")
     span: Span
 
-    def _create_http_client(self, sp: Span) -> httpx.AsyncClient:
+    def _create_http_client(
+        self, sp: Span, *, trust_env: bool = True
+    ) -> httpx.AsyncClient:
         ssl_context = ssl.create_default_context()
         skip_ssl = os.getenv("SKIP_SSL_VERIFY", "false").lower()
         if skip_ssl == "true":
@@ -29,6 +32,7 @@ class BaseApiBuilder(BaseModel):
 
         return httpx.AsyncClient(
             verify=ssl_context,
+            trust_env=trust_env,
             timeout=httpx.Timeout(
                 connect=60.0,
                 read=300.0,
@@ -45,6 +49,7 @@ class BaseApiBuilder(BaseModel):
         mcp_server_urls: list,
         workflow_ids: list,
         console_context: dict | None = None,
+        link_grant_token: str = "",
     ) -> list[Union[LinkPlugin, McpPlugin, WorkflowPlugin]]:
 
         with self.span.start("BuildPlugins") as sp:
@@ -53,7 +58,14 @@ class BaseApiBuilder(BaseModel):
             plugins: list[Union[LinkPlugin, McpPlugin, WorkflowPlugin]] = []
             if tool_ids:
                 link_tools = await LinkPluginFactory(
-                    app_id=self.app_id, uid=self.uid, tool_ids=tool_ids
+                    app_id=self.app_id,
+                    uid=self.uid,
+                    tool_ids=tool_ids,
+                    **(
+                        {"link_grant_token": link_grant_token}
+                        if link_grant_token
+                        else {}
+                    ),
                 ).gen(sp)
                 plugins.extend(
                     cast(
@@ -65,6 +77,11 @@ class BaseApiBuilder(BaseModel):
             if mcp_server_ids or mcp_server_urls:
                 mcp_tools = await McpPluginFactory(
                     app_id=self.app_id,
+                    **(
+                        {"link_grant_token": link_grant_token}
+                        if link_grant_token
+                        else {}
+                    ),
                     mcp_server_ids=mcp_server_ids,
                     mcp_server_urls=mcp_server_urls,
                 ).gen(sp)
@@ -119,9 +136,13 @@ class BaseApiBuilder(BaseModel):
         base_url: str,
         provider: str = "",
         api_key: str = "",
+        auth_mode: ModelAuthMode | None = None,
     ) -> ModelHandle:
         with self.span.start("BuildModel") as sp:
-            sk = api_key or await self.query_maas_sk(app_id, model_name)
+            validate_model_auth(auth_mode, provider, base_url, api_key)
+            sk = api_key
+            if auth_mode is None and not sk:
+                sk = await self.query_maas_sk(app_id, model_name)
             sp.add_info_events(
                 {
                     "model": model_name,
@@ -134,5 +155,6 @@ class BaseApiBuilder(BaseModel):
                 base_url=base_url,
                 provider=provider,
                 api_key=sk,
-                http_client=self._create_http_client(sp),
+                auth_mode=auth_mode or "api_key",
+                http_client=self._create_http_client(sp, trust_env=auth_mode != "none"),
             )

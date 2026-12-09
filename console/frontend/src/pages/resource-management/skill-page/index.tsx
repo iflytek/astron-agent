@@ -14,20 +14,27 @@ import {
   Input,
   Modal,
   Segmented,
+  Tooltip,
   Tree,
   Typography,
   message as antdMessage,
 } from 'antd';
 import type { DataNode, TreeProps } from 'antd/es/tree';
 import {
+  BulbOutlined,
   CodeOutlined,
   DeleteOutlined,
   EditOutlined,
+  FileAddOutlined,
   FileMarkdownOutlined,
   FileOutlined,
+  FolderAddOutlined,
   FolderOutlined,
+  HomeOutlined,
+  InfoCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
+  RightOutlined,
   SaveOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
@@ -73,6 +80,7 @@ function SkillPage(): React.ReactElement {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [expandedKeys, setExpandedKeys] = useState<React.Key[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<SkillTreeNode | null>(null);
+  const [renameTarget, setRenameTarget] = useState<SkillTreeNode | null>(null);
   const [dialogParentId, setDialogParentId] = useState<number | null>(null);
   const [currentFile, setCurrentFile] = useState<SkillFileContent | null>(null);
   const [editorValue, setEditorValue] = useState('');
@@ -271,18 +279,75 @@ function SkillPage(): React.ReactElement {
       key: node.id,
       title: (
         <div className={styles.treeNode}>
-          {node.entryType === 'folder' ? (
-            <FolderOutlined />
-          ) : node.skillEntry ? (
-            <FileMarkdownOutlined />
-          ) : (
-            <FileOutlined />
-          )}
+          <span
+            className={
+              node.entryType === 'folder'
+                ? styles.treeIconFolder
+                : node.skillEntry
+                  ? styles.treeIconSkill
+                  : styles.treeIconFile
+            }
+          >
+            {node.entryType === 'folder' ? (
+              <FolderOutlined />
+            ) : node.skillEntry ? (
+              <FileMarkdownOutlined />
+            ) : (
+              <FileOutlined />
+            )}
+          </span>
           <div className={styles.treeLabel}>
             <span className={styles.treeName}>{node.name}</span>
             {node.skillEntry ? (
               <span className={styles.treeBadge}>SKILL</span>
             ) : null}
+          </div>
+          <div
+            className={styles.treeRowActions}
+            onClick={event => event.stopPropagation()}
+          >
+            {node.entryType === 'folder' && (
+              <Tooltip title="新建文件">
+                <button
+                  type="button"
+                  className={styles.treeActionBtn}
+                  aria-label={`在 ${node.name} 中新建文件`}
+                  disabled={submitting || fileLoading}
+                  onClick={() => {
+                    form.setFieldsValue({ name: 'SKILL.md', content: '' });
+                    setDialogParentId(node.id);
+                    setDialogMode('file');
+                  }}
+                >
+                  <FileAddOutlined />
+                </button>
+              </Tooltip>
+            )}
+            <Tooltip title="重命名">
+              <button
+                type="button"
+                className={styles.treeActionBtn}
+                aria-label={`重命名 ${node.name}`}
+                disabled={submitting || fileLoading}
+                onClick={() => openRenameDialog(node)}
+              >
+                <EditOutlined />
+              </button>
+            </Tooltip>
+            <Tooltip title="删除">
+              <button
+                type="button"
+                className={`${styles.treeActionBtn} ${styles.treeActionDanger}`}
+                aria-label={`删除 ${node.name}`}
+                disabled={submitting || fileLoading}
+                onClick={() => {
+                  setActionError('');
+                  setDeleteTarget(node);
+                }}
+              >
+                <DeleteOutlined />
+              </button>
+            </Tooltip>
           </div>
         </div>
       ),
@@ -443,12 +508,15 @@ function SkillPage(): React.ReactElement {
           selectedId: created.id,
           successText: '文件已创建',
         });
-      } else if (dialogMode === 'rename' && selectedNode) {
+      } else if (dialogMode === 'rename' && (renameTarget || selectedNode)) {
+        const target = renameTarget || selectedNode;
+        if (!target) return;
         const renamed = await renameSkillEntry({
-          id: selectedNode.id,
+          id: target.id,
           name: values.name,
         });
         setDialogMode(null);
+        setRenameTarget(null);
         form.resetFields();
         setTreeData(prev => patchTreeNode(prev, renamed));
         setCurrentFile(prev =>
@@ -465,7 +533,7 @@ function SkillPage(): React.ReactElement {
             : prev
         );
         safeMessage('success', '名称已更新');
-        await refreshTree(keywordRef.current, selectedNode.id);
+        await refreshTree(keywordRef.current, selectedIdRef.current);
       }
     } catch (error) {
       if (!(error && typeof error === 'object' && 'errorFields' in error)) {
@@ -493,18 +561,25 @@ function SkillPage(): React.ReactElement {
     setSubmitting(true);
     setActionError('');
     try {
-      await deleteSkillEntry(deleteTarget.id);
-      setTreeData(prev => removeTreeNode(prev, deleteTarget.id));
-      setExpandedKeys(prev =>
-        prev.filter(key => Number(key) !== deleteTarget.id)
-      );
+      const target = deleteTarget;
+      const deletesSelected =
+        selectedIdRef.current !== null &&
+        flattenNodes([target]).some(item => item.id === selectedIdRef.current);
+      await deleteSkillEntry(target.id);
+      setTreeData(prev => removeTreeNode(prev, target.id));
+      setExpandedKeys(prev => prev.filter(key => Number(key) !== target.id));
       setDeleteTarget(null);
-      setSelectedId(null);
-      setCurrentFile(null);
-      setEditorValue('');
-      setDirty(false);
+      if (deletesSelected) {
+        setSelectedId(null);
+        setCurrentFile(null);
+        setEditorValue('');
+        setDirty(false);
+      }
       safeMessage('success', '已删除');
-      await refreshTree(keywordRef.current, null);
+      await refreshTree(
+        keywordRef.current,
+        deletesSelected ? null : selectedIdRef.current
+      );
     } catch (error) {
       if (!(error && typeof error === 'object' && 'errorFields' in error)) {
         setActionError('操作失败，当前内容已保留，请重试。');
@@ -515,14 +590,19 @@ function SkillPage(): React.ReactElement {
     }
   };
 
+  const openRenameDialog = (node: SkillTreeNode): void => {
+    setActionError('');
+    setRenameTarget(node);
+    form.setFieldsValue({ name: node.name });
+    setDialogParentId(null);
+    setDialogMode('rename');
+  };
+
   const handleRename = (): void => {
     if (!selectedNode) {
       return;
     }
-    setActionError('');
-    form.setFieldsValue({ name: selectedNode.name });
-    setDialogParentId(null);
-    setDialogMode('rename');
+    openRenameDialog(selectedNode);
   };
 
   const handleUpload = async (files: FileList | null): Promise<void> => {
@@ -688,102 +768,302 @@ function SkillPage(): React.ReactElement {
     setDirty(false);
   };
 
-  const renderEmpty = (): React.ReactElement => (
-    <div className={styles.empty}>
-      <div className={styles.emptyCard}>
-        <div className={styles.emptyTitle}>用文件组织你的 Agent 技能</div>
-        <div className={styles.emptyDesc}>
-          推荐使用“技能目录 + SKILL.md + 脚本或参考文件”的结构管理内容。 Agent
-          节点只注入必要的 skill 信息，详细内容按需从目录中读取。
-        </div>
-        <div className={styles.folderActions}>
-          <Button
-            type="primary"
-            icon={<PlusOutlined />}
-            onClick={() => {
-              form.resetFields();
-              setDialogMode('folder');
-            }}
-          >
-            新建文件夹
-          </Button>
-          <Typography.Text type="secondary">
-            先选中一个目录，再在右侧创建文件或上传文件。
-          </Typography.Text>
-        </div>
-      </div>
-    </div>
+  const breadcrumbTrail = useMemo(() => {
+    const trail: SkillTreeNode[] = [];
+    let cursor = selectedNode;
+    const seen = new Set<number>();
+    while (cursor && !seen.has(cursor.id)) {
+      seen.add(cursor.id);
+      trail.unshift(cursor);
+      cursor = cursor.parentId ? nodeMap.get(cursor.parentId) || null : null;
+    }
+    return trail;
+  }, [selectedNode, nodeMap]);
+
+  const saveRef = useRef(handleSave);
+  saveRef.current = handleSave;
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+        if (selectedNode?.entryType === 'file') {
+          event.preventDefault();
+          void saveRef.current();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedNode]);
+
+  const renderBreadcrumb = (): React.ReactElement => (
+    <nav className={styles.breadcrumb} aria-label="当前路径">
+      <button
+        type="button"
+        className={styles.breadcrumbRoot}
+        onClick={() => void clearSelection()}
+      >
+        <HomeOutlined />
+        <span>根目录</span>
+      </button>
+      {breadcrumbTrail.map((item, idx) => {
+        const isLast = idx === breadcrumbTrail.length - 1;
+        return (
+          <React.Fragment key={item.id}>
+            <RightOutlined className={styles.breadcrumbSep} />
+            <button
+              type="button"
+              className={
+                isLast ? styles.breadcrumbCurrent : styles.breadcrumbItem
+              }
+              disabled={isLast}
+              onClick={() => void handleSelect([item.id])}
+            >
+              {item.name}
+            </button>
+          </React.Fragment>
+        );
+      })}
+    </nav>
   );
 
-  const renderFolderView = (): React.ReactElement => (
-    <div className={styles.empty}>
-      <div className={styles.emptyCard}>
-        <div className={styles.emptyTitle}>{selectedNode?.name}</div>
+  const renderEmpty = (): React.ReactElement => (
+    <div className={styles.emptyCentered}>
+      <div className={styles.emptyHero}>
+        <div className={styles.emptyHeroIcon}>
+          <FolderOutlined />
+        </div>
+        <div className={styles.emptyTitle}>用文件组织你的 Agent 技能</div>
         <div className={styles.emptyDesc}>
-          在这个目录下创建 SKILL.md、说明文档、脚本和参考资源。 当目录中存在
-          SKILL.md 时，它会出现在 Agent 节点的 skill 导入列表里。
+          推荐使用标准目录结构组织技能定义、脚本与参考资料，Agent
+          运行时仅注入必要摘要并按需读取详细内容。
+        </div>
+        <div className={styles.structureFlow}>
+          <span className={styles.structurePill}>技能目录</span>
+          <span className={styles.structurePlus}>+</span>
+          <span className={styles.structurePillAccent}>SKILL.md</span>
+          <span className={styles.structurePlus}>+</span>
+          <span className={styles.structurePill}>脚本 / 参考文件</span>
         </div>
         <div className={styles.folderActions}>
           <Button
             type="primary"
-            icon={<PlusOutlined />}
+            icon={<FolderAddOutlined />}
             onClick={() => {
               form.resetFields();
+              setDialogParentId(0);
               setDialogMode('folder');
             }}
           >
             新建文件夹
-          </Button>
-          <Button
-            icon={<CodeOutlined />}
-            onClick={() => {
-              form.setFieldsValue({ name: 'SKILL.md', content: '' });
-              setDialogMode('file');
-            }}
-          >
-            新建文件
           </Button>
           <Button
             icon={<UploadOutlined />}
-            onClick={() => fileUploadRef.current?.click()}
+            loading={directoryUploading}
+            onClick={() => directoryUploadRef.current?.click()}
           >
-            上传文件
-          </Button>
-          <Button
-            disabled={submitting || fileLoading}
-            icon={<EditOutlined />}
-            onClick={handleRename}
-          >
-            重命名
-          </Button>
-          <Button
-            disabled={submitting || fileLoading}
-            danger
-            icon={<DeleteOutlined />}
-            onClick={handleDelete}
-          >
-            删除
+            上传目录
           </Button>
         </div>
       </div>
     </div>
   );
 
+  const renderFolderView = (): React.ReactElement => {
+    const children = selectedNode?.children || [];
+    const subFolderCount = children.filter(
+      item => item.entryType === 'folder'
+    ).length;
+    const hasSkillMd = children.some(item => item.skillEntry);
+
+    return (
+      <div className={styles.folderWorkspace}>
+        <div className={styles.folderHeader}>
+          {renderBreadcrumb()}
+          <div className={styles.folderToolbar}>
+            <Button
+              type="primary"
+              size="small"
+              icon={<FileAddOutlined />}
+              onClick={() => {
+                form.setFieldsValue({ name: 'SKILL.md', content: '' });
+                setDialogParentId(selectedNode?.id ?? null);
+                setDialogMode('file');
+              }}
+            >
+              新建文件
+            </Button>
+            <Button
+              size="small"
+              icon={<FolderAddOutlined />}
+              onClick={() => {
+                form.resetFields();
+                setDialogParentId(selectedNode?.id ?? null);
+                setDialogMode('folder');
+              }}
+            >
+              新建文件夹
+            </Button>
+            <Button
+              size="small"
+              icon={<UploadOutlined />}
+              onClick={() => fileUploadRef.current?.click()}
+            >
+              上传文件
+            </Button>
+            <Button
+              size="small"
+              disabled={submitting || fileLoading}
+              icon={<EditOutlined />}
+              onClick={handleRename}
+            >
+              重命名
+            </Button>
+            <Button
+              size="small"
+              disabled={submitting || fileLoading}
+              danger
+              icon={<DeleteOutlined />}
+              onClick={handleDelete}
+            >
+              删除
+            </Button>
+          </div>
+        </div>
+
+        <div className={styles.folderBody}>
+          <div className={styles.folderSummaryBar}>
+            <InfoCircleOutlined className={styles.folderSummaryIcon} />
+            <span>
+              共 {children.length} 个项目
+              {hasSkillMd ? ' · 已包含 SKILL.md 入口' : ' · 尚未创建 SKILL.md'}
+              {subFolderCount > 0 ? ` · ${subFolderCount} 个子目录` : ''}
+            </span>
+          </div>
+
+          {children.length === 0 ? (
+            <div className={styles.folderEmptyBox}>
+              <p>当前目录为空，推荐先创建一个 SKILL.md 作为技能入口。</p>
+              <div className={styles.folderEmptyActions}>
+                <Button
+                  type="primary"
+                  size="small"
+                  icon={<CodeOutlined />}
+                  onClick={() => {
+                    form.setFieldsValue({ name: 'SKILL.md', content: '' });
+                    setDialogParentId(selectedNode?.id ?? null);
+                    setDialogMode('file');
+                  }}
+                >
+                  创建 SKILL.md
+                </Button>
+                <Button
+                  size="small"
+                  icon={<UploadOutlined />}
+                  onClick={() => fileUploadRef.current?.click()}
+                >
+                  上传文件
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className={styles.childGrid}>
+              {children.map(child => (
+                <button
+                  key={child.id}
+                  type="button"
+                  className={styles.childCard}
+                  onClick={() => void handleSelect([child.id])}
+                >
+                  <div className={styles.childCardTop}>
+                    <span
+                      className={
+                        child.entryType === 'folder'
+                          ? styles.childIconFolder
+                          : child.skillEntry
+                            ? styles.childIconSkill
+                            : styles.childIconFile
+                      }
+                    >
+                      {child.entryType === 'folder' ? (
+                        <FolderOutlined />
+                      ) : child.skillEntry ? (
+                        <FileMarkdownOutlined />
+                      ) : (
+                        <FileOutlined />
+                      )}
+                    </span>
+                    {child.skillEntry ? (
+                      <span className={styles.treeBadge}>SKILL</span>
+                    ) : child.entryType === 'folder' ? (
+                      <span className={styles.monoTag}>目录</span>
+                    ) : (
+                      <span className={styles.monoTag}>
+                        .{child.fileExt || 'txt'}
+                      </span>
+                    )}
+                  </div>
+                  <div className={styles.childCardName} title={child.name}>
+                    {child.name}
+                    {child.entryType === 'folder' ? '/' : ''}
+                  </div>
+                  <div className={styles.childCardMeta}>
+                    {child.entryType === 'folder'
+                      ? `${child.children?.length || 0} 个子项`
+                      : child.skillDescription ||
+                        (child.fileSize
+                          ? `${Math.max(1, Math.round(child.fileSize / 1024))} KB`
+                          : '点击查看或编辑')}
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className={styles.structureHintBox}>
+            <div className={styles.structureHintTitle}>
+              <BulbOutlined className={styles.folderSummaryIcon} />
+              <span>
+                推荐技能结构：按标准目录组织文件，当目录包含 SKILL.md
+                时会自动出现在 Agent 的技能导入列表中
+              </span>
+            </div>
+            <div className={styles.structureFlow}>
+              <span className={styles.structurePill}>技能目录</span>
+              <span className={styles.structurePlus}>+</span>
+              <span className={styles.structurePillAccent}>SKILL.md</span>
+              <span className={styles.structurePlus}>+</span>
+              <span className={styles.structurePill}>脚本 / 参考文件</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   const renderFileView = (): React.ReactElement => (
     <>
+      <div className={styles.fileBreadcrumbBar}>{renderBreadcrumb()}</div>
       <div className={styles.editorHeader}>
         <div className={styles.editorMeta}>
           <div className={styles.editorTitleRow}>
-            {selectedNode?.skillEntry ? (
-              <FileMarkdownOutlined />
-            ) : (
-              <FileOutlined />
-            )}
+            <span
+              className={
+                selectedNode?.skillEntry
+                  ? styles.treeIconSkill
+                  : styles.treeIconFile
+              }
+            >
+              {selectedNode?.skillEntry ? (
+                <FileMarkdownOutlined />
+              ) : (
+                <FileOutlined />
+              )}
+            </span>
             <div className={styles.editorTitle}>{selectedNode?.name}</div>
             {selectedNode?.skillEntry ? (
               <span className={styles.treeBadge}>SKILL</span>
             ) : null}
-            {dirty ? <span className={styles.monoTag}>未保存</span> : null}
+            {dirty ? <span className={styles.dirtyTag}>未保存</span> : null}
           </div>
           <div className={styles.editorSub}>
             {currentFile?.skillName ? (
@@ -792,6 +1072,7 @@ function SkillPage(): React.ReactElement {
             <span className={styles.monoTag}>
               .{currentFile?.fileExt || 'txt'}
             </span>
+            <span className={styles.shortcutHint}>⌘/Ctrl + S 快捷保存</span>
           </div>
           {currentFile?.skillDescription ? (
             <div
@@ -833,7 +1114,7 @@ function SkillPage(): React.ReactElement {
             loading={submitting}
             onClick={() => void handleSave()}
           >
-            保存
+            {dirty ? '保存更改' : '保存'}
           </Button>
         </div>
       </div>
@@ -897,6 +1178,14 @@ function SkillPage(): React.ReactElement {
             刷新
           </Button>
           <Button
+            icon={<UploadOutlined />}
+            loading={directoryUploading}
+            disabled={fileLoading || (submitting && !directoryUploading)}
+            onClick={() => directoryUploadRef.current?.click()}
+          >
+            上传目录
+          </Button>
+          <Button
             type="primary"
             icon={<PlusOutlined />}
             disabled={submitting || fileLoading}
@@ -907,14 +1196,6 @@ function SkillPage(): React.ReactElement {
             }}
           >
             新建文件夹
-          </Button>
-          <Button
-            icon={<UploadOutlined />}
-            loading={directoryUploading}
-            disabled={fileLoading || (submitting && !directoryUploading)}
-            onClick={() => directoryUploadRef.current?.click()}
-          >
-            上传目录
           </Button>
         </div>
       </header>
@@ -931,7 +1212,12 @@ function SkillPage(): React.ReactElement {
       <div className={styles.shell}>
         <div className={`${styles.panel} ${styles.sidebar}`}>
           <div className={styles.sidebarHeader}>
-            <h2 className={styles.sidebarTitle}>目录与文件</h2>
+            <div className={styles.sidebarHeaderTop}>
+              <h2 className={styles.sidebarTitle}>目录与文件</h2>
+              <span className={styles.rootCountBadge}>
+                {treeData.length} 个根目录
+              </span>
+            </div>
             <Input.Search
               aria-label="搜索 Skill 文件"
               placeholder="搜索文件或目录"
@@ -998,14 +1284,18 @@ function SkillPage(): React.ReactElement {
               <Skeleton active />
             </div>
           ) : fileError && selectedId ? (
-            <Alert
-              type="error"
-              showIcon
-              message={fileError}
-              action={
-                <Button onClick={() => void openFile(selectedId)}>重试</Button>
-              }
-            />
+            <div className={styles.fileErrorWrap}>
+              <Alert
+                type="error"
+                showIcon
+                message={fileError}
+                action={
+                  <Button onClick={() => void openFile(selectedId)}>
+                    重试
+                  </Button>
+                }
+              />
+            </div>
           ) : !selectedNode ? (
             renderEmpty()
           ) : selectedNode.entryType === 'folder' ? (
@@ -1039,6 +1329,12 @@ function SkillPage(): React.ReactElement {
           {deleteTarget?.entryType === 'folder'
             ? '删除后会同时移除该目录下的全部文件和子目录。'
             : '删除后不可恢复。'}
+          {dirty &&
+          deleteTarget &&
+          selectedId !== null &&
+          flattenNodes([deleteTarget]).some(item => item.id === selectedId)
+            ? ' 当前打开的文件有未保存修改，删除后也会一并丢失。'
+            : ''}
         </Typography.Text>
       </Modal>
 
@@ -1059,6 +1355,7 @@ function SkillPage(): React.ReactElement {
         onCancel={() => {
           if (submittingRef.current) return;
           setDialogParentId(null);
+          setRenameTarget(null);
           setDialogMode(null);
           form.resetFields();
         }}

@@ -15,7 +15,14 @@ import type {
 import React from 'react';
 
 // 开始节点参数类型定义
+export interface UploadPolicy {
+  extensions: string[];
+  maxMiB: number;
+  error: string;
+}
+
 export interface StartNodeType {
+  uploadPolicy?: UploadPolicy;
   name: string;
   type: string;
   allowedFileType?: string;
@@ -73,6 +80,7 @@ export interface ChatInfoType {
 
 // 聊天列表项类型定义
 export interface ChatListItem {
+  answerItem?: string;
   id: string;
   type: 'ask' | 'answer' | 'divider';
   runId?: string;
@@ -290,6 +298,7 @@ export interface FileUploadResponse {
 
 // 文件上传项扩展类型
 export interface FileUploadItem extends FileItem {
+  localFile?: File;
   id: string;
   name: string;
   size: number;
@@ -534,6 +543,7 @@ export interface SingleNodeDebuggingProps {
 }
 
 export interface RefInput {
+  uploadPolicy?: UploadPolicy;
   id: string;
   name: string;
   type: string;
@@ -544,6 +554,7 @@ export interface RefInput {
 }
 
 export interface UploadFileItem {
+  localFile?: File;
   id: string;
   name: string;
   size: number;

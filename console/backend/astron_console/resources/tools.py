@@ -109,6 +109,23 @@ def stored_schema(row):
     return schema
 
 
+def registered_endpoints(row):
+    """Derive every callable operation from the authorized tool version."""
+    schema = parsed(row.schema)
+    servers = schema.get("servers") or []
+    if not servers:
+        return [("http", (row.method or "GET").upper(), row.end_point)] if row.end_point else []
+    base = servers[0]["url"].rstrip("/")
+    return [
+        ("http", method.upper(), base + path)
+        for path, item in schema.get("paths", {}).items()
+        for method, operation in item.items()
+        if method.lower() in {"get", "post", "put", "delete", "patch", "head", "options", "trace"}
+        and isinstance(operation, dict)
+        and operation.get("operationId")
+    ]
+
+
 def editable_schema(row):
     draft = parsed(row.temporary_data)
     if isinstance(draft, dict) and draft.get("schema"):
@@ -456,6 +473,8 @@ def debug(request, pk):
         payload[key] = value
     for auth in schema_auth(schema):
         payload[auth["location"]][auth["parameterName"]] = auth["serviceToken"]
+    from .link_access import link_request_options
+
     failure_messages = {}
     if row.tool_tag == "builtin:aitools.image_generate":
         failure_messages[(30400, "AI Tools request failed (45003): ")] = (
@@ -467,6 +486,7 @@ def debug(request, pk):
         "/api/v1/tools/tool_debug",
         payload=payload,
         failure_messages=failure_messages,
+        **link_request_options([("http", payload["method"], row.end_point)]),
     )
     ToolHistory.objects.create(tool_id=row.tool_id or str(row.pk), uid=scope.uid, type=1)
     return result

@@ -463,6 +463,16 @@ def artifact_workflow(scope, workflow_id=None, flow_id=None, lock=False):
     return row
 
 
+def check_artifact_quota(workflow_id, size):
+    active = Artifact.objects.filter(workflow_id=workflow_id, deleted=False)
+    if active.count() >= getattr(
+        settings, "SKILL_SANDBOX_ARTIFACT_MAX_ACTIVE_FILES_PER_WORKFLOW", 1000
+    ) or (active.aggregate(total=Sum("file_size"))["total"] or 0) + size > getattr(
+        settings, "SKILL_SANDBOX_ARTIFACT_MAX_ACTIVE_TOTAL_SIZE_PER_WORKFLOW", 1024**3
+    ):
+        raise ValidationError("产物配额已满")
+
+
 def artifact_location(row):
     key = row.object_key or ""
     if (
@@ -647,13 +657,7 @@ def upload_artifact(request, console=False):
         workflow = artifact_workflow(scope, p.get("workflowId"), p.get("flowId"), True)
         if execution and workflow.pk != run.workflow_id:
             raise PermissionDenied
-        active = Artifact.objects.filter(workflow_id=workflow.pk, deleted=False)
-        if active.count() >= getattr(
-            settings, "SKILL_SANDBOX_ARTIFACT_MAX_ACTIVE_FILES_PER_WORKFLOW", 1000
-        ) or (active.aggregate(total=Sum("file_size"))["total"] or 0) + file.size > getattr(
-            settings, "SKILL_SANDBOX_ARTIFACT_MAX_ACTIVE_TOTAL_SIZE_PER_WORKFLOW", 1024**3
-        ):
-            raise ValidationError("产物配额已满")
+        check_artifact_quota(workflow.pk, file.size)
         key = f"workflow/artifacts/{workflow.pk}/{uuid.uuid4().hex}/{name}"
         storage.put(key, file, file.size, content_type, bucket)
         try:

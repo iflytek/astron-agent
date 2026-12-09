@@ -1,3 +1,4 @@
+import { GenerationBindings } from '@/components/model-generation-select';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -54,6 +55,7 @@ import {
   type AgentMemoryItem,
 } from '@/services/agents';
 import Conversation from './conversation';
+import AgentModelPicker from './agent-model-picker';
 import EditorPublishMenu from '@/components/publishing/editor-publish-menu';
 import SandboxFileBrowser from '@/components/sandbox-file-browser';
 import { errorText } from './errors';
@@ -526,6 +528,7 @@ const agentDraftSnapshot = (value: AgentDefinition | null) =>
         botType: value.botType,
         prompt: value.prompt,
         modelId: value.modelId,
+        generationModels: value.generationModels,
         tools: value.tools || [],
         skills: value.skills || [],
         mcpServerIds: value.mcpServerIds || [],
@@ -634,6 +637,7 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
   useEffect(() => {
     let active = true;
     setResourceError('');
+    setResources(null);
     if (mode === 'edit')
       getAgentResources(id)
         .then(value => {
@@ -690,6 +694,7 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
         botType: draft.botType,
         prompt: draft.prompt,
         modelId: draft.modelId,
+        generationModels: draft.generationModels,
         ...buildAgentResourceUpdate(draft, {
           tools: toolsChanged,
           skills: skillsChanged,
@@ -1058,35 +1063,19 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
                     </h2>
                     <p>设定 Agent 的行为，在右侧对话中测试效果。</p>
                   </div>
-                  <label className="agent-model-field">
-                    模型
-                    <Select
-                      aria-label="模型"
-                      className="agent-model-picker"
-                      disabled={busy}
-                      value={draft.modelId || undefined}
-                      placeholder="请选择模型"
-                      onChange={modelId => patch({ modelId })}
-                      options={[
-                        ...(draft.modelId &&
-                        !resources?.models.some(
-                          model => model.id === draft.modelId
-                        )
-                          ? [
-                              {
-                                value: draft.modelId,
-                                label:
-                                  draft.model || `当前模型 #${draft.modelId}`,
-                              },
-                            ]
-                          : []),
-                        ...(resources?.models.map(model => ({
-                          value: model.id,
-                          label: `${model.name}${model.provider ? ` · ${model.provider}` : ''}`,
-                        })) || []),
-                      ]}
-                    />
-                  </label>
+                  <AgentModelPicker
+                    modelId={draft.modelId}
+                    modelName={draft.model}
+                    models={resources?.models}
+                    busy={busy}
+                    loading={!resources && !resourceError}
+                    onChange={modelId => patch({ modelId })}
+                  />
+                  <GenerationBindings
+                    value={draft.generationModels}
+                    disabled={busy}
+                    onChange={generationModels => patch({ generationModels })}
+                  />
                   <div className="agent-loop-setting">
                     <div className="agent-loop-heading">
                       <label htmlFor="agent-tool-loop-count">

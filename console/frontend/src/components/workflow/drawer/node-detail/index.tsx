@@ -1,3 +1,4 @@
+import { WorkflowMedia } from '@/components/workflow/workflow-media';
 import { WorkflowNodeIcon } from '@/components/workflow/nodes/node-icon';
 import React, { useMemo, useEffect, useState } from 'react';
 import { Button, Drawer, Empty, Tabs, Tag } from 'antd';
@@ -74,7 +75,9 @@ function LastNodeRun({ node }: { node?: WorkflowNode }): React.ReactElement {
         .map(([label, value]) => (
           <section key={label} className="workflow-node-result-section">
             <h3>{label}</h3>
-            <pre tabIndex={0}>{formatResult(value)}</pre>
+            <WorkflowMedia value={value}>
+              <pre tabIndex={0}>{formatResult(value)}</pre>
+            </WorkflowMedia>
           </section>
         ))}
     </div>

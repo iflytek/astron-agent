@@ -15,11 +15,15 @@ interface ModelDisplayProps {
 }
 
 import type { NodeComponentProps } from '@/components/workflow/nodes/types';
-import React, { useState, useMemo, memo } from 'react';
+import React, { useState, memo } from 'react';
 import { useMemoizedFn } from 'ahooks';
 import { cloneDeep } from 'lodash';
 import { Tooltip } from 'antd';
-import { v4 as uuid } from 'uuid';
+import {
+  applyModelPorts,
+  isImagePort,
+  isReasoningPort,
+} from '../../model-ports';
 import { useTranslation } from 'react-i18next';
 import { FlowSelect } from '@/components/workflow/ui';
 import useFlowsManager from '@/components/workflow/store/use-flows-manager';
@@ -169,7 +173,6 @@ const useModelSelect = (id: string, models: WorkflowModel[]) => {
   const autoSaveCurrentFlow = useFlowsManager(
     state => state.autoSaveCurrentFlow
   );
-  const updateNodeRef = currentStore(state => state.updateNodeRef);
   const setNode = currentStore(state => state.setNode);
   const handleResetModelParams = useMemoizedFn(
     (currentSelectModel: WorkflowModel) => {
@@ -190,62 +193,6 @@ const useModelSelect = (id: string, models: WorkflowModel[]) => {
       autoSaveCurrentFlow();
     }
   );
-  const handleSparkLLMOutputs = useMemoizedFn(
-    (data: WorkflowNodeData, value: WorkflowModel) => {
-      if (
-        (data.nodeParam.serviceId === 'xdeepseekr1' ||
-          data?.nodeParam?.isThink) &&
-        !value?.isThink
-      ) {
-        data.outputs = data?.outputs?.filter(
-          item => item.customParameterType !== 'deepseekr1'
-        );
-      }
-
-      if (
-        !data?.nodeParam?.isThink &&
-        (value.serviceId === 'xdeepseekr1' || value?.isThink)
-      ) {
-        data.outputs = [
-          {
-            id: uuid(),
-            customParameterType: 'deepseekr1',
-            name: 'REASONING_CONTENT',
-            nameErrMsg: '',
-            required: false,
-            schema: {
-              default: t('workflow.nodes.modelSelect.modelThinkingProcess'),
-              type: 'string',
-            },
-          },
-          ...data.outputs,
-        ];
-      }
-    }
-  );
-
-  const handleSparkLLMInputs = useMemoizedFn(
-    (data: WorkflowNodeData, value: WorkflowModel) => {
-      if (value.serviceId === 'image_understanding' || value?.multiMode) {
-        data.inputs.unshift({
-          id: uuid(),
-          customParameterType: 'image_understanding',
-          name: 'SYSTEM_IMAGE',
-          schema: {
-            type: 'string',
-            value: { content: {}, type: 'ref' },
-          },
-        });
-      }
-      if (
-        data.nodeParam.serviceId === 'image_understanding' ||
-        data?.nodeParam?.multiMode
-      ) {
-        data.inputs.shift();
-      }
-    }
-  );
-
   const handleRetryConfig = useMemoizedFn((data: WorkflowNodeData) => {
     if (data.retryConfig?.errorStrategy !== 1 || !currentNode) return;
 
@@ -277,7 +224,8 @@ const useModelSelect = (id: string, models: WorkflowModel[]) => {
       data.nodeParam.url = value.url;
       data.nodeParam.modelId = value.id;
       data.nodeParam.isThink = value.isThink;
-      data.nodeParam.multiMode = value.multiMode;
+      data.nodeParam.multiMode =
+        value.capabilities?.imageInput === 'supported' || value.multiMode;
       data.nodeParam.modelName = value.name;
       data.nodeParam.modelEnabled = true;
       data.nodeParam.llmIdErrMsg = '';
@@ -288,15 +236,15 @@ const useModelSelect = (id: string, models: WorkflowModel[]) => {
 
   const handleModelChange = useMemoizedFn(
     (data: WorkflowNodeData, value: number | string) => {
-      const currentModel = models.find(model => model.llmId === value);
+      const currentModel = models.find(model => model.id === value);
       if (!currentModel) return;
       if (id?.startsWith('spark-llm')) {
-        handleSparkLLMOutputs(data, currentModel);
-        handleSparkLLMInputs(data, currentModel);
+        applyModelPorts(
+          data,
+          currentModel,
+          t('workflow.nodes.modelSelect.modelThinkingProcess')
+        );
         handleRetryConfig(data);
-      }
-      if (data.nodeParam.isThink !== currentModel.isThink) {
-        updateNodeRef(id);
       }
       updateNodeParams(data, currentModel);
       setNode(id, old => {
@@ -317,7 +265,12 @@ const useModelSelect = (id: string, models: WorkflowModel[]) => {
 };
 
 function index({ id, data }: NodeComponentProps): React.ReactElement {
-  const { handleChangeNodeParam, nodeParam, models } = useNodeCommon({
+  const {
+    handleChangeNodeParam,
+    nodeParam,
+    models,
+    model: currentSelectModel,
+  } = useNodeCommon({
     id,
     data,
   });
@@ -326,10 +279,22 @@ function index({ id, data }: NodeComponentProps): React.ReactElement {
   const canvasesDisabled = useFlowsManager(state => state.canvasesDisabled);
   const [showModelParmas, setShowModelParmas] = useState(false);
 
-  const currentSelectModel = useMemo(() => {
-    return models.find(model => model.llmId === nodeParam?.llmId);
-  }, [nodeParam, models]);
+  const catalog = useFlowsManager(state => state.modelCatalog);
+  const appId = useFlowsManager(state => state.currentFlow?.appId);
+  const reloadModels = useFlowsManager(state => state.setModels);
+  const catalogStatus = catalog?.appId === appId ? catalog?.status : undefined;
+  const hasReference = Boolean(nodeParam.modelId || nodeParam.llmId);
+  const missingModel =
+    catalogStatus === 'ready' && hasReference && !currentSelectModel;
 
+  const retainedPorts =
+    currentSelectModel &&
+    id.startsWith('spark-llm') &&
+    ((currentSelectModel.multiMode !== true &&
+      currentSelectModel.capabilities?.imageInput !== 'supported' &&
+      data.inputs.some(isImagePort)) ||
+      (currentSelectModel.isThink !== true &&
+        data.outputs.some(isReasoningPort)));
   return (
     <div className="rounded-md relative">
       <div className="flex items-center gap-2">
@@ -339,11 +304,19 @@ function index({ id, data }: NodeComponentProps): React.ReactElement {
             getPopupContainer={triggerNode =>
               triggerNode.parentElement ?? document.body
             }
-            value={currentSelectModel ? nodeParam?.llmId : nodeParam?.modelName}
+            disabled={canvasesDisabled || catalogStatus !== 'ready'}
+            loading={catalogStatus === 'loading'}
+            value={
+              currentSelectModel?.id ??
+              (hasReference
+                ? nodeParam.modelName ||
+                  String(nodeParam.modelId || nodeParam.llmId)
+                : undefined)
+            }
             onChange={value => handleModelChange(data, value)}
           >
             {models.map(model => (
-              <FlowSelect.Option key={model.llmId} value={model.llmId}>
+              <FlowSelect.Option key={model.id} value={model.id}>
                 <ModelItem model={model} nodeParam={nodeParam} t={t} />
               </FlowSelect.Option>
             ))}
@@ -354,6 +327,7 @@ function index({ id, data }: NodeComponentProps): React.ReactElement {
             type="text"
             aria-label="模型参数"
             title="模型参数"
+            disabled={!currentSelectModel}
             icon={<SlidersOutlined />}
             onClick={e => {
               e.stopPropagation();
@@ -361,7 +335,7 @@ function index({ id, data }: NodeComponentProps): React.ReactElement {
             }}
           />
         )}
-        {showModelParmas && (
+        {showModelParmas && currentSelectModel && (
           <ModelParams
             setShowModelParmas={setShowModelParmas}
             currentSelectModel={currentSelectModel}
@@ -370,7 +344,29 @@ function index({ id, data }: NodeComponentProps): React.ReactElement {
           />
         )}
       </div>
-      {nodeParam?.llmIdErrMsg && (
+      {catalogStatus === 'error' && (
+        <p role="alert" className="text-xs">
+          {t('workflow.nodes.modelSelect.loadFailed')}
+          <Button
+            type="link"
+            size="small"
+            onClick={() => appId && reloadModels(appId)}
+          >
+            {t('workflow.nodes.modelSelect.retry')}
+          </Button>
+        </p>
+      )}
+      {catalogStatus === 'ready' && retainedPorts && (
+        <p role="status" className="text-xs">
+          {t('workflow.nodes.modelSelect.retainedPorts')}
+        </p>
+      )}
+      {missingModel && (
+        <p role="alert" className="text-xs text-[#F74E43]">
+          {t('workflow.nodes.modelSelect.unavailable')}
+        </p>
+      )}
+      {!missingModel && nodeParam?.llmIdErrMsg && (
         <p className="text-xs text-[#F74E43]">{nodeParam?.llmIdErrMsg}</p>
       )}
     </div>

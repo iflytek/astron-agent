@@ -193,6 +193,7 @@ const useSingleNodeDebugging = (
       if (Array.isArray(input.default) && multiple) {
         input.default.push({
           id: fileId,
+          localFile: file,
           name: file.name,
           size: file.size,
           loading: true,
@@ -201,6 +202,7 @@ const useSingleNodeDebugging = (
         input.default = [
           {
             id: fileId,
+            localFile: file,
             name: file.name,
             size: file.size,
             loading: true,
@@ -313,6 +315,7 @@ function SingleNodeDebugging({
                   </div>
                 </div>
                 {renderParamInput(params, index, {
+                  nodeId: id,
                   handleChangeParam,
                   uploadComplete,
                   handleFileUpload,

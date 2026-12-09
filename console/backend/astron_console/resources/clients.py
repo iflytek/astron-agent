@@ -11,6 +11,18 @@ from .common import UpstreamError, http_url
 
 logger = logging.getLogger(__name__)
 
+TOOL_CONNECTION_MESSAGES = {
+    30203: "工具地址受网络策略限制，请检查业务网段",
+    30404: "Link 无法解析工具域名，请检查容器的 DNS",
+    30405: "工具拒绝访问，请检查鉴权配置",
+    30406: "Link 无法连接工具，请检查服务、端口和网络路由",
+    30703: "Link 无法连接 MCP 服务，请检查地址、服务状态和网络路由",
+    30709: "MCP 地址受网络策略限制，请检查业务网段",
+    30710: "MCP 地址被部署访问策略禁止",
+    30711: "Link 无法解析 MCP 域名，请检查容器的 DNS",
+    30712: "MCP 服务拒绝访问，请检查鉴权配置",
+}
+
 
 def call(
     setting,
@@ -41,6 +53,8 @@ def call(
                 for (failure_code, prefix), safe_message in failure_messages.items():
                     if code == failure_code and message.startswith(prefix):
                         raise UpstreamError(safe_message)
+            if setting == "RESOURCE_TOOL_URL" and code in TOOL_CONNECTION_MESSAGES:
+                raise UpstreamError(TOOL_CONNECTION_MESSAGES[code])
             raise UpstreamError(f"{setting} 返回失败")
         return body.get("data", body.get("payload"))
     except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
@@ -57,58 +71,13 @@ def normalize_provider(provider):
     raise ValidationError("不支持的模型协议")
 
 
-def probe_model(provider, endpoint, api_key, domain):
-    """Use vendor SDKs for a real minimal inference before saving credentials."""
-    http_url(endpoint)
-    if not api_key or not domain:
-        raise ValidationError("模型名称和 API Key 必填")
-    parts = urlsplit(endpoint)
+def chat_endpoint(provider, endpoint, domain):
+    parts = urlsplit(http_url(endpoint))
     path = parts.path.rstrip("/")
-    try:
-        if provider == "openai":
-            from openai import OpenAI
-
-            if path.endswith("/chat/completions"):
-                path = path[: -len("/chat/completions")]
-            base = urlunsplit((parts.scheme, parts.netloc, path, "", ""))
-            with OpenAI(api_key=api_key, base_url=base, timeout=30, max_retries=0) as client:
-                result = client.chat.completions.create(
-                    model=domain, messages=[{"role": "user", "content": "Hi"}], max_tokens=8
-                )
-            if not result.choices:
-                raise UpstreamError("模型返回内容为空")
-            return base.rstrip("/") + "/chat/completions"
-        if provider == "anthropic":
-            from anthropic import Anthropic
-
-            if path.endswith("/v1/messages"):
-                path = path[: -len("/v1/messages")]
-            base = urlunsplit((parts.scheme, parts.netloc, path, "", ""))
-            with Anthropic(api_key=api_key, base_url=base, timeout=30, max_retries=0) as client:
-                result = client.messages.create(
-                    model=domain, messages=[{"role": "user", "content": "Hi"}], max_tokens=8
-                )
-            if not result.content:
-                raise UpstreamError("模型返回内容为空")
-            return base.rstrip("/") + "/v1/messages"
-        from google import genai
-        from google.genai import types
-
-        path = path.split("/models/")[0]
-        if path.endswith("/v1beta"):
-            path = path[: -len("/v1beta")]
-        base = urlunsplit((parts.scheme, parts.netloc, path, "", ""))
-        with genai.Client(
-            api_key=api_key, http_options=types.HttpOptions(base_url=base, timeout=30000)
-        ) as client:
-            result = client.models.generate_content(
-                model=domain, contents="Hi", config=types.GenerateContentConfig(max_output_tokens=8)
-            )
-        if not result.candidates:
-            raise UpstreamError("模型返回内容为空")
-        return base.rstrip("/") + "/v1beta/models/" + quote(domain, safe="") + ":generateContent"
-    except (ValidationError, UpstreamError):
-        raise
-    except Exception as exc:
-        logger.warning("Model probe failed, provider=%s type=%s", provider, type(exc).__name__)
-        raise UpstreamError("模型连接验证失败，请检查地址、协议和凭据") from None
+    if provider == "google":
+        path = path.split("/models/")[0].removesuffix("/v1beta")
+        suffix = "/v1beta/models/" + quote(domain, safe="") + ":generateContent"
+    else:
+        suffix = "/v1/messages" if provider == "anthropic" else "/chat/completions"
+        path = path.removesuffix(suffix)
+    return urlunsplit((parts.scheme, parts.netloc, path + suffix, "", ""))

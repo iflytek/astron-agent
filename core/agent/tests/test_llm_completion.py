@@ -429,7 +429,12 @@ async def test_google_stop_reaches_official_constructor(stop: str | list[str]) -
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "capture,caller", [("false", "chat_open_api"), ("true", "workflow-authoring")]
+    "capture,caller",
+    [
+        ("false", "chat_open_api"),
+        ("true", "workflow-authoring"),
+        ("true", "workflow-llm-node"),
+    ],
 )
 async def test_trace_is_one_child_generation_and_closes_across_tasks(
     monkeypatch: pytest.MonkeyPatch,
@@ -461,7 +466,30 @@ async def test_trace_is_one_child_generation_and_closes_across_tasks(
         with tracer.start_as_current_span("workflow-node") as parent:
             stream = LLMCompletion(
                 LLMCompletionInputs.model_validate(
-                    request_body(meta_data={"caller": caller})
+                    request_body(
+                        meta_data={"caller": caller},
+                        messages=[
+                            {
+                                "role": "user",
+                                "content": [
+                                    {
+                                        "type": "text",
+                                        "text": "inspect generated artifacts",
+                                    },
+                                    {
+                                        "type": "image",
+                                        "mime_type": "image/png",
+                                        "base64": "SU1BR0VCWVRFUw==",
+                                    },
+                                    {
+                                        "type": "audio",
+                                        "mime_type": "audio/mp3",
+                                        "base64": "QVVESU9CWVRFUw==",
+                                    },
+                                ],
+                            }
+                        ],
+                    )
                 ),
                 "app",
             ).stream()
@@ -481,8 +509,127 @@ async def test_trace_is_one_child_generation_and_closes_across_tasks(
         assert generations[0].parent is not None
         assert generations[0].attributes is not None
         assert generations[0].parent.span_id == parent.get_span_context().span_id
-        assert "langfuse.observation.input" not in generations[0].attributes
+        if caller == "workflow-llm-node":
+            captured = generations[0].attributes["langfuse.observation.input"]
+            assert "inspect generated artifacts" in str(captured)
+            assert "base64" not in str(captured)
+            assert "SU1BR0VCWVRFUw==" not in str(captured)
+            assert "QVVESU9CWVRFUw==" not in str(captured)
+        else:
+            assert "langfuse.observation.input" not in generations[0].attributes
         assert "private-model-key" not in str(generations[0].attributes)
         assert model.closed
     finally:
         provider.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_anonymous_model_omits_credentials_on_the_sdk_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import MagicMock
+
+    from common.otlp.trace.span import Span
+
+    from agent.service.builder.base_builder import BaseApiBuilder
+
+    monkeypatch.setenv("OPENAI_API_KEY", "ambient-api-secret")
+    monkeypatch.setenv("OPENAI_ADMIN_KEY", "ambient-admin-secret")
+    monkeypatch.setenv("OPENAI_ORG_ID", "ambient-org")
+    monkeypatch.setenv("OPENAI_PROJECT_ID", "ambient-project")
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "x-custom-key: ambient-custom-secret")
+    config = request_body()["model_config"]
+    config.update(api_key="", auth_mode="none")
+    inputs = LLMCompletionInputs.model_validate(request_body(model_config=config))
+
+    calls = []
+
+    def receive(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        assert set(request.headers) == {
+            "host",
+            "x-stainless-raw-response",
+            "content-length",
+            "content-type",
+            "accept",
+        }
+        assert request.url == "https://models.example/v1/chat/completions"
+        assert json.loads(request.content)["model"] == config["domain"]
+        return httpx.Response(
+            200,
+            json={
+                "id": "sample",
+                "object": "chat.completion",
+                "created": 1,
+                "model": config["domain"],
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "ok"},
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+        )
+
+    async def unexpected_maas(*args: Any) -> str:
+        pytest.fail("An explicitly anonymous model looked up an application credential")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(receive))
+    monkeypatch.setattr(
+        BaseApiBuilder, "_create_http_client", lambda *args, **kwargs: client
+    )
+    monkeypatch.setattr(BaseApiBuilder, "query_maas_sk", unexpected_maas)
+    builder = BaseApiBuilder(app_id="test", span=MagicMock(spec=Span))
+    model = await builder.create_model(
+        app_id="test",
+        model_name=config["domain"],
+        base_url=config["api"],
+        provider=config["provider"],
+        auth_mode=inputs.model_config_inputs.auth_mode,
+    )
+    try:
+        from agent.api.schemas.llm_message import LLMMessage
+
+        message = LLMMessage(
+            role="user",
+            content=[
+                {"type": "text", "text": "test"},
+                {"type": "image", "mime_type": "image/png", "base64": "AQID"},
+                {"type": "audio", "mime_type": "audio/wav", "base64": "BAUG"},
+                {"type": "audio", "mime_type": "audio/mp3", "base64": "SUQz"},
+            ],
+        )
+        assert (await model.model.ainvoke([message.model_dump()])).content == "ok"
+        assert json.loads(calls[0].content)["messages"][0]["content"] == [
+            {"type": "text", "text": "test"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AQID"}},
+            {"type": "input_audio", "input_audio": {"data": "BAUG", "format": "wav"}},
+            {"type": "input_audio", "input_audio": {"data": "SUQz", "format": "mp3"}},
+        ]
+        assert len(calls) == 1
+    finally:
+        await model.aclose()
+
+
+@pytest.mark.parametrize(
+    "provider,key,mode",
+    [
+        ("google", "", "none"),
+        ("anthropic", "", "none"),
+        ("openai", "stale", "none"),
+        ("openai", "", "api_key"),
+        ("openai", "", "unknown"),
+    ],
+)
+def test_reject_invalid_model_auth(provider: str, key: str, mode: str) -> None:
+    from agent.api.schemas.workflow_agent_inputs import (
+        CustomCompletionModelConfigInputs,
+    )
+
+    config = request_body()["model_config"]
+    config.update(provider=provider, auth_mode=mode, api_key=key)
+    with pytest.raises(ValidationError):
+        LLMCompletionInputs.model_validate(request_body(model_config=config))
+    with pytest.raises(ValidationError):
+        CustomCompletionModelConfigInputs.model_validate(config)

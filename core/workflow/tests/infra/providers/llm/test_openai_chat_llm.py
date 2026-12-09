@@ -345,3 +345,55 @@ async def test_achat_preserves_errors_after_partial_stream(
         assert exc_info.value.code == CodeEnum.OPEN_AI_REQUEST_ERROR.code
         assert exc_info.value.cause_error == "stream failed"
         assert span.exceptions == [error]
+
+
+@pytest.mark.asyncio
+async def test_direct_sdk_for_anonymous_model_sends_no_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import MagicMock
+
+    import httpx
+
+    model = build_openai_chat_ai()
+    model.auth_mode = "none"
+    model.api_key = ""
+    model.model_url = "http://self-hosted/v1"
+    monkeypatch.setenv("OPENAI_API_KEY", "ambient-secret")
+    monkeypatch.setenv("OPENAI_ORG_ID", "ambient-org")
+    monkeypatch.setenv("OPENAI_PROJECT_ID", "ambient-project")
+    received = []
+
+    async def receive(
+        _transport: httpx.AsyncHTTPTransport, request: httpx.Request
+    ) -> httpx.Response:
+        received.append(request)
+        assert set(request.headers) == {
+            "host",
+            "content-length",
+            "content-type",
+            "accept",
+        }
+        assert request.url == "http://self-hosted/v1/chat/completions"
+        chunk = build_chunk(
+            [{"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"}]
+        )
+        return httpx.Response(
+            200,
+            text=f"data: {chunk.model_dump_json()}\n\ndata: [DONE]\n\n",
+            headers={"Content-Type": "text/event-stream"},
+        )
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", receive)
+    from workflow.extensions.otlp.trace.span import Span
+
+    span = MagicMock(spec=Span)
+    url = await model.assemble_url(span)
+    frames = [
+        frame
+        async for frame in model._recv_messages(
+            url, [{"role": "user", "content": "test"}], {}, span
+        )
+    ]
+    assert frames[0].msg["choices"][0]["delta"]["content"] == "ok"
+    assert len(received) == 1

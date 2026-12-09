@@ -170,6 +170,16 @@ def exercise(binary, config):
                     if key.lower() == "cache-control"
                 )
                 checked += 1
+            for path in (
+                "/api/model", "/model/chat-trial", "/api/model/17/generate",
+                "/agents/17/sessions/example/generate", "/super-agents",
+                "/super-agents/17/sessions/example/generate",
+                "/super-agents/17/sessions/example/stream", "/published/17/generate",
+            ):
+                payload = '{"requestId":"test"}'
+                _, result = routed("/console-api" + path, "backend", path, "POST", payload)
+                assert result["method"] == "POST" and result["body"] == payload
+                checked += 1
             _, upload = routed(
                 "/console-api/image/upload", "backend", "/image/upload", "POST", '{"avatar":"test"}'
             )

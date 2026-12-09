@@ -269,7 +269,14 @@ export function getCookie(cookieName: string): string {
  * @returns 请求key
  * @returns
  */
-const generateReqKey = (config: AxiosRequestConfig): string => {
+const generateReqKey = (config: AxiosRequestConfig): string | undefined => {
+  // Each mounted file preview owns its read and cancels it when unmounted.
+  if (
+    config.method === 'get' &&
+    config.responseType === 'blob' &&
+    config.signal
+  )
+    return undefined;
   const { method, url, params, data, headers } = config;
   return [
     method,
@@ -287,6 +294,7 @@ const generateReqKey = (config: AxiosRequestConfig): string => {
  */
 const addPendingRequest = (config: InternalAxiosRequestConfig): void => {
   const requestKey = generateReqKey(config);
+  if (!requestKey) return;
   config.cancelToken =
     config.cancelToken ||
     new axios.CancelToken(cancel => {
@@ -305,6 +313,7 @@ const removePendingRequest = (config?: AxiosRequestConfig): void => {
     return;
   }
   const requestKey = generateReqKey(config);
+  if (!requestKey) return;
   if (pendingRequest.has(requestKey)) {
     const cancelToken = pendingRequest.get(requestKey);
     cancelToken(requestKey);

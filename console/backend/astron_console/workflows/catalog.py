@@ -65,6 +65,12 @@ def models(request):
     rows = scoped(
         Model.objects.filter(is_deleted=False, enable=True), scope, "ModelController_list_POST"
     )
+    operation = {"image-generation": "image", "speech-generation": "speech"}.get(
+        request.GET.get("nodeType"), "chat"
+    )
+    rows = rows.filter(operation=operation)
+    if request.GET.get("nodeType") == "knowledge-pro-base":
+        rows = rows.exclude(auth_mode="none")
     return {
         "workflow": [
             {
@@ -150,6 +156,8 @@ def mcp_detail(request):
 @api_endpoint(["POST"])
 @upstream_errors
 def mcp_debug(request):
+    from astron_console.resources.link_access import link_request_options
+
     scope = scope_for(request, "ToolBoxController_debugToolV2_POST")
     row = select(mcp_rows(scope), request.payload.get("mcpServerId"), remote="mcp_id")
     arguments = request.payload.get("toolArgs", {})
@@ -159,6 +167,7 @@ def mcp_debug(request):
         "RESOURCE_TOOL_URL",
         "POST",
         "/api/v1/mcp/call_tool",
+        **link_request_options([("mcp", row.sort_link)]),
         payload={
             "mcp_server_url": row.sort_link,
             "tool_name": text(request.payload, "toolName", required=True),

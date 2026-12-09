@@ -1,3 +1,4 @@
+import { WorkflowMedia } from '@/components/workflow/workflow-media';
 import { useWorkflowExecutionView } from '../../../hooks/use-workflow-execution-view';
 import useWorkflowChatStore from '@/components/workflow/store/use-chat-store';
 import React, {
@@ -8,7 +9,7 @@ import React, {
   useCallback,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Image, message, Empty } from 'antd';
+import { message, Empty } from 'antd';
 import { LoadingOutlined } from '@ant-design/icons';
 import useFlowsManager from '@/components/workflow/store/use-flows-manager';
 import { isJSON } from '@/utils';
@@ -17,7 +18,6 @@ import JSONPretty from 'react-json-view';
 import copy from 'copy-to-clipboard';
 import { useSearchParams } from 'react-router-dom';
 import { useMemoizedFn } from 'ahooks';
-import { typeList } from '@/constants';
 import FeedbackDialog from '@/components/workflow/modal/feedback-dialog';
 
 // 类型导入
@@ -129,13 +129,20 @@ const MessageAsk = ({
   chat,
   renderInputElement,
 }: Pick<ChatContext, 'chat' | 'renderInputElement'>): React.ReactElement => {
+  const orderedInputs = [...(chat?.inputs || [])].sort((a, b) => {
+    const aIsFile = Boolean(a?.fileType);
+    const bIsFile = Boolean(b?.fileType);
+    if (aIsFile === bIsFile) return 0;
+    return aIsFile ? -1 : 1;
+  });
+
   return (
     <div className="workflow-chat-ask" key={chat.id}>
       <div className="flex items-center gap-4">
         <img src={icons.chatUser} className="w-9 h-9" alt="" />
       </div>
-      <div className="workflow-chat-ask-bubble w-fit min-w-[50px] p-3 flex flex-col gap-2.5 rounded-xl overflow-hidden">
-        {chat?.inputs?.map((input, index) => (
+      <div className="workflow-chat-ask-bubble w-fit min-w-[50px] flex flex-col gap-2.5 overflow-hidden">
+        {orderedInputs.map((input, index) => (
           <div key={index}>
             {renderInputElement(chat as ChatListItemExtended, input)}
           </div>
@@ -157,7 +164,10 @@ const MessageReplyContent = ({
 >): React.ReactElement => {
   return (
     <>
-      {(chat?.messageContent || chat?.reasoningContent || chat?.content) && (
+      {(chat?.answerItem ||
+        chat?.messageContent ||
+        chat?.reasoningContent ||
+        chat?.content) && (
         <div>
           <div>
             <MarkdownRender
@@ -180,20 +190,23 @@ const MessageReplyContent = ({
                 />
               </div>
             )}
-            {isJSON(chat?.content || '') ? (
-              <div onClick={e => e.stopPropagation()}>
-                <JSONPretty
-                  name={false}
-                  src={JSON.parse(chat?.content || '{}')}
-                  theme="rjv-default"
+            <WorkflowMedia value={chat.content} preview>
+              {isJSON(chat?.content || '') ? (
+                <div onClick={e => e.stopPropagation()}>
+                  <JSONPretty
+                    name={false}
+                    src={JSON.parse(chat?.content || '{}')}
+                    theme="rjv-default"
+                  />
+                </div>
+              ) : (
+                <MarkdownRender
+                  content={chat?.content || ''}
+                  isSending={debuggering && index === chatList?.length - 1}
                 />
-              </div>
-            ) : (
-              <MarkdownRender
-                content={chat?.content || ''}
-                isSending={debuggering && index === chatList?.length - 1}
-              />
-            )}
+              )}
+              <WorkflowMedia value={chat.answerItem} preview />
+            </WorkflowMedia>
             {chat?.option && (
               <div className="flex flex-col items-center gap-2 my-2">
                 {chat?.option?.map(item => (
@@ -858,61 +871,66 @@ const useChatContent = ({
 
   const renderInputElement = useMemoizedFn(
     (chat: ChatListItemExtended, input: StartNodeType): React.ReactElement => {
-      const firstFile = Array.isArray(input.default)
-        ? input.default[0]
-        : undefined;
-      const file =
-        typeof firstFile === 'object' && firstFile !== null
-          ? firstFile
-          : undefined;
-      const inputName = chat?.inputs?.length && chat.inputs.length > 1 && (
-        <div className="workflow-chat-input-name inline-block">
-          {input?.name}
-        </div>
-      );
-      if (input?.fileType === 'image' && input?.type === 'string') {
+      const allInputs = chat?.inputs || [];
+      const textInputs = allInputs.filter(item => !item?.fileType);
+      const isPrimaryUserText =
+        !input.fileType &&
+        input?.name === 'AGENT_USER_INPUT' &&
+        textInputs.length === 1;
+      const showLabel = allInputs.length > 1 && !isPrimaryUserText;
+
+      if (input.fileType) {
+        const files = Array.isArray(input.default)
+          ? input.default
+          : [input.default];
         return (
-          <div>
-            {inputName}
-            {Array.isArray(input?.default) && input.default.length > 0 && (
-              <div>
-                <Image src={file?.url} className="mt-2" alt="" />
-              </div>
+          <div className="workflow-chat-input-media-group">
+            {showLabel && (
+              <span
+                className="workflow-chat-input-pill"
+                title={input?.name || ''}
+              >
+                {input?.name}
+              </span>
             )}
+            <div className="attachment-strip">
+              {files.map((file, index) => (
+                <WorkflowMedia key={index} value={file} preview>
+                  <span>
+                    {typeof file === 'object'
+                      ? file.name
+                      : typeof file === 'string' &&
+                          !file.startsWith('workflow-upload:')
+                        ? file
+                        : '文件'}
+                    {typeof file === 'object' &&
+                    'unavailable' in file &&
+                    file.unavailable
+                      ? '（已失效）'
+                      : ''}
+                  </span>
+                </WorkflowMedia>
+              ))}
+            </div>
           </div>
         );
       }
-      if (input?.fileType) {
-        return (
-          <div>
-            {inputName}
-            {Array.isArray(input?.default) && input.default.length > 0 && (
-              <div className="flex gap-1 mt-2 item-center">
-                <div className="flex items-center justify-center w-[22px] h-[22px] bg-[#fff] rounded">
-                  <img
-                    src={typeList.get(input?.fileType)}
-                    className="w-[16px] h-[13px]"
-                    alt=""
-                  />
-                </div>
-                <span>{file?.name}</span>
-              </div>
-            )}
-          </div>
-        );
-      }
+
       return (
-        <div className="flex items-start gap-2.5">
-          {inputName}
-          <div className="workflow-chat-user-content inline-block flex-1 overflow-hidden min-h-[29px]">
+        <div className="workflow-chat-input-text-group">
+          {showLabel && (
+            <span
+              className="workflow-chat-input-pill"
+              title={input?.name || ''}
+            >
+              {input?.name}
+            </span>
+          )}
+          <div className="workflow-chat-user-content">
             {typeof input?.default === 'string' ? (
               <MarkdownRender content={input?.default} isSending={false} />
             ) : (
-              <div
-                style={{
-                  lineHeight: '29px',
-                }}
-              >{`${input?.default}`}</div>
+              <div>{`${input?.default}`}</div>
             )}
           </div>
         </div>

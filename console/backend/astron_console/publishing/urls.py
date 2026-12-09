@@ -1,5 +1,7 @@
 from django.urls import path
 
+from astron_console.resources.generation import published_turn
+
 from . import gateway, public_files, public_runtime, views
 
 urlpatterns = [
@@ -12,6 +14,7 @@ urlpatterns = [
     path("workflow/v1/stop", public_runtime.stop_api),
     path("agent/v1/chat/completions", public_runtime.agent_api),
     path("published/<int:bot_id>", public_runtime.published_detail),
+    path("published/<int:bot_id>/generate", published_turn),
     path("published/<int:bot_id>/chat", public_runtime.published_chat),
     path("published/<int:bot_id>/history", public_runtime.published_history),
     path("published/runs/<str:run_id>/<str:action>", public_runtime.published_control),

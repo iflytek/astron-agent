@@ -54,9 +54,9 @@ def _context(value: dict) -> dict:
     return value
 
 
-async def _request(action: str, payload: dict) -> dict:
+async def _request(action: str, payload: dict, *, timeout: float = 10) -> dict:
     try:
-        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
             response = await client.post(
                 _endpoint(action), json=payload, headers=_headers()
             )

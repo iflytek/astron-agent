@@ -12,6 +12,7 @@ from astron_console.http import api_endpoint, error_response
 from astron_console.publishing.models import Approval, Publication
 from astron_console.resources.clients import normalize_provider
 from astron_console.resources.common import page, scope_for, text
+from astron_console.resources.generation import current_operations
 from astron_console.resources.models import Model
 from astron_console.spaces.permissions import (
     identifier,
@@ -61,11 +62,11 @@ def can(scope, permission):
 
 
 def model_query(scope):
-    return scoped(Model.objects.filter(is_deleted=False), scope, MODEL_READ)
+    return scoped(Model.objects.filter(operation="chat", is_deleted=False), scope, MODEL_READ)
 
 
 def model_availability(model):
-    if not model.enable or not model.api_key or not model.url:
+    if not model.enable or not model.credentials_ready or not model.url:
         return "模型未启用或配置不完整"
     try:
         normalize_provider(model.provider)
@@ -80,7 +81,7 @@ def model_unavailability(scope, model_id):
     try:
         return model_availability(select(model_query(scope), model_id))
     except PermissionDenied:
-        return "模型不存在或当前空间无权访问"
+        return "原模型已移除或无权使用，请重新选择模型"
 
 
 def member_data(agent, scope):
@@ -121,12 +122,16 @@ def current_member(scope, reference):
 
 
 def agent_data(agent, scope):
+    from .media import agent_capabilities
+
     state = AgentState.objects.filter(agent_id=agent.pk).first()
     references = state.config.get("members", []) if state else []
     members = [current_member(scope, reference) for reference in references]
     model_reason = model_unavailability(scope, agent.model_id)
-    ready = not model_reason and any(
-        member["available"] and member["responsibility"] for member in members
+    bindings = state.config.get("generationModels", {}) if state else {}
+    ready = not model_reason and (
+        bool(bindings)
+        or any(member["available"] and member["responsibility"] for member in members)
     )
     can_edit = can(scope, WRITE)
     return {
@@ -134,6 +139,7 @@ def agent_data(agent, scope):
         "name": agent.bot_name or "",
         "description": agent.bot_desc or "",
         "modelId": agent.model_id,
+        "generationModels": bindings,
         "modelUnavailableReason": model_reason,
         "members": members,
         "timeoutSeconds": state.config.get("timeoutSeconds") if state else None,
@@ -143,6 +149,8 @@ def agent_data(agent, scope):
         },
         "revision": state.revision if state else 1,
         "currentVersionId": state.current_version_id if state else None,
+        "currentGenerationOperations": current_operations(state),
+        **agent_capabilities(scope, {"modelId": agent.model_id, "members": references}, state),
         "chatReady": bool(state and state.current_version_id is not None),
         "ready": ready,
         "canEdit": can_edit,
@@ -197,7 +205,15 @@ def configured_members(scope, values, previous):
 
 
 def save_config(agent, scope, payload, state, *, creating=False):
-    if set(payload) - {"name", "description", "modelId", "members", "revision", "timeoutSeconds"}:
+    if set(payload) - {
+        "name",
+        "description",
+        "modelId",
+        "members",
+        "revision",
+        "timeoutSeconds",
+        "generationModels",
+    }:
         raise ValidationError("包含不支持的 Super Agent 配置字段")
     if not creating:
         revision = identifier(payload.get("revision"), required=True)
@@ -215,6 +231,10 @@ def save_config(agent, scope, payload, state, *, creating=False):
             if reason:
                 raise ValidationError(reason)
         agent.model_id = model_id
+    if "generationModels" in payload:
+        from astron_console.resources.generation import generation_bindings
+
+        state.config["generationModels"] = generation_bindings(scope, payload["generationModels"])
     if "members" in payload:
         members = configured_members(scope, payload["members"], state.config.get("members", []))
         state.config = {**state.config, "members": members}

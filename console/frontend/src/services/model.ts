@@ -8,8 +8,6 @@ import type {
   ModelCreateParams,
   ModelDetailParams,
   ModelToggleOption,
-  LocalModelFile,
-  LocalModelParams,
 } from '@/types/model';
 
 export async function modelCreate(params: ModelCreateParams): Promise<void> {
@@ -86,19 +84,4 @@ export async function enabledModelAPI(
   return await http.put(
     `/api/model/${option}?modelId=${modelId}&llmSource=${llmSource}`
   );
-}
-
-// 获取本地模型文件列表
-export async function getLocalModelList(): Promise<LocalModelFile[]> {
-  const response: LocalModelFile[] = await http.get(
-    '/api/model/local-model/list'
-  );
-  return response || [];
-}
-
-// 新增/编辑本地模型
-export async function createOrUpdateLocalModel(
-  params: LocalModelParams
-): Promise<boolean> {
-  return await http.post('/api/model/local-model', params);
 }

@@ -279,6 +279,9 @@ function iteratorEditor() {
       '@/components/workflow/ui': {},
       '@/components/workflow/constant': { originOutputTypeList: [] },
       '@/components/workflow/hooks/use-one-click-update': {},
+      '../nodes/model-ports': loadTypeScript(
+        '../src/components/workflow/nodes/model-ports.ts'
+      ),
       '../nodes/node-icon-source': {
         workflowNodeIconSource: (_type, source) => source,
       },
@@ -584,4 +587,34 @@ test('actual Agent selection preserves custom names, remarks and configured exce
   const broken = validateAgentBranches(node, edges);
   assert.equal(broken.valid, false);
   assert.match(broken.errors[0].errorMsg, /异常处理节点存在未连接的边/);
+});
+
+test('model file references retain the generated media type in existing and new canvases', () => {
+  const model = { id: 'spark-llm::target', data: {} };
+  for (const [producer, declared, expected] of [
+    ['speech-generation', undefined, 'audio'],
+    ['image-generation', undefined, 'image'],
+    ['flow', 'image', 'image'],
+    ['flow', undefined, ''],
+  ]) {
+    const source = {
+      id: producer + '::source',
+      data: {
+        outputs: [
+          {
+            id: 'port',
+            name: 'file',
+            fileType: declared,
+            schema: { type: 'object' },
+          },
+        ],
+      },
+    };
+    const [group] = utilities.generateReferences(
+      [source, model],
+      [{ source: source.id, target: model.id }],
+      model.id
+    );
+    assert.equal(group.children[0].references[0].fileType, expected);
+  }
 });

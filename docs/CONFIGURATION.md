@@ -307,7 +307,6 @@ no manual configuration change is required. To explicitly disable Code nodes, se
 | TOOL_URL | Required | url | Tool service API address | http://core-link:18888 |
 | WORKFLOW_URL | Required | url | Workflow service API address (port defaults from CORE_WORKFLOW_PORT) | http://core-workflow:${CORE_WORKFLOW_PORT:-7880} |
 | SPARK_DB_URL | Required | url | Spark database service API address (port defaults from CORE_DATABASE_PORT) | http://core-database:${CORE_DATABASE_PORT:-7990} |
-| LOCAL_MODEL_URL | Required | url | Local model service address | http://127.0.0.1:33778 |
 
 ---
 

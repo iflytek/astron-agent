@@ -11,6 +11,7 @@ from django.http import Http404
 from django.utils import timezone
 
 from astron_console.agents.definitions import READ, WRITE, snapshot_definition, validate_resources
+from astron_console.agents.media import config_capabilities
 from astron_console.agents.models import Agent, AgentState, AgentVersion
 from astron_console.agents.super_definitions import SUPER_AGENT_VERSION, model_unavailability
 from astron_console.resources.common import number, parsed
@@ -156,7 +157,7 @@ def _snapshot_candidate(scope, bot_id, version_id=None, *, expected_revision=Non
             )
             if version is None:
                 raise Http404
-            graph = freeze_graph(scope, version.data)
+            graph = freeze_graph(scope, version.data, versioned=True)
             to_protocol(graph, workflow, scope)
         config = {
             "graph": graph,
@@ -446,7 +447,7 @@ def _submit_candidate(scope, candidate, channel, target_id, reason, initial_app_
         )
         return {"approvalRequired": True, "approvalId": approval.pk, "status": "PENDING"}
     publication = _activate(candidate, channel, target_id, initial_app_id=initial_app_id)
-    return {
+    result = {
         "approvalRequired": False,
         "publicationId": publication.pk,
         "candidateId": candidate.pk,
@@ -455,6 +456,12 @@ def _submit_candidate(scope, candidate, channel, target_id, reason, initial_app_
         "agentId": bot.pk,
         "status": "PUBLISHED",
     }
+    if candidate.resource_kind == super_release.SUPER_AGENT_KIND:
+        result["publishedChat"] = {
+            "chatMediaCapabilities": config_capabilities(scope, candidate.definition),
+            "currentGenerationOperations": list(candidate.definition.get("generationModels", {})),
+        }
+    return result
 
 
 def find_pending_approval(scope, bot, channel, target_id):

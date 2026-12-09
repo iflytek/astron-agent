@@ -432,7 +432,11 @@ const VirtualConfig: React.FC<HeaderFeedbackModalProps> = ({
   const getGenerationModels = async (): Promise<void> => {
     setModelError('');
     try {
-      const models = await getAllModels({ type: 0, filter: 0 });
+      const models = await getAllModels({
+        type: 0,
+        filter: 0,
+        operation: 'chat',
+      });
       setGenerationModels(
         models
           .filter(model => model.enabled)

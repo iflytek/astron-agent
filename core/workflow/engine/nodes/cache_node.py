@@ -36,6 +36,7 @@ from workflow.engine.nodes.loop.loop_node import (
 from workflow.engine.nodes.mcp.mcp_node import MCPNode
 from workflow.engine.nodes.memory import MemoryAddNode, MemorySearchNode
 from workflow.engine.nodes.message.message_node import MessageNode
+from workflow.engine.nodes.model_generation import GenerationNode
 from workflow.engine.nodes.params_extractor.pe_node import ParamsExtractorNode
 from workflow.engine.nodes.pgsql.pgsql_node import PGSqlNode
 from workflow.engine.nodes.plugin_tool.plugin_node import PluginNode
@@ -61,6 +62,8 @@ tool_classes = {
     "knowledge-pro-base": KnowledgeProNode,  # Professional knowledge base node with advanced features
     "knowledge-expert-base": KnowledgeExpertNode,  # Expert knowledge base node with advanced features
     "extractor-parameter": ParamsExtractorNode,  # Parameter extraction node for data parsing
+    "image-generation": GenerationNode,
+    "speech-generation": GenerationNode,
     "spark-llm": SparkLLMNode,  # Spark LLM node for language model interactions
     "decision-making": DecisionNode,  # Decision making node for conditional logic
     "if-else": IFElseNode,  # Conditional branching node for flow control

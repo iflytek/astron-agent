@@ -1,7 +1,16 @@
+import {
+  AgentMedia,
+  attachmentAccept,
+  attachmentSupport,
+  validateAttachments,
+} from '@/components/agent-media';
+import type { GenerationOperation, ModelCapabilities } from '@/types/model';
+import { uploadAgentFile, type AgentFile } from '@/services/agents';
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { Alert, Button, Drawer, Input, Modal, Skeleton } from 'antd';
 import {
   ArrowUpOutlined,
+  PaperClipOutlined,
   CheckOutlined,
   CopyOutlined,
   DeleteOutlined,
@@ -42,6 +51,7 @@ import MemberExecutionPanel, {
 import styles from './workspace.module.scss';
 
 interface TurnProps {
+  readonly agentId: number;
   readonly run: Run;
   readonly openFiles: (task: Dispatch) => void;
   readonly onSummarize: (id: string) => void;
@@ -49,6 +59,7 @@ interface TurnProps {
 }
 
 function Turn({
+  agentId,
   run,
   openFiles,
   onSummarize,
@@ -120,7 +131,20 @@ function Turn({
   return (
     <article className={styles.turn}>
       <div className={styles.questionRow}>
-        <div className={styles.question}>{run.question}</div>
+        <div className={styles.question}>
+          {run.question}
+          <div className="attachment-strip">
+            {run.files
+              ?.filter(file => file.direction !== 'output')
+              .map(file => (
+                <AgentMedia
+                  key={file.id}
+                  file={file}
+                  url={`/console-api/super-agents/${agentId}/files/${file.id}`}
+                />
+              ))}
+          </div>
+        </div>
       </div>
       <div className={styles.answer}>
         {active && taskList.length === 0 && (
@@ -151,6 +175,18 @@ function Turn({
           isSending={active}
         />
 
+        <div className="attachment-strip">
+          {run.files
+            ?.filter(file => file.direction === 'output')
+            .map(file => (
+              <AgentMedia
+                key={file.id}
+                file={file}
+                preview
+                url={`/console-api/super-agents/${agentId}/files/${file.id}`}
+              />
+            ))}
+        </div>
         {!active && run.status !== 'completed' && (
           <p role="status" className={styles.runTerminalNote}>
             {RUN_STATUS_LABELS[run.status] || run.status}
@@ -193,6 +229,8 @@ export interface SuperConversationProps {
   readonly id: number;
   readonly kind: AgentKind;
   readonly ready: boolean;
+  readonly mediaCapabilities?: ModelCapabilities;
+  readonly generationOperations?: GenerationOperation[];
   readonly disabledReason: string;
   readonly agentName?: string;
   readonly agentDescription?: string;
@@ -204,6 +242,8 @@ export default function SuperConversation({
   kind,
   ready,
   disabledReason,
+  generationOperations,
+  mediaCapabilities,
   agentName,
   agentDescription,
   memberCount = 0,
@@ -214,6 +254,10 @@ export default function SuperConversation({
   const [railOpen, setRailOpen] = useState(true);
   const [session, setSession] = useState<string | null>(null);
   const [runs, setRuns] = useState<Run[]>([]);
+  const [files, setFiles] = useState<AgentFile[]>([]);
+  const attachmentState = attachmentSupport(files, mediaCapabilities);
+  const [uploading, setUploading] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [fileMember, setFileMember] = useState<Dispatch | null>(null);
@@ -233,6 +277,7 @@ export default function SuperConversation({
   const retry = useRef<{
     message: string;
     requestId: string;
+    attachments: string;
     session: string;
   } | null>(null);
   const readSequence = useRef(0);
@@ -268,6 +313,7 @@ export default function SuperConversation({
     followOutput.current = true;
     sessionRef.current = sid;
     setSession(sid);
+    setFiles([]);
     setRuns([]);
     setReadError('');
     setActionError('');
@@ -366,6 +412,7 @@ export default function SuperConversation({
                 {
                   id: receivedId,
                   question,
+                  files: summary ? [] : files,
                   answer: '',
                   status: 'running',
                   events: summary
@@ -398,7 +445,16 @@ export default function SuperConversation({
 
   const send = async () => {
     const message = draft.trim();
-    if (!message || !ready || busy || reading || readError || action.current)
+    if (
+      !message ||
+      attachmentState.blocked ||
+      !ready ||
+      uploading ||
+      busy ||
+      reading ||
+      readError ||
+      action.current
+    )
       return;
     action.current = true;
     setActionError('');
@@ -413,22 +469,31 @@ export default function SuperConversation({
       selected = sessionRef.current || (await createSession());
       if (controller.signal.aborted) return;
       const earlier = retry.current;
+      const attachments = JSON.stringify(files.map(file => file.id));
       const request =
-        earlier?.message === message && earlier.session === selected
+        earlier?.message === message &&
+        earlier.session === selected &&
+        earlier.attachments === attachments
           ? earlier
-          : { message, session: selected, requestId: uuid() };
+          : { message, attachments, session: selected, requestId: uuid() };
       retry.current = request;
       await streamSuperAgent(
         id,
         selected,
-        { message, requestId: request.requestId },
+        {
+          message,
+          files: files.map(file => file.id),
+          requestId: request.requestId,
+        },
         consumer.onEvent,
         controller.signal
       );
+      setFiles([]);
       retry.current = null;
     } catch (cause) {
       if (mounted.current && !controller.signal.aborted) {
         if (!consumer.acknowledged()) setDraft(current => current || message);
+        else setFiles([]);
         setActionError(errorText(cause));
       }
     } finally {
@@ -513,7 +578,31 @@ export default function SuperConversation({
     }
   };
 
+  const upload = async (selected: FileList | null) => {
+    if (!selected?.length || action.current || busy || uploading) return;
+    const sid = sessionRef.current;
+    action.current = true;
+    setUploading(true);
+    setActionError('');
+    try {
+      validateAttachments(selected, files);
+      for (const file of Array.from(selected)) {
+        const uploaded = await uploadAgentFile(id, file, true);
+        if (!mounted.current || sessionRef.current !== sid) return;
+        setFiles(current => [...current, uploaded]);
+      }
+    } catch (reason) {
+      if (mounted.current) setActionError(errorText(reason));
+    } finally {
+      action.current = false;
+      if (mounted.current) {
+        setUploading(false);
+        if (fileInput.current) fileInput.current.value = '';
+      }
+    }
+  };
   const sendDisabled =
+    uploading ||
     !ready ||
     reading ||
     Boolean(readError) ||
@@ -722,6 +811,7 @@ export default function SuperConversation({
           {runs.map(run => (
             <Turn
               key={run.id}
+              agentId={id}
               run={run}
               openFiles={setFileMember}
               onSummarize={rid => void summarize(rid)}
@@ -744,17 +834,49 @@ export default function SuperConversation({
               <p className={styles.readinessBanner}>{disabledReason}</p>
             )}
             <div
+              onDragOver={e => {
+                if (e.dataTransfer.types.includes('Files')) e.preventDefault();
+              }}
+              onDrop={e => {
+                if (e.dataTransfer.files.length) {
+                  e.preventDefault();
+                  if (!sendDisabled) void upload(e.dataTransfer.files);
+                }
+              }}
+              onPaste={e => {
+                if (e.clipboardData.files.length) {
+                  e.preventDefault();
+                  if (!sendDisabled) void upload(e.clipboardData.files);
+                }
+              }}
               className={styles.composerCapsule}
               data-disabled={!ready || undefined}
             >
+              <div className="attachment-strip attachment-strip--draft">
+                {files.map(file => (
+                  <AgentMedia
+                    key={file.id}
+                    file={file}
+                    url={`/console-api/super-agents/${id}/files/${file.id}`}
+                    removeDisabled={busy || uploading}
+                    onRemove={() =>
+                      setFiles(current =>
+                        current.filter(item => item.id !== file.id)
+                      )
+                    }
+                  />
+                ))}
+              </div>
               <Input.TextArea
                 className={styles.composerInput}
                 variant="borderless"
                 aria-label={debug ? '测试消息' : '消息'}
                 placeholder={
-                  debug
-                    ? '输入测试消息'
-                    : `向 ${agentName || 'Super Agent'} 发送任务`
+                  generationOperations?.length
+                    ? '描述你希望生成的内容，或输入问题'
+                    : debug
+                      ? '输入测试消息'
+                      : `向 ${agentName || 'Super Agent'} 发送任务`
                 }
                 autoSize={{ minRows: 1, maxRows: 6 }}
                 maxLength={32000}
@@ -772,7 +894,28 @@ export default function SuperConversation({
                   }
                 }}
               />
+              {attachmentState.message && (
+                <p role="status">{attachmentState.message}</p>
+              )}
               <div className={styles.composerBottomBar}>
+                <input
+                  hidden
+                  ref={fileInput}
+                  type="file"
+                  multiple
+                  accept={attachmentAccept}
+                  onChange={e => void upload(e.target.files)}
+                />
+                <Button
+                  type="text"
+                  icon={<PaperClipOutlined />}
+                  aria-label="添加文件"
+                  title="添加文件"
+                  loading={uploading}
+                  disabled={sendDisabled || files.length >= 10}
+                  onClick={() => fileInput.current?.click()}
+                />
+
                 <div className={styles.composerActions}>
                   {busy ? (
                     <>
@@ -804,7 +947,9 @@ export default function SuperConversation({
                       className={styles.sendCircleButton}
                       aria-label="发送"
                       title="发送"
-                      disabled={sendDisabled || !draft.trim()}
+                      disabled={
+                        sendDisabled || attachmentState.blocked || !draft.trim()
+                      }
                       onClick={() => void send()}
                     >
                       <ArrowUpOutlined />

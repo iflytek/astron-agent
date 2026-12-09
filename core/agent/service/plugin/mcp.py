@@ -6,10 +6,10 @@ from typing import Any, cast
 
 import aiohttp
 from common.otlp.trace.span import Span
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 from agent.exceptions.plugin_exc import GetMcpPluginExc, RunMcpPluginExc
-from agent.service.plugin.base import BasePlugin, PluginResponse
+from agent.service.plugin.base import BasePlugin, PluginResponse, link_headers
 
 
 class McpPlugin(BasePlugin):
@@ -18,6 +18,8 @@ class McpPlugin(BasePlugin):
 
 
 class McpPluginRunner(BaseModel):
+    link_grant_token: SecretStr = SecretStr("")
+
     server_id: str
     server_url: str
     sid: str
@@ -45,7 +47,11 @@ class McpPluginRunner(BaseModel):
                     async with session.post(
                         run_url,
                         json=data,
-                        headers={"Content-Type": "application/json"},
+                        headers={
+                            "Content-Type": "application/json",
+                            **link_headers(self.link_grant_token),
+                        },
+                        allow_redirects=False,
                         timeout=timeout,
                     ) as response:
                         response.raise_for_status()
@@ -80,6 +86,8 @@ class McpPluginRunner(BaseModel):
 
 
 class McpPluginFactory(BaseModel):
+    link_grant_token: SecretStr = SecretStr("")
+
     app_id: str
     mcp_server_ids: list
     mcp_server_urls: list
@@ -116,6 +124,7 @@ class McpPluginFactory(BaseModel):
                     schema_template=await self.convert_tool(tool),
                     typ="mcp",
                     run=McpPluginRunner(
+                        link_grant_token=self.link_grant_token,
                         server_id=server_id,
                         server_url=server_url,
                         sid="",
@@ -147,6 +156,8 @@ class McpPluginFactory(BaseModel):
                     async with session.post(
                         list_url,
                         json=data,
+                        headers=link_headers(self.link_grant_token),
+                        allow_redirects=False,
                         timeout=timeout,
                     ) as response:
                         response.raise_for_status()

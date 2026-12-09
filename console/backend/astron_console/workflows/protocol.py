@@ -4,7 +4,13 @@ import copy
 
 from django.core.exceptions import PermissionDenied, ValidationError
 
-from astron_console.agents.resource_resolution import repo_query, scoped, select, tool_query
+from astron_console.agents.resource_resolution import (
+    repo_query,
+    scoped,
+    select,
+    select_model,
+    tool_query,
+)
 from astron_console.knowledge.models import Database, Document
 from astron_console.resources.clients import normalize_provider
 from astron_console.resources.common import parsed
@@ -19,6 +25,8 @@ CREDENTIAL_KEYS = {
     "authInfo",
     "authorization",
     "accessToken",
+    "linkGrantToken",
+    "link_grant_token",
     "refreshToken",
     "artifactUploadToken",
     "artifact_upload_token",
@@ -158,10 +166,21 @@ def authorized_plugin(scope, params):
     return tool
 
 
-def authorized_params(node, workflow, scope, *, use_configured_sandbox=False):
+def bound_mcp(scope, node, params):
+    return select(
+        scoped(
+            McpConfig.objects.filter(is_deleted=False), scope, "ToolBoxController_getDetail_GET"
+        ),
+        params.get("mcpServerId", params.get("serverId")),
+        remote=None if node["data"].get("authoringResourceKey") else "mcp_id",
+    )
+
+
+def authorized_params(node, workflow, scope, *, use_configured_sandbox=False, execution=False):
     """Authorize persistent references and provide only nonsecret runtime routing metadata."""
     params = clean_config(copy.deepcopy(node["data"].get("nodeParam", {})))
     kind = node["id"].split("::")[0]
+    link_resources = []
     if params.get("unresolvedMcpBinding"):
         plugin = params.get("plugin") or {}
         if not plugin.get("mcpServerIds") and not plugin.get("mcp_server_ids"):
@@ -172,11 +191,19 @@ def authorized_params(node, workflow, scope, *, use_configured_sandbox=False):
     params["executionUid"] = scope.uid
     params["executionSpaceId"] = scope.space_id
     if (
-        kind in {"spark-llm", "decision-making", "extractor-parameter", "knowledge-pro-base"}
+        kind
+        in {
+            "image-generation",
+            "speech-generation",
+            "spark-llm",
+            "decision-making",
+            "extractor-parameter",
+            "knowledge-pro-base",
+        }
         or (kind == "question-answer" and params.get("directAnswer", {}).get("handleResponse"))
         or (kind != "agent" and params.get("modelId"))
     ):
-        model = select(
+        model = select_model(
             scoped(
                 Model.objects.filter(is_deleted=False, enable=True),
                 scope,
@@ -184,7 +211,12 @@ def authorized_params(node, workflow, scope, *, use_configured_sandbox=False):
             ),
             params.get("modelId"),
         )
-        if not model.url or not model.api_key:
+        operation = {"image-generation": "image", "speech-generation": "speech"}.get(kind, "chat")
+        if model.operation != operation:
+            raise ValidationError("节点与模型用途不匹配，请重新选择模型")
+        if kind == "knowledge-pro-base" and model.auth_mode == "none":
+            raise ValidationError("知识库 Pro 节点需要带凭据的模型，请重新选择模型")
+        if not model.url or not model.credentials_ready:
             raise ValidationError("节点模型未配置")
         params.update(
             modelId=model.pk,
@@ -194,6 +226,7 @@ def authorized_params(node, workflow, scope, *, use_configured_sandbox=False):
         )
     if kind == "plugin":
         tool = authorized_plugin(scope, params)
+        link_resources.append(("http", (tool.method or "GET").upper(), tool.end_point))
         params.update(pluginId=tool.tool_id, version=tool.version, appId=tool.app_id)
     if kind in {"knowledge-base", "knowledge-expert-base", "knowledge-pro-base"}:
         key = "repoIds" if "repoIds" in params else "repoId"
@@ -248,15 +281,13 @@ def authorized_params(node, workflow, scope, *, use_configured_sandbox=False):
                 if isinstance(slot, str) and slot in input_names:
                     condition["varIndex"] = input_names[slot]
     if kind == "mcp":
-        mcp = select(
-            scoped(
-                McpConfig.objects.filter(is_deleted=False), scope, "ToolBoxController_getDetail_GET"
-            ),
-            params.get("mcpServerId", params.get("serverId")),
-            remote=None if node["data"].get("authoringResourceKey") else "mcp_id",
-        )
+        mcp = bound_mcp(scope, node, params)
+        pinned = params.get("mcpTargetRevision", 1 if execution else mcp.target_revision)
+        if pinned != mcp.target_revision:
+            raise ValidationError("MCP 服务地址已变更，请重新保存并发布工作流")
         params["mcpServerId"] = mcp.mcp_id or str(mcp.pk)
         params["mcpServerUrl"] = mcp.sort_link
+        link_resources.append(("mcp", mcp.sort_link))
     if kind == "rpa":
         assistant = select(
             scoped(
@@ -296,12 +327,17 @@ def authorized_params(node, workflow, scope, *, use_configured_sandbox=False):
             "workflowId": str(workflow.flow_id),
         }
         params["flowId"] = workflow.flow_id
+    if execution and link_resources:
+        from astron_console.resources.link_access import grant
+
+        if token := grant(link_resources):
+            params["linkGrantToken"] = token
     if "topN" in params:
         params["topN"] = str(params["topN"])
     return params
 
 
-def to_protocol(graph, workflow, scope, *, use_configured_sandbox=False):
+def to_protocol(graph, workflow, scope, *, use_configured_sandbox=False, execution=False):
     graph = normalize_graph(graph)
     nodes = []
     for node in iter_nodes(graph):
@@ -319,7 +355,11 @@ def to_protocol(graph, workflow, scope, *, use_configured_sandbox=False):
                         "nodeType": data.get("nodeMeta", {}).get("nodeType", "基础节点"),
                     },
                     "nodeParam": authorized_params(
-                        node, workflow, scope, use_configured_sandbox=use_configured_sandbox
+                        node,
+                        workflow,
+                        scope,
+                        use_configured_sandbox=use_configured_sandbox,
+                        execution=execution,
                     ),
                     "inputs": io_items(data.get("inputs", []), inputs=True),
                     "outputs": io_items(data.get("outputs", [])),

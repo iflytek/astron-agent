@@ -288,6 +288,17 @@ CONSOLE_INTERNAL_PATHS = (
     "/console-api/agents/internal/runs/run-id/steering",
     "/console-api/agents/artifacts/internal-upload",
 )
+# Reposting a generation with the same request ID queries its existing result.
+MODEL_EXECUTION_ROUTES = (
+    ("/console-api/model/chat-trial", 240),
+    ("/console-api/api/model/17/generate", 240),
+    ("/console-api/api/model/17/generations/example/file", 240),
+    ("/console-api/agents/17/sessions/example/generate", 1800),
+    ("/console-api/super-agents/17/sessions/example/generate", 1800),
+    ("/console-api/super-agents/17/sessions/example/stream", 1800),
+    ("/console-api/super-agents/17/runs/example/summarize", 1800),
+    ("/console-api/published/17/generate", 1800),
+)
 AGENT_STREAM_PATH = "/console-api/agents/147/sessions/test-session/stream"
 
 
@@ -402,6 +413,19 @@ def _verify_docker_agent_proxy(source: str) -> None:
         ))
     ):
         raise VerificationError("Docker published chat must preserve the unbuffered 1800s SSE contract")
+    for uri, timeout in MODEL_EXECUTION_ROUTES:
+        _, prefix, block = selected(uri)
+        upstream = prefix.removeprefix("/console-api")
+        if any(value not in block for value in (
+            f"proxy_pass http://console-hub:8080{upstream};",
+            f"proxy_read_timeout {timeout}s;",
+            f"proxy_send_timeout {timeout}s;",
+        )):
+            raise VerificationError("Docker model execution proxy changed: " + uri)
+    for uri in ("/console-api/api/model", "/console-api/super-agents"):
+        modifier, _, block = selected(uri)
+        if modifier != "=" or "proxy_read_timeout 30s;" not in block:
+            raise VerificationError("Docker collection POST must preserve body and avoid redirect: " + uri)
     if "/console-api/chat-message/" in source:
         raise VerificationError("obsolete direct core chat-message route remains")
     _, generic_prefix, generic_block = selected("/console-api/models")
@@ -505,27 +529,26 @@ def _verify_agent_ingress_routes(rendered: str) -> None:
     for unrelated in ("/console-api/agents-extra", "/console-api/agentsX", "/console-api/agents.json"):
         if selected(unrelated)[3] == document:
             raise VerificationError("Agent Ingress regex must retain the slash/end boundary")
-    published_path = "/console-api/published/42/stream"
-    chosen_path, chosen_type, chosen_backend, chosen_document = selected(published_path)
-    if (
-        chosen_type != "ImplementationSpecific"
-        or chosen_backend != "astron-agent-console-hub"
-        or any(value not in chosen_document for value in expected)
-    ):
-        raise VerificationError("published chat Ingress must preserve the unbuffered 1800s SSE contract")
-    published_rewrite = re.search(
-        r"nginx.ingress.kubernetes.io/rewrite-target:\s*([^\n]+)", chosen_document
-    )
-    if not published_rewrite:
-        raise VerificationError("published chat Ingress rewrite-target is missing")
-    published_match = re.match("^" + chosen_path, published_path, re.I)
-    rewritten = re.sub(
-        r"\$(\d+)",
-        lambda group: published_match.group(int(group.group(1))) or "",
-        published_rewrite.group(1).strip('"'),
-    )
-    if rewritten != "/published/42/stream":
-        raise VerificationError("published chat Ingress must preserve the upstream stream path")
+    for public_path in ["/console-api/published/42/chat", *(uri for uri, _ in MODEL_EXECUTION_ROUTES)]:
+        chosen_path, chosen_type, chosen_backend, chosen_document = selected(public_path)
+        if (
+            chosen_type != "ImplementationSpecific"
+            or chosen_backend != "astron-agent-console-hub"
+            or any(value not in chosen_document for value in expected)
+        ):
+            raise VerificationError("Ingress timeout or Console destination changed: " + public_path)
+        rewrite = re.search(
+            r"nginx.ingress.kubernetes.io/rewrite-target:\s*([^\n]+)", chosen_document
+        )
+        if not rewrite:
+            raise VerificationError("Ingress rewrite-target is missing: " + public_path)
+        match = re.match("^" + chosen_path, public_path, re.I)
+        rewritten = re.sub(
+            r"\$(\d+)", lambda group: match.group(int(group.group(1))) or "",
+            rewrite.group(1).strip('"'),
+        )
+        if rewritten != public_path.removeprefix("/console-api"):
+            raise VerificationError("Ingress rewrites model execution path incorrectly: " + public_path)
     if "/console-api/chat-message" in rendered:
         raise VerificationError("obsolete direct core chat-message route remains")
     for internal in CONSOLE_INTERNAL_PATHS:

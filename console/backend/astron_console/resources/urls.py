@@ -1,19 +1,33 @@
 from django.urls import path
 
-from . import config_views, mcp, model_views, platform_accounts, rpa, sandbox, tool_catalog, tools
+from . import (
+    config_views,
+    generation,
+    mcp,
+    model_trials,
+    model_views,
+    platform_accounts,
+    rpa,
+    sandbox,
+    tool_catalog,
+    tools,
+)
 
 urlpatterns = [
     path("config-info/get-list-by-category", config_views.configs),
     path("config-info/get-by-category-and-code", config_views.configs, {"single": True}),
+    path("api/model/<int:pk>/generate", generation.trial),
+    path("api/model/<int:pk>/generation-status/<str:request_id>", generation.trial_status),
+    path("api/model/<int:pk>/generations/<str:job_id>/file", generation.trial_download),
+    path("model/chat-trial", model_trials.trial),
     path("api/model", model_views.save_model),
     path("api/model/list", model_views.model_list),
     path("api/model/detail", model_views.detail),
     path("api/model/<int:pk>/credential", model_views.reveal_credential),
     path("api/model/delete", model_views.delete),
     path("api/model/category-tree", model_views.categories),
-    path("api/model/local-model", model_views.local_model),
-    path("api/model/local-model/list", model_views.local_files),
-    path("api/model/<str:option>", model_views.toggle),
+    path("api/model/enable", model_views.toggle, {"option": "enable"}),
+    path("api/model/disable", model_views.toggle, {"option": "disable"}),
     path("api/platform-account/cards", platform_accounts.cards),
     path("api/platform-account/runtime-config", platform_accounts.runtime_config),
     path("api/platform-account/<str:kind>", platform_accounts.config),

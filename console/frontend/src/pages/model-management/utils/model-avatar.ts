@@ -27,6 +27,10 @@ const officialBrands: [RegExp, string][] = [
   [/openai|chatgpt|\bgpt[-\s]|\bo[134](?:-|\b)/i, chatgptIcon],
 ];
 
+export function getEndpointModelAvatar(endpoint?: string | null): string {
+  return getOfficialEndpointAvatar(endpoint) || defaultModelAvatar;
+}
+
 function categoryBrand(nodes: CategoryNode[] = []): string {
   return nodes
     .flatMap(node => [node.key, node.name, categoryBrand(node.children)])
@@ -37,7 +41,7 @@ function categoryBrand(nodes: CategoryNode[] = []): string {
 export function getModelAvatar(model: ModelInfo | null): string {
   if (!model) return personalModelIcon;
   if (model.llmSource === LLMSource.CUSTOM) {
-    return getOfficialEndpointAvatar(model.url) || personalModelIcon;
+    return getEndpointModelAvatar(model.url);
   }
   if (model.icon) return model.icon;
   const endpointAvatar = getOfficialEndpointAvatar(model.url);

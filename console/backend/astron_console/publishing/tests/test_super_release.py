@@ -80,6 +80,43 @@ class SuperReleaseTests(TestCase):
         self.assertEqual(candidate.definition["members"][0]["timeoutSeconds"], 750)
         self.assertIsNone(super_release.snapshot(self.scope, self.bot)["timeoutSeconds"])
 
+    def test_publish_response_uses_the_activated_versions_chat_capabilities(self):
+        image = self.create_model("Image generator")
+        Model.objects.filter(pk=image.pk).update(operation="image")
+        Model.objects.filter(pk=self.model.pk).update(
+            capability_evidence={"imageInput": "supported", "audioInput": "unsupported"}
+        )
+        state = AgentState.objects.get(agent_id=self.bot.pk)
+        state.config["generationModels"] = {"image": image.pk}
+        state.save(update_fields=["config"])
+        candidate = services.create_candidate(self.scope, self.bot.pk)
+
+        # Another save can land between freezing the candidate and activating it.
+        state.config["generationModels"] = {}
+        state.save(update_fields=["config"])
+        draft_router = self.create_model("New router")
+        Model.objects.filter(pk=draft_router.pk).update(
+            capability_evidence={"audioInput": "supported"}
+        )
+        Agent.objects.filter(pk=self.bot.pk).update(model_id=draft_router.pk)
+        with patch.object(services, "create_candidate", return_value=candidate):
+            response = self.client.post(
+                f"/publish/bots/{self.bot.pk}",
+                {"publishType": "MARKET"},
+                content_type="application/json",
+            )
+        self.assertEqual(response.status_code, 200, response.content)
+        result = response.json()["data"]
+        state.refresh_from_db()
+        self.assertEqual(result["versionId"], state.current_version_id)
+        self.assertEqual(
+            result["publishedChat"],
+            {
+                "chatMediaCapabilities": {"imageInput": "supported", "audioInput": "unsupported"},
+                "currentGenerationOperations": ["image"],
+            },
+        )
+
     def test_browser_and_wechat_release_reject_stale_draft_revision(self):
         url = f"/publish/bots/{self.bot.pk}"
         details = self.client.get(url).json()["data"]

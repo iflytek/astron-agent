@@ -301,7 +301,6 @@ Tenant 使用 Python 3.11，在提供 HTTP 服务前初始化 MySQL 和启动凭
 | TOOL_URL | 必填 | url | 工具服务接口地址 | http://core-link:18888 |
 | WORKFLOW_URL | 必填 | url | 工作流服务接口地址(默认从 CORE_WORKFLOW_PORT 获取端口) | http://core-workflow:${CORE_WORKFLOW_PORT:-7880} |
 | SPARK_DB_URL | 必填 | url | Spark 数据库服务接口地址(默认从 CORE_DATABASE_PORT 获取端口) | http://core-database:${CORE_DATABASE_PORT:-7990} |
-| LOCAL_MODEL_URL | 必填 | url | 本地模型服务地址 | http://127.0.0.1:33778 |
 
 ---
 

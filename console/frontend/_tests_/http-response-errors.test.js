@@ -251,3 +251,27 @@ test('knowledge create handles HTTP rejection, keeps modal open and clears loadi
     tag: 'Ragflow-RAG',
   });
 });
+
+test('generation dialog and history can preview the same private file concurrently', async t => {
+  const { http } = createClient();
+  const server = createServer((request, response) => {
+    response.writeHead(200, { 'Content-Type': 'audio/mpeg' });
+    response.end('ID3audio');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  for (const route of ['agents', 'super-agents', 'published']) {
+    const url = `http://127.0.0.1:${server.address().port}/console-api/${route}/7/files/previously-generated`;
+    const preview = () =>
+      http.get(url, {
+        responseType: 'blob',
+        signal: new AbortController().signal,
+      });
+    const results = await Promise.all([preview(), preview()]);
+    assert.deepEqual(
+      results.map(result => result.data),
+      ['ID3audio', 'ID3audio']
+    );
+  }
+});

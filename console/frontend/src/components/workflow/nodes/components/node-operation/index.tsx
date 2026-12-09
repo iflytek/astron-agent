@@ -31,6 +31,7 @@ import { useMemoizedFn } from 'ahooks';
 import { useLocation } from 'react-router-dom';
 import { useNodeCommon } from '@/components/workflow/hooks/use-node-common';
 
+import { debugInputType } from '../../model-ports';
 import { debugWorkflowNode } from '@/services/flow';
 import { getActiveImportDependencyIssues } from '@/components/workflow/utils/workflow-import-dependencies';
 import useFlowStore from '@/components/workflow/store/use-flow-store';
@@ -289,19 +290,20 @@ const useNodeDebugger = (
     const refInputs = (currentNode.data.inputs || [])
       .filter(input => input?.schema?.value?.type === 'ref')
       ?.map(input => {
+        const { type, fileType } = debugInputType(currentNode.id, input);
         return {
           id: input.id,
           name: input.name,
           required: input?.required,
-          type: input?.schema?.type,
-          default: input?.fileType
+          type,
+          default: fileType
             ? []
             : input?.schema?.type === 'object'
               ? '{}'
               : input?.schema?.type.includes('array')
                 ? '[]'
                 : generateDefaultInput(input?.schema?.type),
-          fileType: input.fileType,
+          fileType,
         };
       });
     if (refInputs.length === 0) {

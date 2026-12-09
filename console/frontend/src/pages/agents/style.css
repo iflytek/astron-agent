@@ -618,34 +618,6 @@
   min-height: 78px;
 }
 
-.agents-files {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-bottom: 10px;
-}
-
-.agents-files > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 100%;
-  padding: 4px 6px 4px 9px;
-  border: 1px solid var(--agents-line);
-  border-radius: 5px;
-  color: var(--agents-muted);
-  background: #f7f9fd;
-  overflow-wrap: anywhere;
-}
-
-.agents-files button {
-  min-height: 24px;
-  padding: 2px 6px;
-  border: 0;
-  color: var(--agents-muted);
-  background: transparent;
-}
-
 .agents-page .agents-file-input {
   display: none;
 }
@@ -1307,11 +1279,6 @@
   border-radius: 10px;
   font-size: 18px;
 }
-.agents-composer .agents-files {
-  max-height: 80px;
-  overflow: auto;
-  margin-top: 8px;
-}
 
 .agent-steering-message {
   margin-top: 16px;
@@ -1626,6 +1593,9 @@
 }
 .agent-loop-setting {
   margin: 0 0 24px;
+}
+.agent-studio .agent-generation-bindings {
+  margin-bottom: 24px;
 }
 .agent-loop-heading {
   display: flex;

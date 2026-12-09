@@ -227,6 +227,36 @@ class DefinitionTests(TransactionTestCase):
             with connection.cursor() as cursor:
                 cursor.execute("ALTER TABLE chat_bot_base DROP COLUMN preserved_external_config")
 
+    def test_retired_model_version_requires_reselection(self):
+        self.model.delete()
+        response = self.write("post", f"/agents/{self.agent.pk}/versions", {})
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("请重新选择模型", response.json()["message"])
+
+    def test_anonymous_model_is_ready_for_agent_super_agent_and_workflow(self):
+        from astron_console.agents.resource_resolution import resolve_resources
+        from astron_console.agents.super_definitions import model_availability
+        from astron_console.workflows.authoring_catalog import model_catalog
+
+        self.model.enable = True
+        self.model.url = "http://inference.internal/v1"
+        self.model.provider = "openai"
+        self.model.auth_mode = "none"
+        self.model.api_key = ""
+        self.model.save()
+        scope = ResourceScope(self.user.pk, None, None)
+        resolved = resolve_resources(scope, {"modelId": self.model.pk})["model_config"]
+        self.assertEqual(resolved["auth_mode"], "none")
+        self.assertEqual(resolved["api_key"], "")
+        self.assertEqual(model_availability(self.model), "")
+        self.assertIn(f"model-{self.model.pk}", model_catalog(scope))
+
+        self.model.auth_mode = "api_key"
+        self.model.save(update_fields=["auth_mode"])
+        self.assertNotIn(f"model-{self.model.pk}", model_catalog(scope))
+        with self.assertRaises(ValidationError):
+            resolve_resources(scope, {"modelId": self.model.pk})
+
     def test_runtime_sandbox_selection_is_scoped_and_independent_of_skills(self):
         from astron_console.agents.resource_resolution import resolve_resources
 

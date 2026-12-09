@@ -1,3 +1,4 @@
+import { GenerationBindings } from '@/components/model-generation-select';
 import { type ReactElement, type RefObject } from 'react';
 import { Alert, Button, Input, Select } from 'antd';
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
@@ -214,6 +215,12 @@ export default function ConfigPanel({
               onChange={value => onUpdate({ modelId: value ?? null })}
             />
           </label>
+
+          <GenerationBindings
+            value={draft.generationModels}
+            disabled={!saved.canEdit || saving}
+            onChange={generationModels => onUpdate({ generationModels })}
+          />
 
           {saved.modelUnavailableReason &&
             saved.modelId &&

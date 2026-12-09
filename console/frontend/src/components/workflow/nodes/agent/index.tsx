@@ -166,7 +166,11 @@ export const AgentDetail = memo(({ id, data }: NodeComponentProps) => {
           </div>
         }
       />
-      <Inputs id={id} data={data} />
+      <Inputs
+        id={id}
+        data={data}
+        agentCapabilities={selected?.chatMediaCapabilities}
+      />
       <Outputs id={id} data={data} />
       <ExceptionHandling id={id} data={data} />
     </div>

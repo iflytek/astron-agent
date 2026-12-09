@@ -8,6 +8,8 @@ class NodeType(Enum):
 
     START = "node-start"
     END = "node-end"
+    IMAGE_GENERATION = "image-generation"
+    SPEECH_GENERATION = "speech-generation"
     LLM = "spark-llm"
     KNOWLEDGE_BASE = "knowledge-base"
     KNOWLEDGE_EXPERT = "knowledge-expert-base"

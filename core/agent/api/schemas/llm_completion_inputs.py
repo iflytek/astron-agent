@@ -3,7 +3,15 @@
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from common.utils.model_auth import ModelAuthMode, validate_model_auth
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from agent.api.schemas.base_inputs import MetaDataInputs
 
@@ -14,7 +22,13 @@ class CompletionModelConfig(BaseModel):
     provider: Literal["openai", "anthropic", "google"]
     domain: str = Field(min_length=1)
     api: str = Field(min_length=1)
-    api_key: str = Field(min_length=1, repr=False)
+    api_key: str = Field(default="", repr=False)
+    auth_mode: ModelAuthMode = "api_key"
+
+    @model_validator(mode="after")
+    def check_credentials(self) -> "CompletionModelConfig":
+        validate_model_auth(self.auth_mode, self.provider, self.api, self.api_key)
+        return self
 
     @field_validator("api")
     @classmethod

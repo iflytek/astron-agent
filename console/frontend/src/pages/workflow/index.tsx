@@ -35,7 +35,9 @@ const Index = (): React.ReactElement => {
   const initFlowData = useFlowsManager(state => state.initFlowData);
   const resetFlowsManager = useFlowsManager(state => state.resetFlowsManager);
   const setFlowResult = useFlowsManager(state => state.setFlowResult);
-  const loadingModels = useFlowsManager(state => state.loadingModels);
+  const loadingModels = useFlowsManager(
+    state => state.modelCatalog?.status === 'loading'
+  );
   const singleNodeDebuggingInfo = useFlowsManager(
     state => state.singleNodeDebuggingInfo
   );

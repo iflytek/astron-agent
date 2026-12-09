@@ -1,6 +1,7 @@
 """Public resource contracts for workflow authors and server-side binding checks."""
 
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db.models import Q
 
 from astron_console.agents.resource_resolution import repo_query, scoped, tool_query
 from astron_console.resources.common import parsed
@@ -108,11 +109,15 @@ def model_catalog(scope):
     entries = {}
     try:
         models = scoped(
-            Model.objects.filter(is_deleted=False, enable=True), scope, "ModelController_list_POST"
+            Model.objects.filter(operation="chat", is_deleted=False, enable=True),
+            scope,
+            "ModelController_list_POST",
         )
         for row in (
-            models.exclude(api_key__isnull=True)
-            .exclude(api_key="")
+            models.filter(
+                Q(auth_mode="none", provider="openai")
+                | (Q(auth_mode="api_key", api_key__isnull=False) & ~Q(api_key=""))
+            )
             .exclude(url__isnull=True)
             .exclude(url="")
             .only("name", "domain", "desc", "id", "provider", "multi_mode", "is_think")

@@ -144,7 +144,11 @@ def prepare_run(
         chain = extend_chain(chain, f"workflow:{workflow.flow_id}")
     else:
         if not retry_of:
-            graph = freeze_graph(scope, graph if graph is not None else workflow.data)
+            graph = freeze_graph(
+                scope,
+                graph if graph is not None else workflow.data,
+                versioned=version_id is not None,
+            )
         snapshots = freeze_dependencies(scope, workflow=workflow, graph=graph, previous=previous)
         snapshots["workflows"][str(workflow.flow_id)]["version_id"] = version_id
         chain = [f"workflow:{workflow.flow_id}"]
@@ -249,6 +253,39 @@ def core_payload(run):
     return core_request(run)[1]
 
 
+def resolve_canvas_uploads(run, scope, fixed_agents=None):
+    from astron_console.publishing.public_files import (
+        is_workflow_file_reference,
+        signed_workflow_file_url,
+        workflow_file_key,
+    )
+
+    from .upload_policy import input_policy, require_extension
+
+    result = dict(run.inputs)
+    node_id = run.graph["nodes"][0]["id"] if run.kind == "node-debug" else ""
+    policies = {}
+
+    def resolve(name, value):
+        if not is_workflow_file_reference(value):
+            return value
+        key = workflow_file_key(value, ["canvas", run.workflow_id, run.uid, run.space_id])
+        if name not in policies:
+            policies[name] = input_policy(
+                run.graph, scope, name, node_id=node_id, fixed_agents=fixed_agents
+            )
+        require_extension(policies[name], key)
+        return signed_workflow_file_url(key)
+
+    for name, value in run.inputs.items():
+        result[name] = (
+            [resolve(name, entry) for entry in value]
+            if isinstance(value, list)
+            else resolve(name, value)
+        )
+    return result
+
+
 def core_request(run):
     scope, workflow = reauthorize(run)
     from astron_console.publishing.public_files import resolve_workflow_file_inputs
@@ -261,13 +298,17 @@ def core_request(run):
     grant = check_root(root)
     use_configured_sandbox = grant is None and agent_sandbox_selection(scope)["enabled"]
     protocol = to_protocol(
-        run.graph, workflow, scope, use_configured_sandbox=use_configured_sandbox
+        run.graph, workflow, scope, use_configured_sandbox=use_configured_sandbox, execution=True
     )
     for node in protocol["data"]["nodes"]:
         if node["id"].startswith("ifly-code::"):
             node["data"]["nodeParam"]["sandbox"]["console"] = True
     subject = grant.caller_uid if grant is not None else root.uid
-    inputs = resolve_workflow_file_inputs(grant, run.inputs) if grant is not None else run.inputs
+    inputs = (
+        resolve_workflow_file_inputs(grant, run.inputs)
+        if grant is not None
+        else resolve_canvas_uploads(run, scope, root.snapshots.get("agents", {}))
+    )
     return workflow.app_id, {
         "protocol": protocol,
         "chat": {
@@ -372,6 +413,8 @@ def reconcile(run):
 async def stream_run(run, *, resume_content=None, resume_event_type="resume"):
     from astron_console.publishing.public_files import hide_workflow_file_references
 
+    from .input_files import display_event, run_input_files
+
     status, error = "interrupted", "upstream_disconnected"
     source = task = None
     paused = stopped = False
@@ -380,7 +423,8 @@ async def stream_run(run, *, resume_content=None, resume_event_type="resume"):
     try:
         if run.status not in {"running", "resuming"}:
             await sync_to_async(claim_run)(run, resume=resume_content is not None)
-        yield sse(run_data(run), "run")
+        files = run_input_files(run)
+        yield sse({**run_data(run), **({"inputFiles": files} if files else {})}, "run")
         if resume_content is None:
             app_id, payload = await sync_to_async(core_request)(run)
             path = "/workflow/v1/console/run"
@@ -421,7 +465,7 @@ async def stream_run(run, *, resume_content=None, resume_event_type="resume"):
             chunk = json.loads(raw)
             if not isinstance(chunk, dict):
                 raise ValueError("Invalid workflow event")
-            if run.kind == "published":
+            if files or run.kind == "published":
                 chunk = hide_workflow_file_references(chunk)
             # Runtime events contain outputs, never request model credentials/config.
             run.events.append(chunk)
@@ -452,7 +496,7 @@ async def stream_run(run, *, resume_content=None, resume_event_type="resume"):
             if paused and status != "failed":
                 status, error = "paused", ""
                 await sync_to_async(checkpoint)(run, status, error)
-            yield sse(chunk)
+            yield sse(display_event(run, chunk, files))
             sent = loop.time()
             if status in {"failed", "completed"}:
                 break

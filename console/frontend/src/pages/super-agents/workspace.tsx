@@ -27,7 +27,15 @@ const catalog = '/space/super-agents';
 function getDraft(agent: SuperAgent): Draft {
   const { name, description, modelId, members, revision, timeoutSeconds } =
     agent;
-  return { name, description, modelId, members, revision, timeoutSeconds };
+  return {
+    name,
+    description,
+    modelId,
+    members,
+    revision,
+    timeoutSeconds,
+    generationModels: agent.generationModels,
+  };
 }
 
 function comparable(value: Draft) {
@@ -35,6 +43,7 @@ function comparable(value: Draft) {
     value.name,
     value.description,
     value.modelId,
+    value.generationModels,
     value.timeoutSeconds,
     value.members.map(member => [
       member.agentId,
@@ -83,6 +92,14 @@ function reapplyEdits(
       original.description === local.description
         ? next.description
         : local.description,
+    generationModels: Object.fromEntries(
+      (['image', 'speech'] as const).map(key => [
+        key,
+        original.generationModels?.[key] === local.generationModels?.[key]
+          ? next.generationModels?.[key]
+          : local.generationModels?.[key],
+      ])
+    ),
     modelId: original.modelId === local.modelId ? next.modelId : local.modelId,
     timeoutSeconds:
       original.timeoutSeconds === local.timeoutSeconds
@@ -96,7 +113,7 @@ function readiness(agent: SuperAgent) {
   if (!agent.modelId || agent.modelUnavailableReason)
     return '请选择可用的路由模型。';
   if (!agent.members.some(member => member.available))
-    return '请添加至少一个可用成员。';
+    return '请添加可用成员并填写分工，或绑定生成模型。';
   return '请填写至少一个可用成员的分工并保存。';
 }
 
@@ -289,10 +306,15 @@ function Workspace({ id, chat }: WorkspaceProps): ReactElement {
             ? '请完善发布配置。'
             : undefined
       }
-      onPublished={currentVersionId =>
+      onPublished={(currentVersionId, publishedChat) =>
         setSaved(previous =>
-          previous
-            ? { ...previous, currentVersionId, chatReady: true }
+          previous && publishedChat
+            ? {
+                ...previous,
+                ...publishedChat,
+                currentVersionId,
+                chatReady: true,
+              }
             : previous
         )
       }
@@ -325,6 +347,8 @@ function Workspace({ id, chat }: WorkspaceProps): ReactElement {
           <SuperConversation
             id={id}
             kind="chat"
+            mediaCapabilities={saved.chatMediaCapabilities}
+            generationOperations={saved.currentGenerationOperations}
             ready={saved.chatReady ?? saved.ready}
             disabledReason={
               saved.currentVersionId == null
@@ -455,6 +479,10 @@ function Workspace({ id, chat }: WorkspaceProps): ReactElement {
             <SuperConversation
               id={id}
               kind="debug"
+              mediaCapabilities={saved.mediaCapabilities}
+              generationOperations={(['image', 'speech'] as const).filter(
+                k => saved.generationModels?.[k]
+              )}
               ready={saved.ready}
               disabledReason={readiness(saved)}
               agentName={saved.name}

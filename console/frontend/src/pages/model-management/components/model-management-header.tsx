@@ -6,7 +6,7 @@ import {
   ReloadOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
-import { Alert, Button, Input, Select } from 'antd';
+import { Alert, Button, Input } from 'antd';
 import { ModelInfo } from '@/types/model';
 import { useModelContext } from '../context/model-context';
 import styles from '../model-workspace.module.scss';
@@ -18,8 +18,6 @@ interface ModelManagementHeaderProps {
   onReload?: () => void;
   searchInput: string;
   setSearchInput?: (value: string) => void;
-  filterType?: number;
-  setFilterType?: (val: number) => void;
   setShowShelfOnly: (val: boolean) => void;
 }
 
@@ -30,8 +28,6 @@ const ModelManagementHeader: React.FC<ModelManagementHeaderProps> = ({
   onReload,
   searchInput,
   setSearchInput,
-  filterType = 0,
-  setFilterType,
   setShowShelfOnly,
 }) => {
   const { t } = useTranslation();
@@ -100,19 +96,6 @@ const ModelManagementHeader: React.FC<ModelManagementHeaderProps> = ({
           onChange={e => setSearchInput?.(e.target.value)}
         />
         <div className={styles.actions}>
-          {personal && (
-            <Select
-              aria-label="模型类型"
-              value={filterType}
-              style={{ width: 160 }}
-              options={[
-                { label: t('model.all'), value: 0 },
-                { label: t('model.thirdPartyModel'), value: 1 },
-                { label: t('model.localModel'), value: 2 },
-              ]}
-              onChange={setFilterType}
-            />
-          )}
           {onReload && (
             <Button icon={<ReloadOutlined />} onClick={onReload}>
               刷新

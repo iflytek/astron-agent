@@ -12,6 +12,7 @@ from agent.api.schemas.workflow_agent_inputs import (
 from agent.engine.deepagents_runner import DeepAgentsRunner
 from agent.exceptions.plugin_exc import KnowledgeQueryExc
 from agent.service.builder.base_builder import BaseApiBuilder
+from agent.service.plugin.generation import generation_plugin
 from agent.service.plugin.knowledge import KnowledgePluginFactory
 from agent.service.plugin.web_search import tavily_search_plugin
 from agent.service.runner.workflow_agent_runner import WorkflowAgentRunner
@@ -42,6 +43,7 @@ class WorkflowAgentRunnerBuilder(BaseApiBuilder):
                 base_url=self.inputs.model_config_inputs.api,
                 provider=self.inputs.model_config_inputs.provider,
                 api_key=self.inputs.model_config_inputs.api_key,
+                auth_mode=self.inputs.model_config_inputs.auth_mode,
             )
 
             try:
@@ -51,11 +53,22 @@ class WorkflowAgentRunnerBuilder(BaseApiBuilder):
                     tool_ids=self.inputs.plugin.tools,
                     mcp_server_ids=self.inputs.plugin.mcp_server_ids,
                     mcp_server_urls=self.inputs.plugin.mcp_server_urls,
+                    **(
+                        {"link_grant_token": token}
+                        if (
+                            token := self.inputs.plugin.link_grant_token.get_secret_value()
+                        )
+                        else {}
+                    ),
                     workflow_ids=self.inputs.plugin.workflow_ids,
                     console_context=self.inputs.meta_data.console_context,
                 )
                 plugins = [
                     *plugins,
+                    *(
+                        generation_plugin(kind, self.inputs.meta_data.console_context)
+                        for kind in self.inputs.plugin.generation_operations
+                    ),
                     *(
                         tavily_search_plugin(
                             tool.tool_id, tool.version, tool.api_key.get_secret_value()
@@ -67,6 +80,7 @@ class WorkflowAgentRunnerBuilder(BaseApiBuilder):
                     self.inputs.plugin.knowledge, sp
                 )
                 meta = self.inputs.meta_data
+                content = self.inputs.messages[-1].content
                 engine = DeepAgentsRunner(
                     model_handle=model,
                     plugins=plugins,
@@ -78,6 +92,7 @@ class WorkflowAgentRunnerBuilder(BaseApiBuilder):
                     answer_instruction=self.inputs.instruction.answer,
                     knowledge=knowledge,
                     question=self.inputs.get_last_message_content(),
+                    question_parts=content if isinstance(content, list) else None,
                     max_loop=self.inputs.max_loop_count,
                     steering_run_id=(
                         meta.run_id

@@ -6,8 +6,15 @@ import type {
   WorkflowReference,
 } from '@/components/workflow/types/domain';
 import React, { memo } from 'react';
-import { Button, Tooltip } from 'antd';
-import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
+import { Button, Dropdown, Tooltip } from 'antd';
+import { modelMediaKind } from '../../model-ports';
+import type { ModelCapabilities } from '@/types/model';
+import {
+  DeleteOutlined,
+  PlusOutlined,
+  PictureOutlined,
+  AudioOutlined,
+} from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import {
   FlowNodeInput,
@@ -19,6 +26,7 @@ import ChatHistory from '@/components/workflow/nodes/components/chat-history';
 import useFlowsManager from '@/components/workflow/store/use-flows-manager';
 import { useNodeCommon } from '@/components/workflow/hooks/use-node-common';
 import { EnabledChatHistory } from '@/components/workflow/nodes/components/single-input';
+import { ValidationField } from '@/components/workflow/nodes/components/validation-indicator';
 
 interface InputFieldProps extends NodeComponentProps {
   item: WorkflowInput;
@@ -40,25 +48,53 @@ function NameField({
   item,
   handleChangeInputParam,
 }: InputChangeProps): React.ReactElement {
-  if (item?.customParameterType === 'image_understanding') {
-    return (
-      <div className="flex items-center gap-2">
-        <span>{item?.name}</span>
-        <div className="bg-[#F0F0F0] px-2.5 py-0.5 rounded text-xs">Image</div>
-      </div>
-    );
-  }
+  const { t } = useTranslation();
+  const kind = modelMediaKind(item);
+  const Icon = kind === 'image' ? PictureOutlined : AudioOutlined;
   return (
-    <FlowNodeInput
-      nodeId={id}
-      id={`${id}-${item.id}-name`}
-      aria-label="参数名称"
-      maxLength={30}
-      value={item.name}
-      onChange={value =>
-        handleChangeInputParam(item.id, (data, val) => (data.name = val), value)
-      }
-    />
+    <ValidationField error={item?.nameErrMsg}>
+      <div
+        className={`workflow-parameter-name-box${
+          kind
+            ? ` workflow-parameter-name-media workflow-parameter-name-${kind}`
+            : ''
+        }`}
+      >
+        {kind && (
+          <Tooltip title={t(`workflow.nodes.common.${kind}Input`)}>
+            <span
+              className={`workflow-media-kind-badge workflow-media-kind-badge--${kind}`}
+              aria-label={t(`workflow.nodes.common.${kind}Input`)}
+            >
+              <Icon />
+            </span>
+          </Tooltip>
+        )}
+        <FlowNodeInput
+          nodeId={id}
+          id={`${id}-${item.id}-name`}
+          className="min-w-0 flex-1"
+          aria-label="参数名称"
+          aria-invalid={Boolean(item?.nameErrMsg)}
+          maxLength={30}
+          value={item.name}
+          onChange={value =>
+            handleChangeInputParam(
+              item.id,
+              (data, val) => {
+                if (kind) {
+                  data.fileType = kind;
+                  data.customParameterType =
+                    kind === 'image' ? 'image_understanding' : 'audio_input';
+                }
+                data.name = val;
+              },
+              value
+            )
+          }
+        />
+      </div>
+    </ValidationField>
   );
 }
 export function TypeSelector({
@@ -79,7 +115,11 @@ export function TypeSelector({
       aria-label={`${item.name || '参数'}的赋值方式`}
       value={item?.schema?.value?.type}
       options={[
-        { label: t('workflow.nodes.common.input'), value: 'literal' },
+        {
+          label: t('workflow.nodes.common.input'),
+          value: 'literal',
+          disabled: id.startsWith('agent::') && !!modelMediaKind(item),
+        },
         { label: t('workflow.nodes.common.reference'), value: 'ref' },
       ]}
       onChange={(value: 'literal' | 'ref') =>
@@ -147,24 +187,27 @@ export function LiteralField({
   handleChangeInputParam,
 }: InputChangeProps): React.ReactElement {
   return (
-    <FlowNodeInput
-      nodeId={id}
-      aria-label={`${item.name || '参数'}的值`}
-      value={
-        item.schema.value.type === 'literal'
-          ? typeof item.schema.value.content === 'string'
-            ? item.schema.value.content
-            : JSON.stringify(item.schema.value.content)
-          : ''
-      }
-      onChange={value =>
-        handleChangeInputParam(
-          item.id,
-          (data, val) => (data.schema.value.content = val),
-          value
-        )
-      }
-    />
+    <ValidationField error={item?.schema?.value?.contentErrMsg}>
+      <FlowNodeInput
+        nodeId={id}
+        aria-label={`${item.name || '参数'}的值`}
+        aria-invalid={Boolean(item?.schema?.value?.contentErrMsg)}
+        value={
+          item.schema.value.type === 'literal'
+            ? typeof item.schema.value.content === 'string'
+              ? item.schema.value.content
+              : JSON.stringify(item.schema.value.content)
+            : ''
+        }
+        onChange={value =>
+          handleChangeInputParam(
+            item.id,
+            (data, val) => (data.schema.value.content = val),
+            value
+          )
+        }
+      />
+    </ValidationField>
   );
 }
 
@@ -177,15 +220,13 @@ function RemoveButton({
     useNodeCommon({ id, data });
   if (!allowNoInputParams || canvasesDisabled) return null;
 
-  const isImageParam = item?.customParameterType === 'image_understanding';
   return (
-    <Tooltip title={isImageParam ? '图片参数不可删除' : '删除参数'}>
+    <Tooltip title="删除参数">
       <Button
         type="text"
         size="small"
         className="workflow-parameter-remove"
         aria-label={`删除参数 ${item.name || ''}`}
-        disabled={isImageParam}
         icon={<DeleteOutlined />}
         onClick={() => handleRemoveInputLine(item.id)}
       />
@@ -220,7 +261,7 @@ function ReferenceField({
         if (!isFixedInputsNode) {
           data.schema.type = val.type ?? data.schema.type;
         }
-        data.fileType = val.fileType;
+        data.fileType = modelMediaKind(data) ?? val.fileType;
       },
       {
         content: {
@@ -234,47 +275,95 @@ function ReferenceField({
     );
 
   return (
-    <FlowCascader
-      aria-label={`${item.name || '参数'}引用的变量`}
-      value={cascaderValue}
-      options={references}
-      handleTreeSelect={handleSelect}
-      onBlur={() => {
-        checkNode(id);
-        autoSaveCurrentFlow();
-      }}
-    />
+    <ValidationField error={item?.schema?.value?.contentErrMsg} hasArrow>
+      <FlowCascader
+        aria-label={`${item.name || '参数'}引用的变量`}
+        value={cascaderValue}
+        options={references}
+        handleTreeSelect={handleSelect}
+        onBlur={() => {
+          checkNode(id);
+          autoSaveCurrentFlow();
+        }}
+      />
+    </ValidationField>
   );
 }
 
 export function ErrorMessages({
-  item,
+  item: _item,
 }: {
   item: WorkflowInput;
-}): React.ReactElement {
-  const errors = [item?.nameErrMsg, item?.schema?.value?.contentErrMsg].filter(
-    Boolean
-  );
-  return errors.length ? (
-    <div className="workflow-parameter-errors" role="status">
-      {errors.map((error, index) => (
-        <p key={index}>{error}</p>
-      ))}
-    </div>
-  ) : (
-    <></>
-  );
+}): React.ReactElement | null {
+  return null;
 }
 
 function index({
   id,
   data,
+  agentCapabilities,
 }: React.PropsWithChildren<NodeComponentProps> & {
   allowAdd?: boolean;
+  agentCapabilities?: ModelCapabilities;
 }): React.ReactElement {
-  const { inputs, handleAddInputLine, handleChangeInputParam, allowAddInput } =
-    useNodeCommon({ id, data });
+  const {
+    inputs,
+    handleAddInputLine,
+    handleChangeInputParam,
+    allowAddInput,
+    nodeType,
+    model,
+  } = useNodeCommon({ id, data });
   const { t } = useTranslation();
+
+  const isModelNode = nodeType === 'spark-llm' || nodeType === 'agent';
+  const capabilities =
+    nodeType === 'agent' ? agentCapabilities : model?.capabilities;
+  const addButton = (
+    <Button
+      type="text"
+      size="small"
+      className="workflow-add-parameter"
+      icon={<PlusOutlined />}
+      aria-haspopup={isModelNode ? 'menu' : undefined}
+      onClick={isModelNode ? undefined : (): void => handleAddInputLine()}
+    >
+      {t('workflow.nodes.common.add')}
+    </Button>
+  );
+  const addControl = isModelNode ? (
+    <Dropdown
+      trigger={['click']}
+      autoFocus
+      menu={{
+        items: (['variable', 'image', 'audio'] as const).map(kind => {
+          const disabled =
+            (kind !== 'variable' &&
+              capabilities?.[kind === 'image' ? 'imageInput' : 'audioInput'] ===
+                'unsupported') ||
+            (kind === 'audio' &&
+              nodeType === 'spark-llm' &&
+              (model?.provider ?? data.nodeParam.source) === 'anthropic');
+          return {
+            key: kind,
+            label: t(`workflow.nodes.common.${kind}Input`),
+            disabled,
+            title: disabled
+              ? t('workflow.nodes.common.unsupportedInput')
+              : undefined,
+          };
+        }),
+        onClick: ({ key }) =>
+          handleAddInputLine(
+            key === 'audio' || key === 'image' ? key : undefined
+          ),
+      }}
+    >
+      {addButton}
+    </Dropdown>
+  ) : (
+    addButton
+  );
 
   return (
     <FLowCollapse
@@ -311,17 +400,7 @@ function index({
               <ErrorMessages item={item} />
             </div>
           ))}
-          {allowAddInput && (
-            <Button
-              type="text"
-              size="small"
-              className="workflow-add-parameter"
-              icon={<PlusOutlined />}
-              onClick={() => handleAddInputLine()}
-            >
-              {t('workflow.nodes.common.add')}
-            </Button>
-          )}
+          {allowAddInput && addControl}
         </div>
       }
     />

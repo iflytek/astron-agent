@@ -155,7 +155,6 @@ const useFlowsManagerStore = create<FlowsManagerStoreType>((set, get) => ({
     set({ showMultipleCanvasesTip }),
   setShowNodeList: (showNodeList: boolean): void => set({ showNodeList }),
   setIsLoading: (isLoading: boolean): void => set({ isLoading }),
-  setLoadingModels: (loadingModels: boolean): void => set({ loadingModels }),
   setEdgeType: (edgeType: string): void => set({ edgeType }),
   setWorkflowTracePanelOpen: (workflowTracePanelOpen: boolean): void =>
     set({ workflowTracePanelOpen }),

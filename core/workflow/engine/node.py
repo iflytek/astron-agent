@@ -14,7 +14,7 @@ from workflow.engine.entities.node_entities import NodeType
 from workflow.engine.entities.node_running_status import NodeRunningStatus
 from workflow.engine.entities.retry_config import RetryConfig
 from workflow.engine.entities.variable_pool import VariablePool
-from workflow.engine.entities.workflow_dsl import InputItem, Node, OutputItem
+from workflow.engine.entities.workflow_dsl import InputItem, Node, NodeRef, OutputItem
 from workflow.engine.nodes.base_node import BaseNode
 from workflow.engine.nodes.entities.node_run_result import (
     NodeRunResult,
@@ -50,6 +50,25 @@ _CHAIN_NODE_TYPES = {
     NodeType.PARAMETER_EXTRACTOR.value,
     NodeType.QUESTION_ANSWER.value,
 }
+
+
+def _model_input_file_type(item: InputItem) -> str:
+    """Recover the media type lost when older canvases bound a file as an object."""
+    if item.name in ("SYSTEM_AUDIO", "SYSTEM_IMAGE"):
+        return "audio" if item.name == "SYSTEM_AUDIO" else "image"
+    if item.fileType in ("image", "audio", "video"):
+        return item.fileType
+    ref = item.input_schema.value
+    if (
+        ref.type == "ref"
+        and isinstance(ref.content, NodeRef)
+        and ref.content.name == "file"
+    ):
+        producer = ref.content.nodeId.partition("::")[0]
+        return {"image-generation": "image", "speech-generation": "audio"}.get(
+            producer, item.fileType
+        )
+    return item.fileType
 
 
 def _langfuse_node_type(node_type: str) -> str:
@@ -1075,13 +1094,16 @@ class NodeFactory:
         else:
             input_keys = [node_input.name for node_input in inputs]
 
-        # Build input_to_filetype_map from input definitions
+        model_node = node.get_node_type() in {NodeType.LLM.value, NodeType.AGENT.value}
         input_to_filetype_map = {}
         for node_input in inputs:
-            input_name = node_input.name
-            file_type = node_input.fileType
-            if file_type:  # Only add to map if fileType is not empty
-                input_to_filetype_map[input_name] = file_type
+            kind = (
+                _model_input_file_type(node_input)
+                if model_node
+                else node_input.fileType
+            )
+            if kind:
+                input_to_filetype_map[node_input.name] = kind
 
         return node_class(
             node_id=node.id,

@@ -57,7 +57,9 @@ def browser_publication(request, bot_id):
     return publication, share.pk if share else None
 
 
-def workflow_inputs(config):
+def workflow_inputs(config, scope=None):
+    from astron_console.workflows.upload_policy import input_policy
+
     inputs = []
     for node in config["graph"].get("nodes", []):
         if not str(node.get("id", "")).startswith("node-start::"):
@@ -74,12 +76,26 @@ def workflow_inputs(config):
                     "required": bool(item.get("required", False)),
                     "allowedFileType": item.get("allowedFileType") or [],
                     "fileType": item.get("fileType"),
+                    **(
+                        {
+                            "uploadPolicy": input_policy(
+                                config["graph"],
+                                scope,
+                                item["name"],
+                                fixed_agents=config.get("executionSnapshots", {}).get("agents", {}),
+                            )
+                        }
+                        if scope and item.get("fileType") == "file"
+                        else {}
+                    ),
                 }
             )
     return inputs
 
 
 def public_data(publication):
+    from astron_console.agents.media import config_capabilities
+
     candidate = publication.candidate
     config = candidate.definition
     return {
@@ -90,8 +106,14 @@ def public_data(publication):
         "description": config.get("botDesc", ""),
         "avatar": config.get("avatar", ""),
         "prologue": config.get("prologue", ""),
-        "supportUpload": candidate.resource_kind == "agent",
-        "inputs": workflow_inputs(config) if candidate.resource_kind == "workflow" else [],
+        "generationOperations": list(config.get("generationModels", {})),
+        "mediaCapabilities": config_capabilities(candidate_scope(candidate), config)
+        if candidate.resource_kind in {"agent", SUPER_AGENT_KIND}
+        else {},
+        "supportUpload": candidate.resource_kind in {"agent", SUPER_AGENT_KIND},
+        "inputs": workflow_inputs(config, candidate_scope(candidate))
+        if candidate.resource_kind == "workflow"
+        else [],
     }
 
 
@@ -212,16 +234,12 @@ def prepare_public(
     config = candidate.definition if is_super else effective_definition(candidate.definition)
     from .public_files import authorize_inputs, file_data
 
-    if is_super and values.get("files"):
-        raise ValidationError("Super Agent 当前仅接受文本")
-    uploads = (
-        []
-        if is_super
-        else authorize_inputs(publication, caller, caller_space_id, values.get("files", []))
-    )
-    content = conversations.input_content(question, uploads)
-    if len(content) > 200000:
-        raise ValidationError("输入总长度超过200000字符")
+    def load_files(ids):
+        if kind != "console" and ids:
+            raise PermissionDenied
+        return authorize_inputs(publication, caller, caller_space_id, ids, share_id=share_id)
+
+    uploads = load_files(values.get("files", []))
     existing = PublicRunGrant.objects.filter(
         session_id=session_id,
         caller_uid=caller,
@@ -230,7 +248,7 @@ def prepare_public(
         publication_id=publication.pk,
         app_id=app_id,
     ).first()
-    if is_super and existing and existing.share_id != share_id:
+    if existing and existing.share_id != share_id:
         raise PermissionDenied
     session = None
     if existing:
@@ -286,7 +304,9 @@ def prepare_public(
         run_key["pk"] = hashlib.sha256(f"{session.pk}\0{request_id}".encode()).hexdigest()
         prior = AgentRun.objects.filter(pk=run_key["pk"], session=session).first()
         if prior:
-            if prior.question != question:
+            if prior.question != question or [f["id"] for f in prior.files] != [
+                f.pk for f in uploads
+            ]:
                 raise ValidationError("请求标识已用于另一条消息")
             if prior.status == "running":
                 raise ValidationError("此请求仍在生成，请刷新会话查看")
@@ -295,9 +315,15 @@ def prepare_public(
             return prior, grant, ()
     if session.active_run_id:
         raise ValidationError("当前会话仍在生成")
-    history = (
-        super_conversations.history_for(session) if is_super else conversations.history_for(session)
-    )
+    if is_super:
+        history = super_conversations.history_for(session)
+    else:
+        runtime = resolve_resources(scope, config, with_capabilities=True)
+        inputs = conversations.MessageInputs(
+            runtime["model_config"]["provider"], runtime.pop("mediaCapabilities", {})
+        )
+        content = inputs.content(question, uploads)
+        history = conversations.history_for(session, inputs=inputs, load_files=load_files)
     if is_super:
         config = {**config, "memberSnapshots": super_conversations.snapshot_members(scope, config)}
     run = AgentRun.objects.create(
@@ -323,7 +349,6 @@ def prepare_public(
             share_id=share_id,
         )
         return run, grant, (scope, agent, config, history)
-    runtime = resolve_resources(scope, config)
     if runtime["sandbox"].get("provider") == "docker":
         runtime["sandbox"] = {"enabled": False}
     context = register_agent_root(
@@ -741,8 +766,7 @@ def published_history(request, bot_id):
         caller_space_id=scope.space_id,
         identity_kind="console",
     )
-    if publication.candidate.resource_kind == SUPER_AGENT_KIND:
-        grants = grants.filter(share_id=share_id)
+    grants = grants.filter(share_id=share_id)
     session_id = request.GET.get("sessionId")
     if session_id:
         grants = grants.filter(session_id=session_id)
@@ -759,6 +783,8 @@ def published_history(request, bot_id):
             {
                 "id": str(row.pk),
                 "name": row.file_name,
+                "contentType": row.content_type,
+                "size": row.file_size,
                 "direction": "output",
                 "downloadUrl": f"/console-api/published/workflow-artifacts/{row.pk}",
             }

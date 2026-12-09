@@ -1,10 +1,6 @@
+import { ClockCircleOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import {
-  ModelInfo,
-  LLMSource,
-  ShelfStatus,
-  ModelCreateType,
-} from '@/types/model';
+import { ModelInfo, LLMSource, ShelfStatus } from '@/types/model';
 import React from 'react';
 import styles from '../../model-workspace.module.scss';
 import i18next from 'i18next';
@@ -20,7 +16,6 @@ interface ModelInfoDisplayProps {
   llmSource: string | null;
 }
 
-// 辅助函数
 const getShelfStatusText = (shelfStatus?: number): string => {
   if (shelfStatus === ShelfStatus.WAIT_OFF_SHELF)
     return i18next.t('model.toBeOffShelf');
@@ -30,11 +25,10 @@ const getShelfStatusText = (shelfStatus?: number): string => {
 
 const renderModelIcon = (modelDetail: ModelInfo | null): React.JSX.Element => {
   return (
-    <div className="w-[72px] h-[72px] flex justify-center items-center rounded-lg flex-shrink-0 border border-[#E2E8FF]">
+    <div className={styles.detailAvatar}>
       <img
         src={getModelAvatar(modelDetail)}
         alt=""
-        className="w-[72px] h-[72px] object-contain"
         onError={event => {
           if (event.currentTarget.getAttribute('src') !== defaultModelAvatar) {
             event.currentTarget.src = defaultModelAvatar;
@@ -56,45 +50,69 @@ const ModelInfoDisplay: React.FC<ModelInfoDisplayProps> = ({
     modelDetail?.llmSource === LLMSource.CUSTOM
       ? getModelProviderLabel(modelDetail?.provider)
       : null;
+  const shelfText = getShelfStatusText(modelDetail?.shelfStatus);
+  const extraTags = [...modelCategoryTags, ...modelScenarioTags].filter(
+    name => name !== t('model.other')
+  );
 
   return (
-    <>
-      <div className={styles.detailIdentity}>
-        {renderModelIcon(modelDetail)}
-        <div className="min-w-0 flex-1">
-          <h1>{modelDetail?.name}</h1>
-          <div className={styles.detailTags}>
-            {modelDetail?.type === ModelCreateType.LOCAL && (
-              <span className={styles.tag}>本地模型</span>
-            )}
-            {providerLabel && (
-              <span className={styles.tag}>{providerLabel}</span>
-            )}
-            {[...modelCategoryTags, ...modelScenarioTags]
-              .filter(name => name !== t('model.other'))
-              .map(name => (
-                <span key={name} className={styles.tag}>
-                  {name}
+    <section className={styles.detailHeroCard}>
+      <div className={styles.detailHeroTop}>
+        <div className={styles.detailIdentity}>
+          {renderModelIcon(modelDetail)}
+          <div className="min-w-0 flex-1">
+            <div className={styles.detailTitleRow}>
+              <h1>{modelDetail?.name}</h1>
+              <div className={styles.detailTags}>
+                <span className={styles.tagPrimary}>
+                  {t('model.' + (modelDetail?.operation || 'chat'))}
                 </span>
-              ))}
-            {getShelfStatusText(modelDetail?.shelfStatus) && (
-              <span className={styles.tag}>
-                {getShelfStatusText(modelDetail?.shelfStatus)}
-              </span>
+                {providerLabel && (
+                  <span className={styles.tag}>{providerLabel}</span>
+                )}
+                {modelDetail?.llmSource === LLMSource.CUSTOM && (
+                  <span
+                    className={
+                      modelDetail.enabled
+                        ? styles.statusPillSuccess
+                        : styles.statusPillNeutral
+                    }
+                  >
+                    <span className={styles.statusDot} aria-hidden="true" />
+                    {modelDetail.enabled ? '已启用' : '未启用'}
+                  </span>
+                )}
+                {extraTags.map(name => (
+                  <span key={name} className={styles.tag}>
+                    {name}
+                  </span>
+                ))}
+                {shelfText && (
+                  <span className={styles.statusPillWarn}>{shelfText}</span>
+                )}
+              </div>
+            </div>
+            {(modelDetail?.desc || bottomTexts.length > 0) && (
+              <p className={styles.detailDescription}>
+                {modelDetail?.desc || bottomTexts.join(' · ')}
+              </p>
+            )}
+            {modelDetail?.desc && bottomTexts.length > 0 && (
+              <p className={styles.detailSubMeta}>{bottomTexts.join(' · ')}</p>
             )}
           </div>
-          {modelDetail?.updateTime && (
-            <p className={styles.hint}>
-              {t('model.updatedAt')} {modelDetail.updateTime}
-            </p>
-          )}
         </div>
+
+        {modelDetail?.updateTime && (
+          <div className={styles.detailUpdatedAt}>
+            <ClockCircleOutlined />
+            <span>
+              {t('model.updatedAt')} {modelDetail.updateTime}
+            </span>
+          </div>
+        )}
       </div>
-      <p className={styles.detailDescription}>{modelDetail?.desc}</p>
-      {bottomTexts.length > 0 && (
-        <p className={styles.hint}>{bottomTexts.join(' · ')}</p>
-      )}
-    </>
+    </section>
   );
 };
 

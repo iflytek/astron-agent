@@ -1059,7 +1059,7 @@ test('description model selector consumes complete paginated models and offers o
     requests,
     Array(2).fill([
       '/api/model/list',
-      { type: 0, filter: 0, page: 1, pageSize: 100 },
+      { type: 0, filter: 0, operation: 'chat', page: 1, pageSize: 100 },
     ])
   );
   const source = readFileSync(

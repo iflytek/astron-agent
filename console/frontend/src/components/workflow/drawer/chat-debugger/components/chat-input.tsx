@@ -55,6 +55,7 @@ const useChatInput = (
     (file: File, index: number, multiple: boolean, fileId: string): void => {
       const fileUploadItem: FileUploadItem = {
         id: fileId,
+        localFile: file,
         name: file.name,
         size: file.size,
         loading: true,
@@ -232,23 +233,27 @@ function ChatInput({
           />
         </div>
       ) : (
-        startNodeParams.map((params: StartNodeType, index) => {
-          if (!params) return null;
-          return (
-            <div key={index} className="flex flex-col gap-2 px-5">
-              <div className="flex items-center gap-2">
-                <div className="flex gap-1 text-sm font-medium text-second">
-                  <span>{params.name}</span>
-                  {params.required && <span className="text-[#F74E43]">*</span>}
+        <div className="workflow-debugger-fields">
+          {startNodeParams.map((params: StartNodeType, index) => {
+            if (!params) return null;
+            return (
+              <div key={index} className="workflow-debugger-field">
+                <div className="workflow-debugger-field-head">
+                  <span className="workflow-debugger-field-name">
+                    <span>{params.name}</span>
+                    {params.required && (
+                      <span className="text-[#c93545]">*</span>
+                    )}
+                  </span>
+                  <span className="workflow-debugger-field-type">
+                    {renderType(params)}
+                  </span>
                 </div>
-                <div className="bg-[#F0F0F0] px-2.5 py-1 rounded text-xs">
-                  {renderType(params)}
-                </div>
+                {renderParamInput(params, index, { ...inputActions, disabled })}
               </div>
-              {renderParamInput(params, index, { ...inputActions, disabled })}
-            </div>
-          );
-        })
+            );
+          })}
+        </div>
       )}
     </div>
   );

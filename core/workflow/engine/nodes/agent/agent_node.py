@@ -1,8 +1,8 @@
 import asyncio
+import hashlib
 import json
 import os
 from typing import Any, Dict, List, Tuple
-from uuid import uuid4
 
 import aiohttp
 from aiohttp import ClientResponse, ClientTimeout
@@ -11,7 +11,7 @@ from common.otlp.trace.langfuse import (
     inject_trusted_langfuse_context,
     redact_trusted_trace_headers,
 )
-from pydantic import PrivateAttr
+from pydantic import Field, PrivateAttr
 
 from workflow.consts.engine.chat_status import ChatStatus
 from workflow.engine.callbacks.openai_types_sse import GenerateUsage
@@ -28,8 +28,12 @@ from workflow.exception.errors.err_code import CodeEnum
 from workflow.extensions.otlp.log_trace.node_log import NodeLog
 from workflow.extensions.otlp.trace.span import Span
 from workflow.infra import console_runtime
+from workflow.infra.providers.llm.agent_chat_llm import AgentChatAI, media_references
 from workflow.utils.credentials import credential_from_env_or_file
-from workflow.utils.trace_sanitization import serialize_trace_payload
+from workflow.utils.trace_sanitization import (
+    redact_private_workflow_upload_urls,
+    serialize_trace_payload,
+)
 
 WORKFLOW_INTERNAL_API_KEY_HEADER = "X-Workflow-Internal-Key"
 WORKFLOW_INTERNAL_API_KEY_PLACEHOLDER = "CHANGE_ME_WORKFLOW_INTERNAL_API_KEY"
@@ -61,6 +65,7 @@ class AgentNode(BaseNode):
     appId: str
     agentId: str | int | None = None
     stream: bool = True
+    input_to_filetype_map: dict[str, str] = Field(default_factory=dict)
     _runtime_domain: str = PrivateAttr(default="")
 
     def _build_agent_request_headers(self) -> dict[str, str]:
@@ -90,6 +95,30 @@ class AgentNode(BaseNode):
         )
         return headers
 
+    def _user_inputs(
+        self, inputs: dict, context: Any = None
+    ) -> tuple[list[dict], list[dict]]:
+        media = []
+        text_inputs = {}
+        for key, value in inputs.items():
+            kind = self.input_to_filetype_map.get(key)
+            if kind not in {"image", "audio"}:
+                text_inputs[key] = value
+                continue
+            media.extend(media_references(value, kind, context, private_only=True))
+        if len(media) > 10:
+            raise CustomException(
+                CodeEnum.AGENT_NODE_EXECUTION_ERROR, err_msg="最多10个媒体附件"
+            )
+        query = text_inputs.get("query", text_inputs.get("input"))
+        if query is None:
+            query = json.dumps(text_inputs, ensure_ascii=False)
+        messages = [
+            {"role": "user", "content": redact_private_workflow_upload_urls(str(query))}
+        ]
+
+        return messages, media
+
     async def _call_agent(
         self,
         inputs: dict,
@@ -107,10 +136,9 @@ class AgentNode(BaseNode):
         :param event_log_node_trace: Event logging for node execution
         :return: Tuple of (content_list, reasoning_content_list, token_usage)
         """
-        query = inputs.get("query", inputs.get("input"))
-        if query is None:
-            query = json.dumps(inputs, ensure_ascii=False)
-        messages = [{"role": "user", "content": str(query)}]
+        messages, media = self._user_inputs(
+            inputs, variable_pool.system_params.get(ParamKey.ConsoleContext)
+        )
 
         # Construct request headers
         headers = self._build_agent_request_headers()
@@ -130,6 +158,13 @@ class AgentNode(BaseNode):
                     "req_body": sanitized_req_body,
                 }
             )
+
+        if media:
+            parts = await AgentChatAI.inline_uploaded_media(
+                media, 10, req_body["model_config"]["provider"]
+            )
+            message = req_body["messages"][-1]
+            message["content"] = [{"type": "text", "text": message["content"]}, *parts]
 
         try:
             interval_timeout = (
@@ -252,13 +287,19 @@ class AgentNode(BaseNode):
                 err_msg="Agent references require a Console run",
             )
         console_runtime.validate_context(context)
+        branch = variable_pool.system_params.get(
+            ParamKey.GenerationBranch, default="root"
+        )
+        invocation = hashlib.sha256(
+            json.dumps([context["run_id"], self.node_id, branch]).encode()
+        ).hexdigest()
         return await console_runtime.request(
             "agent-runtime",
             {
                 "runId": context["run_id"],
                 "nodeId": self.node_id,
                 "query": messages[-1]["content"],
-                "invocationId": str(uuid4()),
+                "invocationId": invocation,
             },
         )
 
@@ -307,7 +348,14 @@ class AgentNode(BaseNode):
                 node_type=self.node_type,
                 process_data={},
                 status=WorkflowNodeExecutionStatus.SUCCEEDED,
-                inputs=inputs,
+                inputs={
+                    key: (
+                        "[已上传文件]"
+                        if self.input_to_filetype_map.get(key) in {"image", "audio"}
+                        else value
+                    )
+                    for key, value in inputs.items()
+                },
                 outputs=outputs,
                 token_cost=GenerateUsage(
                     completion_tokens=token_usage.get("completion_tokens", 0),

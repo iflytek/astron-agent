@@ -9,11 +9,11 @@ from typing import Any, List, Union
 import aiohttp
 from common.otlp.trace.span import Span
 from jsonschema import Draft202012Validator, SchemaError, ValidationError
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr
 from referencing import Registry
 
 from agent.exceptions.plugin_exc import GetToolSchemaExc, PluginExc, RunToolExc
-from agent.service.plugin.base import BasePlugin, PluginResponse
+from agent.service.plugin.base import BasePlugin, PluginResponse, link_headers
 
 # OpenAPI transport stays in core/link; this adapter only projects model arguments.
 _MISSING = object()
@@ -261,6 +261,8 @@ def _validate_value(schema: dict[str, Any], value: Any) -> None:
 
 
 class LinkPluginRunner(BaseModel):
+    link_grant_token: SecretStr = SecretStr("")
+
     app_id: str
     uid: str
     tool_id: str
@@ -361,7 +363,11 @@ class LinkPluginRunner(BaseModel):
                         run_url,
                         data=json.dumps(run_link_payload),
                         timeout=timeout,
-                        headers={"Content-Type": "application/json"},
+                        headers={
+                            "Content-Type": "application/json",
+                            **link_headers(self.link_grant_token),
+                        },
+                        allow_redirects=False,
                     ) as response:
                         response.raise_for_status()
                         if response.status == 200:
@@ -404,6 +410,7 @@ class LinkPlugin(BasePlugin):
 
 
 class LinkPluginFactory(BaseModel):
+    link_grant_token: SecretStr = SecretStr("")
     app_id: str
     uid: str
     tool_ids: List[Union[str, dict[str, Any]]]
@@ -540,6 +547,7 @@ class LinkPluginFactory(BaseModel):
             schema_template=f"tool_name:{action_name}, tool_description:{description}, tool_parameters:{json.dumps(model_schema, ensure_ascii=False)}",
             typ="link",
             run=LinkPluginRunner(
+                link_grant_token=self.link_grant_token,
                 app_id=self.app_id,
                 uid=self.uid,
                 tool_id=tool_id,

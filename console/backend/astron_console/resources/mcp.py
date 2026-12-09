@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.http import Http404
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
@@ -25,6 +26,7 @@ from .common import (
     text,
     upstream_errors,
 )
+from .link_access import link_request_options
 from .models import McpConfig
 
 READ = "ToolBoxController_getDetail_GET"
@@ -151,28 +153,42 @@ def save(request, pk=None):
         url = short["url"]
     # Confirm the actual server is reachable; core/link owns the MCP SDK and transport.
     result = clients.call(
-        "RESOURCE_TOOL_URL", "POST", "/api/v1/mcp/tool_list", payload={"mcp_server_urls": [url]}
+        "RESOURCE_TOOL_URL",
+        "POST",
+        "/api/v1/mcp/tool_list",
+        payload={"mcp_server_urls": [url]},
+        **link_request_options([("mcp", url)]),
     )
     servers = result.get("servers", []) if isinstance(result, dict) else []
     if not servers or any(server.get("server_status") != 0 for server in servers):
-        raise ValidationError("MCP服务连接失败")
+        raise ValidationError(discovery_result(servers)["connectionMessage"])
     # Console resolves authorized connections by URL. Re-registering a separate
     # Link identity on every edit creates unconsumed, orphaned registry entries.
     row.mcp_id = row.mcp_id or str(uuid4())
-    row.sort_link = url
     row.parameters = json.dumps(env)
     row.customize = bool(env)
     row.update_time = timezone.now()
-    row.save()
+    with transaction.atomic():
+        if row.pk:
+            current = McpConfig.objects.select_for_update().get(pk=row.pk, is_deleted=False)
+            if current.target_revision != row.target_revision:
+                raise ValidationError("MCP 地址已被修改，请刷新后重试")
+            if url != current.sort_link:
+                row.target_revision += 1
+        row.sort_link = url
+        row.save()
     logger.info("MCP connection saved id=%s", row.pk)
     return data(row)
 
 
 def discovery_result(servers):
     connected = bool(servers) and all(server.get("server_status") == 0 for server in servers)
+    problem = next((s.get("server_status") for s in servers if s.get("server_status")), None)
     return {
         "connectionStatus": "connected" if connected else "error",
-        "connectionMessage": "连接成功" if connected else "服务发现失败，请检查连接或稍后重试",
+        "connectionMessage": "连接成功"
+        if connected
+        else clients.TOOL_CONNECTION_MESSAGES.get(problem, "服务发现失败，请检查连接或稍后重试"),
         "tools": {
             "servers": [
                 {
@@ -206,6 +222,7 @@ def discover_many(rows):
             "POST",
             "/api/v1/mcp/tool_list",
             payload={"mcp_server_urls": list(dict.fromkeys(urls))},
+            **link_request_options([("mcp", url) for url in urls]),
         )
         servers = result.get("servers", []) if isinstance(result, dict) else []
         return {
@@ -272,6 +289,7 @@ def debug(request, pk):
         "RESOURCE_TOOL_URL",
         "POST",
         "/api/v1/mcp/call_tool",
+        **link_request_options([("mcp", row.sort_link)]),
         payload={
             "mcp_server_url": row.sort_link,
             "tool_name": text(request.payload, "name", required=True),

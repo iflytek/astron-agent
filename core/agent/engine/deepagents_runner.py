@@ -44,7 +44,7 @@ from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
 
 from agent.api.schemas.agent_response import AgentResponse, ToolExecution
-from agent.api.schemas.llm_message import LLMMessage
+from agent.api.schemas.llm_message import LLMMessage, trace_message
 from agent.api.schemas.workflow_agent_inputs import CustomCompletionPluginSkillInputs
 from agent.domain.models.providers import ModelHandle
 from agent.engine.plugin_tools import build_plugin_tools
@@ -198,7 +198,7 @@ class PlatformMiddleware(AgentMiddleware[HarnessState, Any, Any]):
         handle = self.runner.model_handle
         result: ModelResponse | None = None
         succeeded = False
-        input_messages = [m.model_dump() for m in request.messages]
+        input_messages = [trace_message(m.model_dump()) for m in request.messages]
         with self.span.start(
             "RunModelStream",
             attributes=langfuse_observation_attributes(
@@ -315,6 +315,7 @@ class DeepAgentsRunner(BaseModel):
     answer_instruction: str = ""
     knowledge: str = ""
     question: str = ""
+    question_parts: list[dict[str, Any]] | None = Field(default=None, repr=False)
     max_loop: int = Field(default=30, ge=1)
     steering_run_id: str = ""
 
@@ -497,7 +498,9 @@ class DeepAgentsRunner(BaseModel):
             self.max_loop,
         )
         messages = [m.model_dump() for m in self.chat_history]
-        messages.append({"role": "user", "content": self.question})
+        messages.append(
+            {"role": "user", "content": self.question_parts or self.question}
+        )
         # LangGraph's multi-mode iterator yields (mode, payload) tuples;
         # its public annotation also covers the single-mode overload.
         stream = cast(

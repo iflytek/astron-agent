@@ -90,7 +90,7 @@ export const initialStatus = {
   currentStore: undefined, //Current Store
   workflowTracePanelOpen: false, //Workflow Trace Panel
   edgeType: 'curve', //Edge Type
-  loadingModels: false, //Load Model List
+  modelCatalog: null,
   canvasesDisabled: false, //Disable Canvas
   showMultipleCanvasesTip: false, //Multiple Open Modal Tip
   updateNodeInputData: false, //Update Node Input Data
@@ -182,59 +182,58 @@ export const addTextNodeConfig = async (
 };
 // Set Models
 export const setModels = (appId: string, set: FlowsManagerSetter): void => {
+  const catalog = { appId, status: 'loading' as const };
   set({
-    loadingModels: true,
+    modelCatalog: catalog,
+    sparkLlmModels: [],
+    decisionMakingModels: [],
+    extractorParameterModels: [],
+    knowledgeProModels: [],
+    questionAnswerModels: [],
   });
-  Promise.all([
-    getFlowModelList(appId, 'spark-llm'),
-    getFlowModelList(appId, 'decision-making'),
-    getFlowModelList(appId, 'extractor-parameter'),
-    getFlowModelList(appId, 'knowledge-pro-base'),
-    getFlowModelList(appId, 'question-answer'),
-  ])
+  const nodeTypes = [
+    'spark-llm',
+    'decision-making',
+    'extractor-parameter',
+    'knowledge-pro-base',
+    'question-answer',
+  ];
+  Promise.all(
+    nodeTypes.map(async nodeType => {
+      const result = await getFlowModelList(appId, nodeType);
+      return result.workflow.flatMap(group => group.modelList);
+    })
+  )
     .then(
       ([
-        sparkLlmModelsData,
-        decisionMakingModelsData,
-        extractorParameterModelsData,
-        knowledgeProData,
-        questionAnswerData,
+        sparkLlmModels,
+        decisionMakingModels,
+        extractorParameterModels,
+        knowledgeProModels,
+        questionAnswerModels,
       ]) => {
-        const sparkLlmModels = sparkLlmModelsData?.workflow.flatMap(
-          function (item) {
-            return item.modelList;
-          }
+        set(state =>
+          state.modelCatalog !== catalog
+            ? state
+            : {
+                modelCatalog: { appId, status: 'ready' },
+                sparkLlmModels,
+                decisionMakingModels,
+                extractorParameterModels,
+                knowledgeProModels,
+                questionAnswerModels,
+                currentStore: useFlowStore,
+              }
         );
-        const decisionMakingModels = decisionMakingModelsData?.workflow.flatMap(
-          function (item) {
-            return item.modelList;
-          }
-        );
-        const extractorParameterModels =
-          extractorParameterModelsData?.workflow.flatMap(function (item) {
-            return item.modelList;
-          });
-        const knowledgeProModels = knowledgeProData?.workflow.flatMap(
-          function (item) {
-            return item.modelList;
-          }
-        );
-        const questionAnswerModels = questionAnswerData?.workflow.flatMap(
-          function (item) {
-            return item.modelList;
-          }
-        );
-        set({
-          sparkLlmModels,
-          decisionMakingModels,
-          extractorParameterModels,
-          knowledgeProModels,
-          questionAnswerModels,
-          currentStore: useFlowStore,
-        });
       }
     )
-    .finally(() => set({ loadingModels: false }));
+    .catch(() => {
+      set(state =>
+        state.modelCatalog !== catalog
+          ? state
+          : { modelCatalog: { appId, status: 'error' } }
+      );
+    });
 };
 // Remove Text Node Separator Config
 export const removeTextNodeConfig = async (

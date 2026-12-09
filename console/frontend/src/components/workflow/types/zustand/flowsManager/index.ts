@@ -226,8 +226,7 @@ export type FlowsManagerStoreType = {
           old: FlowsManagerStoreType['nodeInfoEditDrawerlInfo']
         ) => FlowsManagerStoreType['nodeInfoEditDrawerlInfo'])
   ) => void;
-  loadingModels: boolean;
-  setLoadingModels: (loadingModels: boolean) => void;
+  modelCatalog: { appId: string; status: 'loading' | 'ready' | 'error' } | null;
   historyVersion: boolean;
   setHistoryVersion: (historyVersion: boolean) => void;
   historyVersionData: Partial<FlowType & VersionItem> | null;

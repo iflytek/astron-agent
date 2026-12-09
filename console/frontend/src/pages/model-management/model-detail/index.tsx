@@ -6,6 +6,7 @@ import { getModelDetail } from '@/services/model';
 import dayjs from 'dayjs';
 import ModelDetailHeader from './components/model-detail-header';
 import ModelInfoDisplay from './components/model-info-display';
+import ModelTrial from './components/model-trial';
 import ModelConfigSection from './components/model-config-section';
 import {
   ModelInfo,
@@ -36,11 +37,6 @@ const formatDate = (d: Date): string => {
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
-};
-
-const checkNameConventions = (string: string): boolean => {
-  const regex = /^[a-zA-Z0-9_-]+$/;
-  return regex.test(string);
 };
 
 const maskKey = (key = ''): string =>
@@ -151,9 +147,11 @@ function index(): React.JSX.Element {
     return tags.filter((v, i, arr) => arr.indexOf(v) === i);
   }, [modelDetail, model]);
 
+  const isCustomModel = modelDetail?.llmSource === LLMSource.CUSTOM;
+
   return (
-    <div className={styles.page}>
-      <div className={styles.inner}>
+    <div className={`${styles.page} ${styles.detailPage}`}>
+      <div className={styles.detailInner}>
         <ModelDetailHeader
           modelDetail={modelDetail}
           closed={closed}
@@ -161,7 +159,9 @@ function index(): React.JSX.Element {
           formatDate={formatDate}
         />
         {loading ? (
-          <Skeleton active paragraph={{ rows: 8 }} />
+          <div className={styles.detailCard}>
+            <Skeleton active paragraph={{ rows: 8 }} />
+          </div>
         ) : error ? (
           <Alert
             className={styles.feedback}
@@ -186,14 +186,25 @@ function index(): React.JSX.Element {
               llmSource={llmSource}
             />
 
-            <ModelConfigSection
-              modelDetail={modelDetail}
-              llmSource={llmSource}
-              modelParams={modelParams}
-              setModelParams={setModelParams}
-              checkNameConventions={checkNameConventions}
-              maskKey={maskKey}
-            />
+            <div
+              className={
+                isCustomModel
+                  ? styles.detailWorkspaceGrid
+                  : styles.detailWorkspaceSingle
+              }
+            >
+              {modelDetail && (
+                <ModelTrial
+                  key={`${modelDetail.llmSource}:${modelDetail.modelId}`}
+                  model={modelDetail}
+                />
+              )}
+              <ModelConfigSection
+                modelDetail={modelDetail}
+                modelParams={modelParams}
+                maskKey={maskKey}
+              />
+            </div>
           </div>
         )}
       </div>

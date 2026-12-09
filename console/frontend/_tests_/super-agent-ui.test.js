@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
+import { act, create } from 'react-test-renderer';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 
@@ -14,7 +15,7 @@ const sourceRoot = path.join(frontendRoot, 'src');
 const repoRoot = path.resolve(frontendRoot, '../..');
 const modules = new Map();
 
-function load(file) {
+function load(file, mocks = {}) {
   if (modules.has(file)) return modules.get(file);
   const exports = {};
   modules.set(file, exports);
@@ -27,6 +28,7 @@ function load(file) {
     },
   }).outputText;
   new Function('require', 'exports', compiled)(id => {
+    if (Object.hasOwn(mocks, id)) return mocks[id];
     if (id.endsWith('.svg')) {
       const target = id.startsWith('@/')
         ? path.join(sourceRoot, id.slice(2))
@@ -398,4 +400,95 @@ test('Super Agent config and composer omit cluttered redundant helper copy', () 
   assert.doesNotMatch(configSource, /整轮时限包含路由和排队/);
   assert.doesNotMatch(convSource, /Enter 发送 · Shift \+ Enter 换行/);
   assert.doesNotMatch(convSource, /这里显示成员固定工作区中的文件/);
+});
+
+test('publishing switches the open Super Agent chat to the activated version and its capabilities', async () => {
+  const record = {
+    name: 'Studio',
+    id: 7,
+    description: '',
+    modelId: 12,
+    members: [],
+    generationModels: { image: 10, speech: 11 },
+    mediaCapabilities: { imageInput: 'unknown', audioInput: 'unknown' },
+    currentVersionId: 21,
+    currentGenerationOperations: ['image'],
+    chatMediaCapabilities: {
+      imageInput: 'supported',
+      audioInput: 'unsupported',
+    },
+    ready: true,
+    canPublish: true,
+    canEdit: true,
+    revision: 1,
+  };
+  const publishedChat = {
+    currentGenerationOperations: ['speech'],
+    chatMediaCapabilities: {
+      imageInput: 'unsupported',
+      audioInput: 'supported',
+    },
+  };
+  let response = { approvalRequired: true };
+  const PublishMenu = load(
+    path.join(sourceRoot, 'components/publishing/editor-publish-menu.tsx'),
+    {
+      '@/utils/http': { post: async () => response },
+      '@/store/space-store': () => null,
+      '@/components/channels/wechat-binding': 'wechat',
+      './api-call-guide': { ApiCallDialog: 'api-dialog' },
+      antd: {
+        Button: 'button',
+        Dropdown: 'dropdown',
+        Modal: 'modal',
+        message: { success() {} },
+      },
+      '@ant-design/icons': { DownOutlined: 'i' },
+    }
+  ).default;
+  const Workspace = load(
+    path.join(sourceRoot, 'pages/super-agents/workspace.tsx'),
+    {
+      'react-router-dom': {
+        useParams: () => ({ id: '7', mode: 'chat' }),
+        useBlocker: () => ({}),
+        Link: 'a',
+      },
+      '@/components/publishing/editor-publish-menu': PublishMenu,
+      '@/components/super-agent-icon': 'super-icon',
+      '@/store/space-store': () => ({}),
+      '@/services/super-agents': { getSuperAgent: async () => record },
+      './components/candidate-picker': 'picker',
+      './components/config-panel': 'panel',
+      './conversation': 'conversation',
+      antd: { Spin: 'progress', Button: 'button' },
+      '@ant-design/icons': { ArrowLeftOutlined: 'i', MessageOutlined: 'i' },
+    }
+  ).default;
+  let renderer;
+  await act(async () => {
+    renderer = create(React.createElement(Workspace));
+  });
+  const conversation = () => renderer.root.findByType('conversation');
+  const publish = async () => {
+    const market = renderer.root.findByType('dropdown').props.menu.items[0];
+    await act(async () => market.onClick());
+    await act(async () => renderer.root.findByType('modal').props.onOk());
+  };
+  const assertChat = (version, capabilities, operations) => {
+    assert.ok(
+      renderer.root
+        .findAllByType('span')
+        .some(span => span.children.join('') === `当前版本 #${version}`)
+    );
+    assert.deepEqual(conversation().props.mediaCapabilities, capabilities);
+    assert.deepEqual(conversation().props.generationOperations, operations);
+  };
+  assertChat(21, record.chatMediaCapabilities, ['image']);
+  await publish();
+  assertChat(21, record.chatMediaCapabilities, ['image']);
+  response = { approvalRequired: false, versionId: 22, publishedChat };
+  await publish();
+  assertChat(22, publishedChat.chatMediaCapabilities, ['speech']);
+  await act(async () => renderer.unmount());
 });

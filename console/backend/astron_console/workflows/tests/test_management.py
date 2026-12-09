@@ -468,6 +468,29 @@ class ManagementTests(TransactionTestCase):
         with self.assertRaises(ValidationError):
             normalize_graph(graph)
 
+    @override_settings(ROOT_URLCONF="astron_console.workflows.urls")
+    def test_knowledge_pro_rejects_anonymous_models_at_selection_and_execution(self):
+        from astron_console.workflows.protocol import authorized_params
+
+        model = Model.objects.create(
+            uid=self.user.pk,
+            name="private",
+            url="http://model.internal/v1",
+            domain="private",
+            provider="openai",
+            auth_mode="none",
+            enable=True,
+        )
+        for kind, selectable in [("knowledge-pro-base", False), ("spark-llm", True)]:
+            response = self.client.get("/workflow/models", {"nodeType": kind})
+            self.assertEqual(response.status_code, 200)
+            groups = response.json()["data"]["workflow"]
+            ids = {item["id"] for group in groups for item in group["modelList"]}
+            self.assertEqual(model.pk in ids, selectable)
+        node = {"id": "knowledge-pro-base::1", "data": {"nodeParam": {"modelId": model.pk}}}
+        with self.assertRaisesMessage(ValidationError, "知识库 Pro 节点需要带凭据的模型"):
+            authorized_params(node, self.workflow, self.scope)
+
     def test_model_node_authorizes_actual_caller(self):
         model = Model.objects.create(
             uid=self.other.pk,

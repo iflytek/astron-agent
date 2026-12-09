@@ -15,6 +15,7 @@ from plugin.link.infra.tool_exector.http_auth import (
     assemble_ws_auth_url,
     public_query_url,
 )
+from plugin.link.infra.tool_exector.resource_access import permits
 from plugin.link.infra.tool_exector.ssrf_guard import (
     OutboundPolicy,
     OutboundPolicyError,
@@ -87,7 +88,9 @@ class HttpRun:
         except Exception:
             self._is_official = False
         # Invalid security configuration must fail closed instead of silently disabling checks.
-        self._outbound_policy = OutboundPolicy.from_environment()
+        self._outbound_policy = OutboundPolicy.from_environment(
+            registered=permits("http", method.upper(), server)
+        )
 
     def _validate_destination(self, url: str) -> None:
         """Validate the final URL before constructing an outbound connection.
@@ -197,6 +200,13 @@ class HttpRun:
         # OpenAPI values retain their types through validation; HTTP fields are text.
         headers = dict(self.header) if self.header else None
         if headers:
+            if self._outbound_policy.business_networks and any(
+                key.lower() in {"host", "forwarded", "x-forwarded-host"}
+                for key in headers
+            ):
+                raise OutboundPolicyError(
+                    "Tool headers may not replace the registered host"
+                )
             for name, value in headers.items():
                 if isinstance(value, bool):
                     headers[name] = "true" if value else "false"
@@ -264,6 +274,13 @@ class HttpRun:
                     err_pre=ErrCode.SERVER_VALIDATE_ERR.msg,
                     err=str(err),
                 ) from err
+            except (aiohttp.ClientConnectorError, TimeoutError) as err:
+                code = (
+                    ErrCode.HTTP_SERVER_DNS_ERR
+                    if isinstance(err, aiohttp.ClientConnectorDNSError)
+                    else ErrCode.HTTP_SERVER_CONNECT_ERR
+                )
+                raise CallThirdApiException(code.code, code.msg, "") from err
             except Exception as err:
                 span.add_error_event(str(err))
                 code_return, err_pre_return = self._get_error_codes()
@@ -271,6 +288,9 @@ class HttpRun:
                     code=code_return, err_pre=err_pre_return, err=str(err)
                 ) from err
 
+        if status_code in (401, 403):
+            code = ErrCode.HTTP_SERVER_AUTH_ERR
+            raise CallThirdApiException(code.code, code.msg, str(status_code))
         if status_code != 200:
             err_reason = (
                 f"Request error code: {status_code}, error message {third_result}"

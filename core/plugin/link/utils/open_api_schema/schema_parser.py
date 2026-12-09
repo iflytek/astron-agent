@@ -307,7 +307,7 @@ class OpenapiSchemaParser:
         else:
             operation_description = ""
 
-        full_server_url = server_url + path
+        full_server_url = server_url.rstrip("/") + path
 
         operation_bundle = {
             "server_url": full_server_url,
