@@ -15,6 +15,11 @@ const PersonalModel = lazy(
   () => import('@/pages/model-management/personal-model/personal-model-home')
 );
 const ModelDetail = lazy(() => import('@/pages/model-management/model-detail'));
+const ModelManagementLayout = lazy(() =>
+  import('@/pages/model-management/context/model-context').then(module => ({
+    default: module.ModelManagementLayout,
+  }))
+);
 const ResourceManagement = lazy(() => import('@/pages/resource-management'));
 const WorkFlow = lazy(() => import('@/pages/workflow'));
 const WorkflowList = lazy(() => import('@/pages/workflow/list'));
@@ -119,25 +124,35 @@ const routes = [
         path: '/management/model',
         element: (
           <Suspense fallback={<Loading />}>
-            <OfficialModel />
+            <ModelManagementLayout />
           </Suspense>
         ),
-      },
-      {
-        path: '/management/model/personalModel',
-        element: (
-          <Suspense fallback={<Loading />}>
-            <PersonalModel />
-          </Suspense>
-        ),
-      },
-      {
-        path: '/management/model/detail/:id',
-        element: (
-          <Suspense fallback={<Loading />}>
-            <ModelDetail />
-          </Suspense>
-        ),
+        children: [
+          {
+            index: true,
+            element: (
+              <Suspense fallback={<Loading />}>
+                <OfficialModel />
+              </Suspense>
+            ),
+          },
+          {
+            path: 'personalModel',
+            element: (
+              <Suspense fallback={<Loading />}>
+                <PersonalModel />
+              </Suspense>
+            ),
+          },
+          {
+            path: 'detail/:id',
+            element: (
+              <Suspense fallback={<Loading />}>
+                <ModelDetail />
+              </Suspense>
+            ),
+          },
+        ],
       },
       {
         path: '/resource/*',

@@ -276,9 +276,10 @@ test('generation dialog and history can preview the same private file concurrent
   }
 });
 
-test('suppressErrorToast suppresses global HTTP 400 and 502 toasts while rejecting original errors and keeping default requests unchanged', async t => {
+test('suppressErrorToast suppresses global HTTP 400, 403 and 502 toasts while rejecting original errors and keeping default requests unchanged', async t => {
   for (const [status, content] of [
     [400, '模型明确拒绝了此输入类型，可移除该附件或更换模型'],
+    [403, '无权限操作该模型'],
     [502, '模型试用失败，请检查连接、输入格式和模型可用性'],
   ]) {
     const server = await startServer(t, status, {
@@ -288,11 +289,19 @@ test('suppressErrorToast suppresses global HTTP 400 and 502 toasts while rejecti
     const { http, messages, redirects } = createClient();
 
     await assert.rejects(
-      http.post(
-        `${server.url}/model/chat-trial`,
-        { prompt: 'trial' },
-        { suppressErrorToast: true }
-      ),
+      status === 403
+        ? http.put(
+            `${server.url}/api/model/disable?modelId=42&llmSource=0`,
+            undefined,
+            {
+              suppressErrorToast: true,
+            }
+          )
+        : http.post(
+            `${server.url}/model/chat-trial`,
+            { prompt: 'trial' },
+            { suppressErrorToast: true }
+          ),
       error => {
         assert.equal(error.code, status);
         assert.equal(error.message, content);

@@ -1,18 +1,40 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { message } from 'antd';
-import { useModelContext } from '../context/model-context';
+import {
+  executeModelToggle,
+  useModelContext,
+  type ModelEnabledIdentity,
+  type ToggleModelEnabledOptions,
+} from '../context/model-context';
 import { getAllModels } from '@/services/model';
 import { shouldShowRequestError } from '@/utils/http-error';
 import { ModelInfo, ModelType, ShelfStatus } from '@/types/model';
 
-/**
- * 模型操作Hook
- * 负责模型的增删改查等基本操作
- */
-export const useModelOperations = (
-  modelType: ModelType = 1
-): {
+export type { ToggleModelEnabledOptions };
+
+const getListErrorMessage = (error: unknown, fallback: string): string => {
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+  if (
+    error &&
+    typeof error === 'object' &&
+    'message' in error &&
+    typeof error.message === 'string' &&
+    error.message
+  ) {
+    return error.message;
+  }
+  return fallback;
+};
+
+interface UseModelOperationsResult {
   refreshModels: () => Promise<void>;
+  toggleModelEnabled: (
+    model: ModelEnabledIdentity,
+    enabled: boolean,
+    options?: ToggleModelEnabledOptions
+  ) => Promise<boolean>;
   setModels: (models: ModelInfo[]) => void;
   handleQuickFilter: () => void;
   handleCloseQuickFilter: () => void;
@@ -23,139 +45,192 @@ export const useModelOperations = (
   handleCloseDeleteModal: () => void;
   handleModelSaveSuccess: () => void;
   handleModelDeleteSuccess: () => void;
-} => {
-  const { state, actions, modelRequest } = useModelContext();
+}
+
+const getShelfFilterStorageKey = (modelType: ModelType): string =>
+  modelType === 1 ? 'officialModelQueckFilter' : 'personalModelQueckFilter';
+
+/**
+ * 模型操作Hook
+ * 负责模型的增删改查等基本操作
+ */
+export const useModelOperations = (
+  modelType: ModelType = 1,
+  spaceScope = '',
+  getCurrentSpaceScope?: () => string
+): UseModelOperationsResult => {
+  const {
+    state,
+    actions,
+    modelRequest,
+    modelRequestSeq,
+    pendingToggleKeys,
+    registerRefreshHandler,
+    toggleModelEnabled: contextToggleModelEnabled,
+  } = useModelContext();
+  const fallbackRequestSeq = useRef(0);
+  const requestSeqRef = modelRequestSeq ?? fallbackRequestSeq;
+  const fallbackPendingToggleKeys = useRef<Set<string>>(new Set());
+  const pendingToggleKeysRef = pendingToggleKeys ?? fallbackPendingToggleKeys;
   const ownedRequest = useRef<AbortController | null>(null);
-  const activeModelType = useRef<ModelType | null>(null);
+  const contextKey = `${modelType}:${spaceScope}`;
+  const activeContextKey = useRef<string | null>(null);
+
   useEffect(() => {
-    activeModelType.current = modelType;
+    activeContextKey.current = contextKey;
     return (): void => {
-      activeModelType.current = null;
+      activeContextKey.current = null;
       ownedRequest.current?.abort();
+      ownedRequest.current = null;
     };
-  }, [modelType]);
+  }, [contextKey]);
+
+  const isActiveContext = useCallback(
+    (): boolean =>
+      activeContextKey.current === contextKey &&
+      (!getCurrentSpaceScope || getCurrentSpaceScope() === spaceScope),
+    [contextKey, spaceScope, getCurrentSpaceScope]
+  );
 
   // 刷新模型列表
   const refreshModels = useCallback(async (): Promise<void> => {
-    // A completed card action may still hold a callback from an old tab or
-    // an unmounted page. It must not cancel the current initialization.
-    if (activeModelType.current !== modelType) {
-      return;
-    }
+    if (!isActiveContext()) return;
     modelRequest.current?.abort();
     const controller = new AbortController();
+    const requestSeq = requestSeqRef.current + 1;
+    requestSeqRef.current = requestSeq;
     modelRequest.current = controller;
     ownedRequest.current = controller;
+
+    const isCurrentRequest = (): boolean =>
+      !controller.signal.aborted &&
+      requestSeqRef.current === requestSeq &&
+      isActiveContext();
+
     try {
       actions.setLoading(true);
       actions.setError('');
-
       const records = await getAllModels(
-        {
-          type: modelType,
-          filter: 0,
-        },
+        { type: modelType, filter: 0 },
         controller.signal
       );
-      if (controller.signal.aborted) return;
+      if (!isCurrentRequest()) return;
 
       actions.setModels(records);
-
-      // 更新即将下架的模型
-      const willBeRemoved = records.filter(
-        m => m.shelfStatus === ShelfStatus.WAIT_OFF_SHELF
+      actions.setShelfOffModels(
+        records.filter(m => m.shelfStatus === ShelfStatus.WAIT_OFF_SHELF)
       );
-      actions.setShelfOffModels(willBeRemoved);
     } catch (error) {
-      if (controller.signal.aborted) return;
-      actions.setError(
-        error instanceof Error ? error.message : '模型列表加载失败'
-      );
-      // HTTP/business errors are already displayed by the shared interceptor.
+      if (!isCurrentRequest()) return;
+      const errMsg = getListErrorMessage(error, '模型列表加载失败');
+      actions.setError(errMsg);
       if (shouldShowRequestError(error)) {
-        message.error(
-          error instanceof Error ? error.message : '模型列表加载失败'
-        );
+        message.error(errMsg);
       }
     } finally {
-      if (!controller.signal.aborted) actions.setLoading(false);
+      if (isCurrentRequest()) actions.setLoading(false);
     }
-  }, [modelType, actions, modelRequest]);
+  }, [modelType, actions, modelRequest, requestSeqRef, isActiveContext]);
 
-  // 快速筛选即将下架的模型
+  // 将当前挂载列表的刷新能力注册到模型管理共享路由上下文，以便返回列表后在途 toggle 结算时立即刷新
+  useEffect(() => {
+    if (!registerRefreshHandler) return;
+    return registerRefreshHandler(refreshModels);
+  }, [registerRefreshHandler, refreshModels]);
+
+  // 切换模型启用/禁用状态（优先复用共享路由 Provider 的在途锁、状态收敛与错误提示）
+  const toggleModelEnabled = useCallback(
+    (
+      model: ModelEnabledIdentity,
+      enabled: boolean,
+      options?: ToggleModelEnabledOptions
+    ): Promise<boolean> =>
+      contextToggleModelEnabled
+        ? contextToggleModelEnabled(model, enabled, options)
+        : executeModelToggle({
+            model,
+            enabled,
+            options,
+            isActiveContext,
+            pendingToggleKeysRef,
+            requestSeqRef,
+            modelRequest,
+            ownedRequest,
+            setModelTogglePending: actions.setModelTogglePending,
+            clearModelTogglePending: actions.clearModelTogglePending,
+            updateModelEnabled: actions.updateModelEnabled,
+            refreshModels,
+          }),
+    [
+      contextToggleModelEnabled,
+      isActiveContext,
+      pendingToggleKeysRef,
+      requestSeqRef,
+      modelRequest,
+      actions,
+      refreshModels,
+    ]
+  );
+
   const handleQuickFilter = useCallback((): void => {
     actions.setShowShelfOnly(true);
-    sessionStorage.setItem(
-      modelType === 1 ? 'officialModelQueckFilter' : 'personalModelQueckFilter',
-      '1'
-    );
+    sessionStorage.setItem(getShelfFilterStorageKey(modelType), '1');
   }, [modelType, actions]);
 
-  // 关闭快速筛选
   const handleCloseQuickFilter = useCallback((): void => {
     actions.setShowShelfOnly(false);
-    if (modelType === 1) {
-      sessionStorage.removeItem('officialModelQueckFilter');
-    } else {
-      sessionStorage.removeItem('personalModelQueckFilter');
-    }
+    sessionStorage.removeItem(getShelfFilterStorageKey(modelType));
   }, [modelType, actions]);
 
-  // 打开创建模型弹窗
   const handleCreateModel = useCallback((): void => {
     actions.setCurrentEditModel(undefined);
     actions.setCreateModal(true);
   }, [actions]);
 
-  // 打开编辑模型弹窗
-  const handleEditModel = useCallback(
-    (modelId: number): void => {
+  const openModelModal = useCallback(
+    (modelId: number, mode: 'edit' | 'delete'): void => {
       const model = state.models.find(m => m.id === modelId);
-      if (model) {
-        actions.setCurrentEditModel(model);
+      if (!model) return;
+      actions.setCurrentEditModel(model);
+      if (mode === 'edit') {
         actions.setCreateModal(true);
-      }
-    },
-    [state.models, actions]
-  );
-
-  // 打开删除模型弹窗
-  const handleDeleteModel = useCallback(
-    (modelId: number): void => {
-      const model = state.models.find(m => m.id === modelId);
-      if (model) {
-        actions.setCurrentEditModel(model);
+      } else {
         actions.setDeleteModal(true);
       }
     },
     [state.models, actions]
   );
 
-  // 关闭创建/编辑弹窗
+  const handleEditModel = useCallback(
+    (modelId: number): void => openModelModal(modelId, 'edit'),
+    [openModelModal]
+  );
+
+  const handleDeleteModel = useCallback(
+    (modelId: number): void => openModelModal(modelId, 'delete'),
+    [openModelModal]
+  );
+
   const handleCloseCreateModal = useCallback((): void => {
     actions.setCreateModal(false);
     actions.setCurrentEditModel(undefined);
   }, [actions]);
 
-  // 关闭删除弹窗
   const handleCloseDeleteModal = useCallback((): void => {
     actions.setDeleteModal(false);
     actions.setCurrentEditModel(undefined);
   }, [actions]);
 
-  // 模型创建/更新成功后的回调
   const handleModelSaveSuccess = useCallback((): void => {
     handleCloseCreateModal();
     refreshModels();
   }, [handleCloseCreateModal, refreshModels]);
 
-  // 模型删除成功后的回调
   const handleModelDeleteSuccess = useCallback((): void => {
     handleCloseDeleteModal();
     refreshModels();
   }, [handleCloseDeleteModal, refreshModels]);
 
-  // 设置模型列表（用于兼容原有组件）
   const setModels = useCallback(
     (models: ModelInfo[]): void => {
       actions.setModels(models);
@@ -164,24 +239,16 @@ export const useModelOperations = (
   );
 
   return {
-    // 数据操作
     refreshModels,
+    toggleModelEnabled,
     setModels,
-
-    // 筛选操作
     handleQuickFilter,
     handleCloseQuickFilter,
-
-    // 模型操作
     handleCreateModel,
     handleEditModel,
     handleDeleteModel,
-
-    // 弹窗控制
     handleCloseCreateModal,
     handleCloseDeleteModal,
-
-    // 成功回调
     handleModelSaveSuccess,
     handleModelDeleteSuccess,
   };

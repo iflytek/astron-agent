@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useModelContext } from '../context/model-context';
 import { getAllModels } from '@/services/model';
 import { message } from 'antd';
@@ -16,9 +16,14 @@ import {
  * 专门负责页面初始化时的数据加载
  */
 export const useModelInitializer = (
-  modelType: ModelType = ModelType.OFFICIAL
+  modelType: ModelType = ModelType.OFFICIAL,
+  spaceScope = '',
+  getCurrentSpaceScope?: () => string
 ): void => {
-  const { state, actions, modelRequest } = useModelContext();
+  const { state, actions, modelRequest, modelRequestSeq } = useModelContext();
+  const fallbackRequestSeq = useRef(0);
+  const requestSeqRef = modelRequestSeq ?? fallbackRequestSeq;
+  const previousSpaceScopeRef = useRef(spaceScope);
 
   // 构建分类树
   const buildMergedTree = (list: ModelInfo[]): CategoryNode[] => {
@@ -83,9 +88,25 @@ export const useModelInitializer = (
 
   // 初始化加载数据
   useEffect(() => {
+    if (previousSpaceScopeRef.current !== spaceScope) {
+      previousSpaceScopeRef.current = spaceScope;
+      actions.setModels([]);
+      actions.setShelfOffModels([]);
+      actions.setCategoryList([]);
+      actions.setError('');
+    }
+
     modelRequest.current?.abort();
     const controller = new AbortController();
+    const requestSeq = requestSeqRef.current + 1;
+    requestSeqRef.current = requestSeq;
     modelRequest.current = controller;
+
+    const isCurrentRequest = (): boolean =>
+      !controller.signal.aborted &&
+      requestSeqRef.current === requestSeq &&
+      (!getCurrentSpaceScope || getCurrentSpaceScope() === spaceScope);
+
     const loadData = async (): Promise<void> => {
       try {
         actions.setLoading(true);
@@ -99,7 +120,7 @@ export const useModelInitializer = (
           },
           controller.signal
         );
-        if (controller.signal.aborted) return;
+        if (!isCurrentRequest()) return;
 
         // 设置模型列表
         actions.setModels(records);
@@ -116,7 +137,7 @@ export const useModelInitializer = (
           actions.setCategoryList(trees);
         }
       } catch (error) {
-        if (controller.signal.aborted) return;
+        if (!isCurrentRequest()) return;
         if (shouldShowRequestError(error)) {
           message.error(
             error instanceof Error ? error.message : '模型列表加载失败'
@@ -126,13 +147,25 @@ export const useModelInitializer = (
           error instanceof Error ? error.message : '模型列表加载失败'
         );
       } finally {
-        if (!controller.signal.aborted) actions.setLoading(false);
+        if (isCurrentRequest()) actions.setLoading(false);
       }
     };
 
     void loadData();
-    return (): void => controller.abort();
-  }, [modelType, actions, modelRequest]);
+    return (): void => {
+      controller.abort();
+      if (modelRequest.current === controller) {
+        modelRequest.current = null;
+      }
+    };
+  }, [
+    modelType,
+    spaceScope,
+    getCurrentSpaceScope,
+    actions,
+    modelRequest,
+    requestSeqRef,
+  ]);
 
   // 从sessionStorage恢复状态（仅官方模型）
   useEffect(() => {

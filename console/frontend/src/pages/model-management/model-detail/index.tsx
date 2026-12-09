@@ -27,6 +27,11 @@ import {
   ModelConfigParam,
   LLMSource,
 } from '@/types/model';
+import {
+  matchesModelEnabledIdentity,
+  useOptionalModelContext,
+  type ModelEnabledConfirmedEvent,
+} from '../context/model-context';
 
 import { v4 as uuid } from 'uuid';
 
@@ -81,13 +86,30 @@ function index(): React.JSX.Element {
 
   const [modelParams, setModelParams] = useState<ModelConfigParam[]>([]);
 
+  const modelContext = useOptionalModelContext();
+  const providerSpaceScope = modelContext?.spaceScope;
+  const subscribeModelEnabledConfirmed =
+    modelContext?.subscribeModelEnabledConfirmed;
+
   const mountedRef = useRef(true);
   const detailSessionRef = useRef(0);
   const activeContextRef = useRef<{
     sessionId: number;
+    spaceScope?: string;
+    loaded: boolean;
     identity: ModelIdentityShape | null;
     latestSyncSeq: number;
-  }>({ sessionId: 0, identity: null, latestSyncSeq: 0 });
+    latestEnabledConfirmSeq: number;
+    pendingEnabledConfirmations: ModelEnabledConfirmedEvent[];
+  }>({
+    sessionId: 0,
+    spaceScope: undefined,
+    loaded: false,
+    identity: null,
+    latestSyncSeq: 0,
+    latestEnabledConfirmSeq: 0,
+    pendingEnabledConfirmations: [],
+  });
 
   useEffect(() => {
     mountedRef.current = true;
@@ -96,11 +118,62 @@ function index(): React.JSX.Element {
       detailSessionRef.current += 1;
       activeContextRef.current = {
         sessionId: detailSessionRef.current,
+        spaceScope: undefined,
+        loaded: false,
         identity: null,
         latestSyncSeq: 0,
+        latestEnabledConfirmSeq: 0,
+        pendingEnabledConfirmations: [],
       };
     };
   }, []);
+
+  useEffect(() => {
+    if (!subscribeModelEnabledConfirmed) return;
+    return subscribeModelEnabledConfirmed(event => {
+      if (!mountedRef.current) return;
+      const activeContext = activeContextRef.current;
+      if (
+        activeContext.sessionId === 0 ||
+        activeContext.sessionId !== detailSessionRef.current
+      ) {
+        return;
+      }
+      if (
+        event.spaceScope !== providerSpaceScope ||
+        activeContext.spaceScope !== providerSpaceScope
+      ) {
+        return;
+      }
+      if (event.confirmSeq <= activeContext.latestEnabledConfirmSeq) {
+        return;
+      }
+      activeContext.latestEnabledConfirmSeq = event.confirmSeq;
+      if (!activeContext.loaded) {
+        activeContext.pendingEnabledConfirmations.push(event);
+      }
+
+      setDetailState(current => {
+        if (
+          current.sessionId !== activeContext.sessionId ||
+          !current.model ||
+          !matchesModelEnabledIdentity(current.model, event.model)
+        ) {
+          return current;
+        }
+        if (current.model.enabled === event.enabled) {
+          return current;
+        }
+        return {
+          sessionId: current.sessionId,
+          model: {
+            ...current.model,
+            enabled: event.enabled,
+          },
+        };
+      });
+    });
+  }, [subscribeModelEnabledConfirmed, providerSpaceScope]);
 
   useEffect(() => {
     let active = true;
@@ -118,8 +191,12 @@ function index(): React.JSX.Element {
 
     activeContextRef.current = {
       sessionId,
+      spaceScope: providerSpaceScope,
+      loaded: false,
       identity: requestedIdentity,
       latestSyncSeq: 0,
+      latestEnabledConfirmSeq: 0,
+      pendingEnabledConfirmations: [],
     };
     setLoading(true);
     setError('');
@@ -143,14 +220,25 @@ function index(): React.JSX.Element {
         ) {
           return;
         }
+        const confirmedEnabled =
+          activeContextRef.current.pendingEnabledConfirmations
+            .filter(
+              event =>
+                event.spaceScope === providerSpaceScope &&
+                matchesModelEnabledIdentity(data, event.model)
+            )
+            .at(-1)?.enabled;
         const formattedDetail: ModelInfo = {
           ...data,
+          enabled: confirmedEnabled ?? data.enabled,
           updateTime: data?.updateTime
             ? dayjs(data.updateTime).format('YYYY-MM-DD HH:mm:ss')
             : '',
         };
         activeContextRef.current = {
           sessionId,
+          spaceScope: providerSpaceScope,
+          loaded: true,
           identity: {
             id: data.id,
             modelId: data.modelId,
@@ -159,6 +247,9 @@ function index(): React.JSX.Element {
             modelType: data.modelType,
           },
           latestSyncSeq: 0,
+          latestEnabledConfirmSeq:
+            activeContextRef.current.latestEnabledConfirmSeq,
+          pendingEnabledConfirmations: [],
         };
         setDetailState({ model: formattedDetail, sessionId });
 
@@ -188,11 +279,15 @@ function index(): React.JSX.Element {
       detailSessionRef.current += 1;
       activeContextRef.current = {
         sessionId: detailSessionRef.current,
+        spaceScope: undefined,
+        loaded: false,
         identity: null,
         latestSyncSeq: 0,
+        latestEnabledConfirmSeq: 0,
+        pendingEnabledConfirmations: [],
       };
     };
-  }, [id, llmSource, revision]);
+  }, [id, llmSource, revision, providerSpaceScope]);
 
   const createModelSyncHandler = useCallback(
     (boundSessionId: number, boundModel: ModelInfo) =>

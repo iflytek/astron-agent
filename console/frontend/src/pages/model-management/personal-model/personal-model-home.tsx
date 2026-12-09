@@ -1,20 +1,45 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Alert, Button, Empty, Skeleton } from 'antd';
 import ModelManagementHeader from '../components/model-management-header';
 import ModelCardList from '../components/model-card-list';
 import ModelModalComponents from '../components/model-modal-components';
-import { ModelProvider, useModelContext } from '../context/model-context';
+import {
+  ModelProvider,
+  formatModelSpaceScope,
+  useModelContext,
+  useOptionalModelContext,
+} from '../context/model-context';
 import { useModelInitializer } from '../hooks/use-model-initializer';
 import { useModelOperations } from '../hooks/use-model-operations';
 import { useModelFilters } from '../hooks/use-model-filters';
+import useSpaceStore from '@/store/space-store';
 import styles from '../model-workspace.module.scss';
 
-const PersonalModelContent: React.FC = () => {
+const getCurrentSpaceScope = (): string => {
+  const { enterpriseId, spaceId } = useSpaceStore.getState();
+  return formatModelSpaceScope(enterpriseId, spaceId);
+};
+
+interface PersonalModelContentProps {
+  spaceScope: string;
+}
+
+const PersonalModelContent: React.FC<PersonalModelContentProps> = ({
+  spaceScope,
+}) => {
   const { state, actions } = useModelContext();
-  useModelInitializer(2);
-  const operations = useModelOperations(2);
+  useModelInitializer(2, spaceScope, getCurrentSpaceScope);
+  const operations = useModelOperations(2, spaceScope, getCurrentSpaceScope);
   const filters = useModelFilters();
   const filtered = Boolean(state.searchInput || state.showShelfOnly);
+
+  useEffect(() => {
+    return (): void => {
+      actions.setCreateModal(false);
+      actions.setDeleteModal(false);
+      actions.setCurrentEditModel(undefined);
+    };
+  }, [actions]);
   return (
     <div className={styles.page}>
       <div className={styles.inner}>
@@ -49,6 +74,8 @@ const PersonalModelContent: React.FC = () => {
             keyword={state.searchInput}
             setModels={operations.setModels}
             refreshModels={operations.refreshModels}
+            pendingModelToggles={state.pendingModelToggles}
+            onToggleModelEnabled={operations.toggleModelEnabled}
             showShelfOnly={state.showShelfOnly}
           />
         ) : (
@@ -78,16 +105,33 @@ const PersonalModelContent: React.FC = () => {
           )
         )}
       </div>
-      <ModelModalComponents modelType={2} />
+      <ModelModalComponents
+        modelType={2}
+        spaceScope={spaceScope}
+        getCurrentSpaceScope={getCurrentSpaceScope}
+      />
     </div>
   );
 };
 
-// 个人模型页面主组件（带Provider）
+// 个人模型页面主组件（优先复用路由公共布局的同空间 Provider）
 function PersonalModel(): React.JSX.Element {
+  const spaceId = useSpaceStore(state => state.spaceId);
+  const enterpriseId = useSpaceStore(state => state.enterpriseId);
+  const spaceScope = formatModelSpaceScope(enterpriseId, spaceId);
+  const existingContext = useOptionalModelContext();
+
+  if (existingContext && existingContext.spaceScope === spaceScope) {
+    return <PersonalModelContent spaceScope={spaceScope} />;
+  }
+
   return (
-    <ModelProvider>
-      <PersonalModelContent />
+    <ModelProvider
+      key={spaceScope}
+      spaceScope={spaceScope}
+      getCurrentSpaceScope={getCurrentSpaceScope}
+    >
+      <PersonalModelContent spaceScope={spaceScope} />
     </ModelProvider>
   );
 }

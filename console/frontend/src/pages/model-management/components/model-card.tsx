@@ -1,25 +1,17 @@
-import { shouldShowRequestError } from '@/utils/http-error';
-import {
-  useState,
-  useMemo,
-  useCallback,
-  useEffect,
-  JSX,
-  Fragment,
-} from 'react';
+import { useState, useMemo, useCallback, JSX, Fragment } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { Switch, message, Button } from 'antd';
+import { Switch, Button } from 'antd';
 
 import { DeleteModal, CreateModal } from './modal-component';
 import StatusTag from './status-tag';
-import { enabledModelAPI } from '@/services/model';
 import { ModelInfo, CategoryNode, LLMSource } from '@/types/model';
-import { ResponseBusinessError } from '@/types/global';
 import styles from './model-card.module.scss';
 import classNames from 'classnames';
 import { getModelProviderLabel } from '../utils/provider';
 import { defaultModelAvatar, getModelAvatar } from '../utils/model-avatar';
+import type { ModelEnabledIdentity } from '../context/model-context';
+import type { ToggleModelEnabledOptions } from '../hooks/use-model-operations';
 function collectNames(nodes: CategoryNode[] = []): string[] {
   const res: string[] = [];
   function dfs(list: CategoryNode[]): void {
@@ -40,18 +32,23 @@ function ModelCardHeader({
   modelCategoryTags,
   modelScenarioTags,
   providerLabel,
-  getModels,
+  pendingEnabled,
+  onToggleEnabled,
 }: {
   model: ModelInfo;
   modelCategoryTags: string[];
   modelScenarioTags: string[];
   providerLabel: string;
-  getModels: () => void;
+  pendingEnabled?: boolean;
+  onToggleEnabled?: (
+    model: ModelEnabledIdentity,
+    enabled: boolean,
+    options?: ToggleModelEnabledOptions
+  ) => Promise<boolean>;
 }): JSX.Element {
   const { t } = useTranslation();
-  const [enabled, setEnabled] = useState(model.enabled);
-  const [updating, setUpdating] = useState(false);
-  useEffect(() => setEnabled(model.enabled), [model.enabled]);
+  const isUpdating = pendingEnabled !== undefined;
+  const displayedEnabled = pendingEnabled ?? model.enabled;
   return (
     <div className={styles.identity}>
       <div className={`flex items-center ${styles.modelCardHeader}`}>
@@ -106,27 +103,27 @@ function ModelCardHeader({
       {model.llmSource === LLMSource.CUSTOM && (
         <Switch
           aria-label={`启用模型 ${model.name}`}
-          loading={updating}
+          loading={isUpdating}
           size="small"
-          checked={enabled}
+          checked={displayedEnabled}
           onChange={(checked, e) => {
             e.stopPropagation();
-            setEnabled(checked);
-            setUpdating(true);
-            enabledModelAPI(model.id, model.llmSource, checked ? 'on' : 'off')
-              .then(() => {
-                message.success(
-                  checked
-                    ? t('model.modelEnableSuccess')
-                    : t('model.modelDisableSuccess')
-                );
-                getModels();
-              })
-              .catch((error: ResponseBusinessError) => {
-                setEnabled(model.enabled);
-                shouldShowRequestError(error) && message.error(error.message);
-              })
-              .finally(() => setUpdating(false));
+            if (isUpdating || !onToggleEnabled) {
+              return;
+            }
+            void onToggleEnabled(
+              {
+                id: model.id,
+                modelId: model.modelId,
+                llmSource: model.llmSource,
+              },
+              checked,
+              {
+                successMessage: checked
+                  ? t('model.modelEnableSuccess')
+                  : t('model.modelDisableSuccess'),
+              }
+            );
           }}
         />
       )}
@@ -217,6 +214,12 @@ interface ModelCardProps {
   model: ModelInfo;
   categoryTree?: CategoryNode[];
   getModels: () => void;
+  pendingEnabled?: boolean;
+  onToggleEnabled?: (
+    model: ModelEnabledIdentity,
+    enabled: boolean,
+    options?: ToggleModelEnabledOptions
+  ) => Promise<boolean>;
   showShelfOnly: boolean;
 }
 // 卡片组件
@@ -224,6 +227,8 @@ function ModelCard({
   model,
   categoryTree,
   getModels,
+  pendingEnabled,
+  onToggleEnabled,
 }: ModelCardProps): JSX.Element {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -303,7 +308,8 @@ function ModelCard({
         modelCategoryTags={modelCategoryTags}
         modelScenarioTags={modelScenarioTags}
         providerLabel={providerLabel}
-        getModels={getModels}
+        pendingEnabled={pendingEnabled}
+        onToggleEnabled={onToggleEnabled}
       />
 
       {/* 描述 */}

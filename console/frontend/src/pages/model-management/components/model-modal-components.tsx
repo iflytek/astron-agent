@@ -11,14 +11,22 @@ import { ModelType } from '@/types/model';
  */
 interface ModelModalComponentsProps {
   modelType?: ModelType;
+  spaceScope?: string;
+  getCurrentSpaceScope?: () => string;
 }
 
 const ModelModalComponents: React.FC<ModelModalComponentsProps> = ({
   modelType = ModelType.OFFICIAL,
+  spaceScope = '',
+  getCurrentSpaceScope,
 }) => {
   const { t } = useTranslation();
   const { state } = useModelContext();
-  const operations = useModelOperations(modelType);
+  const operations = useModelOperations(
+    modelType,
+    spaceScope,
+    getCurrentSpaceScope
+  );
 
   return (
     <>

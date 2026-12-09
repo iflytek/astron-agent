@@ -343,9 +343,8 @@ export interface ModelDetailParams {
 
 // 模型启用/禁用操作类型
 export type ModelToggleOption =
-  | 'on' // 启用
-  | 'off' // 禁用
-  | string;
+  | 'enable' // 启用
+  | 'disable'; // 禁用
 
 // RSA 公钥响应 - 真实数据显示直接返回字符串
 export type RsaPublicKeyResponse = string;

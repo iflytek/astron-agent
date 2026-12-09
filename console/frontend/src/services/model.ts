@@ -86,9 +86,14 @@ export async function getCategoryTree(): Promise<CategoryNode[]> {
 export async function enabledModelAPI(
   modelId: string | number,
   llmSource: string | number,
-  option: ModelToggleOption
+  option: ModelToggleOption,
+  options?: {
+    suppressErrorToast?: boolean;
+  }
 ): Promise<void> {
   return await http.put(
-    `/api/model/${option}?modelId=${modelId}&llmSource=${llmSource}`
+    `/api/model/${option}?modelId=${modelId}&llmSource=${llmSource}`,
+    undefined,
+    { suppressErrorToast: options?.suppressErrorToast ?? true }
   );
 }
