@@ -90,7 +90,7 @@ def service_errors(view):
     def wrapped(*args, **kwargs):
         try:
             return view(*args, **kwargs)
-        except ResourceServiceError as exc:
-            return response(message=str(exc), status=502)
+        except ResourceServiceError:
+            return response(message="资源服务暂时不可用", status=502)
 
     return wrapped

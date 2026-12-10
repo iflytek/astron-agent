@@ -95,12 +95,14 @@ async def create_provider_model(
         elif normalized == "google":
             stop = options.get("stop")
             options["stop"] = [stop] if isinstance(stop, str) else stop
-            version_match = re.search(r"/(v1(?:beta)?)(?:/|$)", endpoint)
-            endpoint = re.sub(
-                r"/v1(?:beta)?(?:/models/[^/?]+)?(?::(?:stream)?[Gg]enerateContent)?(?:\?.*)?$",
-                "",
-                endpoint,
+            endpoint_path, _, _ = endpoint.partition("?")
+            version_match = re.search(r"/(v1(?:beta)?)(?:/|$)", endpoint_path)
+            api_suffix = re.search(
+                r"/v1(?:beta)?(?:/models/[^/]+)?(?::(?:stream)?[Gg]enerateContent)?$",
+                endpoint_path,
             )
+            if api_suffix:
+                endpoint = endpoint_path[: api_suffix.start()]
             options.pop("timeout")
             google_model = ChatGoogleGenerativeAI(
                 **options,

@@ -29,8 +29,8 @@ def upstream_errors(view):
         try:
             return view(*args, **kwargs)
         except UpstreamError as exc:
-            logger.warning("Resource upstream operation failed: %s", exc)
-            return response(message=str(exc), status=502)
+            logger.warning("Resource upstream operation failed: %s", type(exc).__name__)
+            return response(message="资源服务暂时不可用", status=502)
 
     return wrapped
 
