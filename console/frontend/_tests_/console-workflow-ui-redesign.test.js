@@ -1280,3 +1280,341 @@ test('SkillPage folder cards do not render isolated 0 for zero-byte files withou
     globalThis.window = prevWindow;
   }
 });
+
+test('LargeModelDetail removes duplicate long prompt placeholders and links unique label IDs to multiline textbox editors', () => {
+  const zhWorkflow = readFileSync(
+    new URL('../src/locales/zh-ZH/workflow.ts', import.meta.url),
+    'utf8'
+  );
+  const enWorkflow = readFileSync(
+    new URL('../src/locales/en-En/workflow.ts', import.meta.url),
+    'utf8'
+  );
+  const editorSource = readFileSync(
+    new URL(
+      '../src/components/workflow/ui/flow-template-editor.tsx',
+      import.meta.url
+    ),
+    'utf8'
+  );
+  assert.equal(zhWorkflow.includes('大模型人设设置'), false);
+  assert.equal(enWorkflow.includes('Large model persona setting'), false);
+  assert.match(
+    editorSource,
+    /contentEditable[\s\S]*role="textbox"[\s\S]*aria-multiline=\{true\}[\s\S]*aria-labelledby=\{ariaLabelledBy\}/
+  );
+
+  const nodeData = {
+    nodeParam: {
+      systemTemplate: 'Existing system prompt {{var1}}',
+      template: '',
+      respFormat: 0,
+    },
+    outputs: [],
+  };
+  const { LargeModelDetail } = loadTsModule(
+    '../src/components/workflow/nodes/llm/index.tsx',
+    {
+      react: React,
+      'react/jsx-runtime': jsx,
+      '@/components/workflow/ui': {
+        FlowSelect: () => null,
+        FlowTemplateEditor: props =>
+          React.createElement('template-editor', props),
+        FLowCollapse: ({ label, content }) =>
+          React.createElement('div', null, label, content),
+      },
+      uuid: { v4: () => 'u1' },
+      '@/components/workflow/store/use-flows-manager': {
+        __esModule: true,
+        default: selector =>
+          selector({
+            canvasesDisabled: false,
+            setPromptOptimizeModalInfo: () => {},
+            getCurrentStore: () => storeSelector =>
+              storeSelector({
+                delayCheckNode: () => {},
+                updateNodeRef: () => {},
+              }),
+          }),
+      },
+      '@/components/workflow/nodes/components/inputs': {
+        __esModule: true,
+        default: () => null,
+      },
+      '@/components/workflow/nodes/components/outputs': {
+        __esModule: true,
+        default: ({ children }) => React.createElement('div', null, children),
+      },
+      '@/components/workflow/nodes/components/exception-handling': {
+        __esModule: true,
+        default: () => null,
+      },
+      'react-i18next': {
+        useTranslation: () => ({
+          t: key =>
+            ({
+              'workflow.nodes.largeModelNode.prompt': '提示词',
+              'workflow.nodes.largeModelNode.systemPrompt': '系统提示词',
+              'workflow.nodes.largeModelNode.userPrompt': '用户提示词',
+              'workflow.nodes.largeModelNode.outputFormat': '输出格式：',
+              'common.output': '输出',
+            })[key] || key,
+        }),
+      },
+      '@/components/workflow/utils/reactflowUtils': {
+        checkedNodeOutputData: () => true,
+        generateOrUpdateObject: () => ({}),
+      },
+      '@/utils': { isJSON: () => false },
+      '@/components/workflow/hooks/use-node-common': {
+        useNodeCommon: () => ({
+          currentNode: null,
+          isThinkModel: false,
+          handleChangeNodeParam: (updater, val) => updater(nodeData, val),
+        }),
+      },
+      '@/components/workflow/nodes/node-common': {
+        ModelSection: () => null,
+      },
+      '@/assets/imgs/workflow/prompt-optimization-icon.png': {
+        __esModule: true,
+        default: 'opt.png',
+      },
+    }
+  );
+
+  // Mount two instances with the same node id to ensure label IDs do not collide
+  const tree = create(
+    React.createElement(
+      React.Fragment,
+      null,
+      React.createElement(LargeModelDetail, { id: 'llm-1', data: nodeData }),
+      React.createElement(LargeModelDetail, { id: 'llm-1', data: nodeData })
+    )
+  );
+  const systemLabels = tree.root
+    .findAllByType('span')
+    .filter(node => node.children.join('') === '系统提示词');
+  const userLabels = tree.root
+    .findAllByType('span')
+    .filter(node => node.children.join('') === '用户提示词');
+  assert.equal(systemLabels.length, 2);
+  assert.equal(userLabels.length, 2);
+  const allLabelIds = [
+    ...systemLabels.map(node => node.props.id),
+    ...userLabels.map(node => node.props.id),
+  ];
+  assert.equal(allLabelIds.every(Boolean), true);
+  assert.equal(new Set(allLabelIds).size, 4);
+
+  const editors = tree.root.findAllByType('template-editor');
+  assert.equal(editors.length, 4);
+  assert.equal(editors[0].props.placeholder, undefined);
+  assert.equal(editors[1].props.placeholder, undefined);
+  assert.equal(editors[0].props.ariaLabelledBy, systemLabels[0].props.id);
+  assert.equal(editors[1].props.ariaLabelledBy, userLabels[0].props.id);
+  assert.equal(editors[2].props.ariaLabelledBy, systemLabels[1].props.id);
+  assert.equal(editors[3].props.ariaLabelledBy, userLabels[1].props.id);
+  assert.equal(editors[0].props.value, 'Existing system prompt {{var1}}');
+  assert.equal(editors[1].props.value, '');
+  act(() => {
+    editors[1].props.onChange('Hello {{input}}');
+  });
+  assert.equal(nodeData.nodeParam.template, 'Hello {{input}}');
+  tree.unmount();
+});
+
+test('ModelCard toggle calls registered enable/disable routes, guards rapid repeats, rolls back to last confirmed state, and ignores stale list updates', async () => {
+  const modelTypesSource = readFileSync(
+    new URL('../src/types/model.ts', import.meta.url),
+    'utf8'
+  );
+  assert.match(
+    modelTypesSource,
+    /export type ModelToggleOption\s*=\s*'enable'\s*\|\s*'disable';/
+  );
+
+  const putUrls = [];
+  let putBehavior = async () => undefined;
+  const modelService = loadTsModule('../src/services/model.ts', {
+    '@/utils/http': {
+      __esModule: true,
+      default: {
+        put: async url => {
+          putUrls.push(url);
+          return await putBehavior(url);
+        },
+        get: async () => ({}),
+        post: async () => ({}),
+        delete: async () => ({}),
+      },
+    },
+    axios: { CanceledError: Error },
+  });
+
+  let refreshCount = 0;
+  const successToasts = [];
+  const errorToasts = [];
+  const ModelCard = loadTsModule(
+    '../src/pages/model-management/components/model-card.tsx',
+    {
+      react: React,
+      'react/jsx-runtime': jsx,
+      '@/utils/http-error': { shouldShowRequestError: () => true },
+      'react-i18next': { useTranslation: () => ({ t: key => key }) },
+      'react-router-dom': { useNavigate: () => () => {} },
+      antd: {
+        Switch: props => React.createElement('toggle-switch', props),
+        Button: ({ children, ...props }) =>
+          React.createElement('button', props, children),
+        message: {
+          success(msg) {
+            successToasts.push(msg);
+          },
+          error(msg) {
+            errorToasts.push(msg);
+          },
+        },
+      },
+      './modal-component': { DeleteModal: () => null, CreateModal: () => null },
+      './status-tag': { __esModule: true, default: () => null },
+      '@/services/model': modelService,
+      '@/types/model': { LLMSource: { OFFICIAL: 1, CUSTOM: 2 } },
+      './model-card.module.scss': { __esModule: true, default: {} },
+      classnames: {
+        __esModule: true,
+        default: (...args) => args.filter(Boolean).join(' '),
+      },
+      '../utils/provider': { getModelProviderLabel: () => 'OpenAI' },
+      '../utils/model-avatar': {
+        defaultModelAvatar: 'default.svg',
+        getModelAvatar: () => 'avatar.svg',
+      },
+    }
+  ).default;
+
+  const baseModel = {
+    id: 42,
+    modelId: 42,
+    name: 'My Model',
+    desc: '',
+    llmSource: 2,
+    enabled: true,
+    operation: 'chat',
+  };
+  let tree;
+  await act(async () => {
+    tree = create(
+      React.createElement(ModelCard, {
+        model: baseModel,
+        showShelfOnly: false,
+        categoryTree: [],
+        getModels: () => {
+          refreshCount += 1;
+        },
+      })
+    );
+  });
+  const toggle = () => tree.root.findByType('toggle-switch');
+  assert.equal(toggle().props.checked, true);
+
+  // 1. Disable in-flight blocks rapid duplicate submit, then succeeds (list refresh not returned yet)
+  let resolveDisable;
+  putBehavior = () =>
+    new Promise(resolve => {
+      resolveDisable = resolve;
+    });
+  act(() => {
+    toggle().props.onChange(false, { stopPropagation() {} });
+  });
+  assert.equal(toggle().props.loading, true);
+  assert.equal(toggle().props.disabled, true);
+  act(() => {
+    toggle().props.onChange(true, { stopPropagation() {} });
+  });
+  assert.equal(putUrls.length, 1);
+  await act(async () => {
+    resolveDisable();
+  });
+  assert.equal(toggle().props.checked, false);
+  assert.equal(toggle().props.loading, false);
+  assert.equal(refreshCount, 1);
+
+  // 2. Immediately re-enable while model.enabled prop is still stale true, and the enable request fails ->
+  // must roll back to latest confirmed state (false), NOT stale model.enabled (true)
+  putBehavior = async () => {
+    throw { message: 'enable failed' };
+  };
+  await act(async () => {
+    toggle().props.onChange(true, { stopPropagation() {} });
+  });
+  assert.equal(toggle().props.checked, false);
+  assert.deepEqual(errorToasts, ['enable failed']);
+  assert.deepEqual(putUrls, [
+    '/api/model/disable?modelId=42&llmSource=2',
+    '/api/model/enable?modelId=42&llmSource=2',
+  ]);
+
+  // 3. Stale list refresh returning enabled: true must NOT overwrite confirmed false
+  await act(async () => {
+    tree.update(
+      React.createElement(ModelCard, {
+        model: { ...baseModel, enabled: true },
+        showShelfOnly: false,
+        categoryTree: [],
+        getModels: () => {
+          refreshCount += 1;
+        },
+      })
+    );
+  });
+  assert.equal(toggle().props.checked, false);
+
+  // 4. Fresh list refresh matching confirmed false clears pending guard, allowing subsequent external updates
+  await act(async () => {
+    tree.update(
+      React.createElement(ModelCard, {
+        model: { ...baseModel, enabled: false },
+        showShelfOnly: false,
+        categoryTree: [],
+        getModels: () => {
+          refreshCount += 1;
+        },
+      })
+    );
+  });
+  assert.equal(toggle().props.checked, false);
+  await act(async () => {
+    tree.update(
+      React.createElement(ModelCard, {
+        model: { ...baseModel, enabled: true },
+        showShelfOnly: false,
+        categoryTree: [],
+        getModels: () => {
+          refreshCount += 1;
+        },
+      })
+    );
+  });
+  assert.equal(toggle().props.checked, true);
+
+  // 5. Card unmounts (e.g. filtered out by search) while toggle is in-flight ->
+  // server success still notifies parent getModels(), while skipping unmounted card state/toast
+  let resolveAfterUnmount;
+  putBehavior = () =>
+    new Promise(resolve => {
+      resolveAfterUnmount = resolve;
+    });
+  const refreshBeforeUnmount = refreshCount;
+  const successBeforeUnmount = successToasts.length;
+  act(() => {
+    toggle().props.onChange(false, { stopPropagation() {} });
+  });
+  act(() => tree.unmount());
+  await act(async () => {
+    resolveAfterUnmount();
+  });
+  assert.equal(refreshCount, refreshBeforeUnmount + 1);
+  assert.equal(successToasts.length, successBeforeUnmount);
+});

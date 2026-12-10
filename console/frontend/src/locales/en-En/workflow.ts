@@ -104,10 +104,6 @@ const translation = {
       userPrompt: 'User Prompt',
       chatHistory: 'Chat History',
       outputFormat: 'Output Format:',
-      systemPromptPlaceholder:
-        'Large model persona setting, combined with user input questions, define the type, scope, format, etc. of problems handled by the large model here, you can use {{variableName}} method for output',
-      userPromptPlaceholder:
-        'Large model persona setting, combined with user input questions, define the type, scope, format, etc. of problems handled by the large model here, you can use {{variableName}} method for output',
       newVersionUpdate: 'New version update',
       modelThinkingProcess: 'Model thinking process',
       multimedia: 'Multimedia',

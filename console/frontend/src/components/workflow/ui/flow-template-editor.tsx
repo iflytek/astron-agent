@@ -100,6 +100,7 @@ interface FlowTemplateEditorProps {
   data: WorkflowNodeData;
   value?: string;
   placeholder?: React.ReactNode;
+  ariaLabelledBy?: string;
   onBlur?: React.FocusEventHandler<HTMLDivElement>;
   onChange?: (value: string) => void;
   minHeight?: string;
@@ -968,6 +969,7 @@ const FlowTemplateEditor = (
     data,
     value = '',
     placeholder = '',
+    ariaLabelledBy,
     onBlur = (): void => {},
     onChange = (value): void => {},
     minHeight = '100px',
@@ -1110,6 +1112,9 @@ const FlowTemplateEditor = (
       <div
         ref={editorRef}
         contentEditable
+        role="textbox"
+        aria-multiline={true}
+        aria-labelledby={ariaLabelledBy}
         onKeyDown={handleKeyDown}
         onKeyUp={onKeyUp}
         onClick={e => {
@@ -1142,7 +1147,7 @@ const FlowTemplateEditor = (
         noProperties={noProperties}
         treeData={treeData}
       />
-      {isEmpty && (
+      {isEmpty && placeholder && (
         <div
           className="px-2.5 py-1 text-[#9ca3af] break-all"
           style={{

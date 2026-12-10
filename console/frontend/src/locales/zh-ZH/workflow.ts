@@ -98,10 +98,6 @@ const translation = {
       userPrompt: '用户提示词',
       chatHistory: '对话历史',
       outputFormat: '输出格式：',
-      systemPromptPlaceholder:
-        '大模型人设设置，需结合用户输入的问题，在此定义大模型处理问题的类型、范畴、格式等，可以使用{{变量名}}方式进行输出',
-      userPromptPlaceholder:
-        '大模型人设设置，需结合用户输入的问题，在此定义大模型处理问题的类型、范畴、格式等，可以使用{{变量名}}方式进行输出',
       newVersionUpdate: '有新版本更新',
       modelThinkingProcess: '模型思考过程',
       multimedia: '多媒体',
