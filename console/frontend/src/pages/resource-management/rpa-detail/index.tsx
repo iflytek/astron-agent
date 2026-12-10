@@ -102,9 +102,11 @@ export const RpaDetail = () => {
                 />
               )}
             </header>
-            <p className="text-[#526580] break-words mb-4">
-              {rpaDetail.remarks || '暂无说明'}
-            </p>
+            {rpaDetail.remarks?.trim() && (
+              <p className="text-[#526580] break-words mb-4">
+                {rpaDetail.remarks}
+              </p>
+            )}
             {rpaDetail.updateTime && (
               <p className="text-sm text-[#607089] mb-6">
                 {t('rpa.updateTime')}{' '}

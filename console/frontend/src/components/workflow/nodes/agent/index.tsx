@@ -94,7 +94,6 @@ export const AgentDetail = memo(({ id, data }: NodeComponentProps) => {
         label="Agent"
         content={
           <div className="px-[18px] pb-4 flex flex-col gap-3">
-            <p className="text-sm text-[#607089]">选择已有当前版本的 Agent。</p>
             <Select
               className="w-full"
               aria-label="选择 Agent"
@@ -155,13 +154,8 @@ export const AgentDetail = memo(({ id, data }: NodeComponentProps) => {
                   : data.nodeParam.agentIdErrMsg}
               </p>
             )}
-            {!data.nodeParam.agentId && !error && (
-              <p className="text-sm text-[#607089]">请选择 Agent 后运行。</p>
-            )}
-            {selected && (
-              <p className="text-sm text-[#607089]">
-                {selected.botDesc || '新运行使用当前版本。'}
-              </p>
+            {selected?.botDesc?.trim() && (
+              <p className="text-sm text-[#607089]">{selected.botDesc}</p>
             )}
           </div>
         }

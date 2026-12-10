@@ -464,11 +464,6 @@ export default function ResourceTools({
           <h1>
             {mode === 'mcp' ? 'MCP 服务' : market ? '工具市场' : '工具管理'}
           </h1>
-          <p>
-            {mode === 'mcp'
-              ? '连接外部服务，让 Agent 与工作流使用同一组能力。'
-              : '管理可复用的 HTTP 工具，接入 Agent 与工作流。'}
-          </p>
         </div>
         {!market && (
           <Button
@@ -578,11 +573,6 @@ export default function ResourceTools({
         </div>
       ) : isCatalog ? (
         <>
-          <p className="resource-tools-section-note">
-            {mode === 'mcp'
-              ? '选择能力并配置连接，保存后可在 Agent 和工作流中使用。'
-              : '添加到当前空间后，即可在 Agent 和工作流中选择。实际调用取决于平台配置与厂商授权。'}
-          </p>
           {!catalogError && !filteredCatalog.length && (
             <Empty
               description={query ? '没有匹配的内置能力' : '暂无内置能力'}
@@ -597,9 +587,11 @@ export default function ResourceTools({
                   </span>
                   <h2>{item.name}</h2>
                 </div>
-                <p className="resource-tool-description">
-                  {item.brief || item.description || '暂无说明'}
-                </p>
+                {(item.brief || item.description)?.trim() && (
+                  <p className="resource-tool-description">
+                    {item.brief || item.description}
+                  </p>
+                )}
                 <div className="resource-tools-meta">
                   <Tag>内置{mode === 'mcp' ? ' MCP' : '工具'}</Tag>
                   {item.version && <Tag>{item.version}</Tag>}
@@ -770,9 +762,11 @@ export default function ResourceTools({
                     />
                   </Dropdown>
                 </div>
-                <p className="resource-tool-description">
-                  {row.description || row.content || '暂无说明'}
-                </p>
+                {(row.description || row.content)?.trim() && (
+                  <p className="resource-tool-description">
+                    {row.description || row.content}
+                  </p>
+                )}
                 <div className="resource-tools-meta">
                   <Tag>{mode === 'mcp' ? 'MCP' : 'HTTP'}</Tag>
                   {row.version && <Tag>{row.version}</Tag>}
@@ -867,13 +861,6 @@ export default function ResourceTools({
                   save(false);
                 }}
               >
-                <div className="resource-tools-form-intro">
-                  <p>
-                    {mode === 'mcp'
-                      ? '保存时发现服务工具，连接地址与凭据由服务端保管。'
-                      : '填写请求地址和参数，发布后可被 Agent 和工作流引用。'}
-                  </p>
-                </div>
                 <div
                   className={`resource-tools-basics resource-tools-basics-${mode}`}
                 >
@@ -1015,7 +1002,9 @@ export default function ResourceTools({
             {panelTab === 'test' && selected && (
               <>
                 <div className="resource-tools-form-intro">
-                  <p>{selected.description || selected.content}</p>
+                  {(selected.description || selected.content)?.trim() && (
+                    <p>{selected.description || selected.content}</p>
+                  )}
                   <div className="resource-tools-meta">
                     {selected.version && <Tag>{selected.version}</Tag>}
                     <Tag>

@@ -322,9 +322,6 @@ export default function HttpConfigForm({
               placeholder="说明工具的用途、适用场景和调用限制"
               onChange={event => patch({ description: event.target.value })}
             />
-            <span className="resource-tool-hint">
-              调用名称、此说明和参数定义会提供给模型；默认值用于执行时补值。
-            </span>
           </label>
           <Tabs
             className="http-config-tabs"
@@ -547,9 +544,6 @@ export default function HttpConfigForm({
               </p>
             ) : (
               <>
-                <p className="resource-tool-hint">
-                  JSON 请求内容按字段配置；没有请求内容时无需添加。
-                </p>
                 {!!Object.keys(properties).length && (
                   <div className="http-config-table-head" aria-hidden="true">
                     <span>字段名</span>
@@ -700,9 +694,6 @@ export default function HttpConfigForm({
             aria-label="身份验证"
           >
             <div className="http-config-panel-heading">身份验证（可选）</div>
-            <p className="resource-tool-hint">
-              公开接口无需填写。点击眼睛查看已保存的密钥，保留掩码可继续使用原值。
-            </p>
             {activeSchemes.map(([key, entry]) => {
               const scheme = asObject(entry);
               const change = (patch: JsonObject): void =>

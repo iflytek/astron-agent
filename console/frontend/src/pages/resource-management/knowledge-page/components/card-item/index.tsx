@@ -27,9 +27,11 @@ const CardItem: React.FC<CardItemProps> = ({ knowledge, onDelete }) => {
           {knowledge.name}
         </Link>
       </div>
-      <p className={styles.description} title={knowledge.description}>
-        {knowledge.description || '暂无说明'}
-      </p>
+      {knowledge.description?.trim() && (
+        <p className={styles.description} title={knowledge.description}>
+          {knowledge.description}
+        </p>
+      )}
       <div className={styles.stats}>
         <span>
           {t('knowledge.documentCount')} {knowledge.fileCount ?? 0}

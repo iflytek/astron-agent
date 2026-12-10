@@ -108,9 +108,6 @@ const SpaceManage: React.FC = () => {
     <div className={styles.enterpriseManage}>
       <div className={styles.header}>
         <h1 className={styles.title}>{t('space.spaceManagement')}</h1>
-        <p className={styles.description}>
-          管理个人与共享空间，在明确的空间范围内协作。
-        </p>
       </div>
 
       <div className={styles.content}>

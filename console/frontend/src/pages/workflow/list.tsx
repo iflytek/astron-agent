@@ -32,7 +32,6 @@ import {
   PlusOutlined,
   UploadOutlined,
   ReloadOutlined,
-  ApartmentOutlined,
   StarFilled,
   StarOutlined,
 } from '@ant-design/icons';
@@ -161,7 +160,6 @@ export default function WorkflowList(): ReactElement {
         <header className={styles.header}>
           <div className={styles.heading}>
             <h1>工作流</h1>
-            <p>编排任务与资源，在画布中构建和调试执行流程。</p>
           </div>
           <div className={`${styles.actions} ${styles.workflowHeaderActions}`}>
             <Button onClick={() => navigate('/management/release')}>
@@ -334,21 +332,22 @@ export default function WorkflowList(): ReactElement {
                     </div>
                   </Link>
                 </div>
-                <p className={styles.description} title={flow.description}>
-                  {flow.description || '尚未填写描述，可在画布中完善任务用途。'}
-                </p>
-                <div className={styles.resources}>
-                  <span className={styles.resourceChip}>
-                    <ApartmentOutlined /> 可视化编排
-                  </span>
-                </div>
+                {flow.description?.trim() && (
+                  <p className={styles.description} title={flow.description}>
+                    {flow.description}
+                  </p>
+                )}
                 <div className={styles.footer}>
                   <div className={styles.cardMeta}>
-                    <span className={styles.updated}>
-                      {formatCatalogUpdatedAt(
-                        flow.updateTime || flow.updated_at
-                      ) || '工作流'}
-                    </span>
+                    {formatCatalogUpdatedAt(
+                      flow.updateTime || flow.updated_at
+                    ) && (
+                      <span className={styles.updated}>
+                        {formatCatalogUpdatedAt(
+                          flow.updateTime || flow.updated_at
+                        )}
+                      </span>
+                    )}
                     <div className={styles.cardMenus}>
                       <Button
                         type="text"
@@ -507,12 +506,12 @@ export default function WorkflowList(): ReactElement {
                     <span className={styles.tag}>工作流模板</span>
                   </div>
                 </div>
-                <p className={styles.description} title={template.subtitle}>
-                  {template.subtitle ||
-                    '使用此模板创建工作流，再按需求调整节点与资源。'}
-                </p>
+                {template.subtitle?.trim() && (
+                  <p className={styles.description} title={template.subtitle}>
+                    {template.subtitle}
+                  </p>
+                )}
                 <div className={styles.footer}>
-                  <span className={styles.updated}>创建后可自由编辑</span>
                   <div className={styles.cardActions}>
                     <Button
                       disabled={busy}

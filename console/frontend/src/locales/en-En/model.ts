@@ -52,6 +52,7 @@ const translation = {
   introduction: '1. Introduction',
   advantage: '2. Advantage',
   scene: '3. Scene',
+  officialModel: 'Official Model',
   modelType: 'Model Category',
   pleaseSelectModelType: 'Please select model category',
   languageSupport: 'Language Support',
@@ -100,8 +101,8 @@ const translation = {
   // Success messages
   modelEnableSuccess: 'Model enabled successfully',
   modelDisableSuccess: 'Model disabled successfully',
-  modelCreateSuccess: 'Model created successfully',
-  modelUpdateSuccess: 'Model updated successfully',
+  modelCreateSuccess: 'Model configuration saved',
+  modelUpdateSuccess: 'Model configuration saved',
   modelDeleteSuccess: 'Model deleted successfully',
   // Error messages
   modelEnableFailed: 'Failed to enable model',
@@ -130,7 +131,40 @@ const translation = {
   image: 'Image generation',
   speech: 'Text to speech',
   saveModel: 'Save model',
-  verifyAndSave: 'Verify and save',
+  statusEnabled: 'Enabled',
+  statusDisabled: 'Disabled',
+  trialTitle: 'Model Trial',
+  trialClearHistory: 'Clear history',
+  trialDisabledNotice:
+    'This model is disabled. Enable it in the model list before running a trial.',
+  trialCatalogNotice: 'Add your own model connection to try it online.',
+  trialAddConnection: 'Add model connection',
+  trialMessagePlaceholder: 'Enter a test message…',
+  trialAddAttachment: 'Add image or audio',
+  trialAttachmentLimitHint:
+    'JPEG / PNG / WAV / MP3, up to 10 files, 19 MiB total',
+  trialSendMessage: 'Send',
+  trialInvalidFileType: 'Please select JPEG, PNG, WAV, or MP3 files',
+  trialTooManyFiles: 'You can attach up to 10 files per message',
+  trialTotalSizeExceeded:
+    'Total attachment size in this trial exceeds 19 MiB. Remove files or clear history.',
+  trialUnsupportedAttachment:
+    'This model does not support {{kinds}} input. Remove the attachment before sending.',
+  trialUnsupportedHistoryAttachment:
+    'Trial history contains {{kinds}} attachments not supported by this model. Clear history before sending (your current draft will be kept).',
+  trialUnsupportedDraftAndHistoryAttachment:
+    'Your draft and trial history contain {{kinds}} attachments not supported by this model. Remove the attachments and clear history before sending.',
+  trialRejectedDraftAttachment:
+    'The model rejected the attached input. Remove the attachment or switch to another model and try again.',
+  trialRejectedHistoryAttachment:
+    'The model rejected an attachment in trial history. Clear history or switch to another model and try again (your current draft will be kept).',
+  trialRejectedDraftAndHistoryAttachment:
+    'The model rejected an attachment in your draft or trial history. Remove attachments, clear history, or switch to another model and try again.',
+  trialKindImage: 'image',
+  trialKindAudio: 'audio',
+  trialKindSeparator: ', ',
+  trialRemoveAttachment: 'Remove {{name}}',
+  trialFailed: 'Trial failed',
   enterServiceKey: 'Enter the API key for this service',
   providerLabel: 'Provider',
   providerFilter: 'Provider',
@@ -145,26 +179,6 @@ const translation = {
   providerMoonshot: 'Moonshot',
   providerChatGPT: 'ChatGPT',
   providerDoubao: 'Doubao',
-  providerHintOpenAI:
-    'Use an OpenAI-compatible endpoint such as /v1/chat/completions.',
-  providerHintMiniMax:
-    'Use the MiniMax official endpoint and a model such as MiniMax-M3.',
-  providerHintZhipu:
-    'Use the Zhipu AI official endpoint and a model such as glm-4.5 or glm-4-flash.',
-  providerHintQwen:
-    'Use the Qwen official compatible endpoint and a model such as qwen-max or qwen-plus.',
-  providerHintMoonshot:
-    'Use the Moonshot official endpoint and a model such as moonshot-v1-8k.',
-  providerHintChatGPT:
-    'Use the OpenAI official endpoint and a model such as gpt-4o or gpt-4.1-mini.',
-  providerHintDoubao:
-    'Use the Doubao official endpoint and an endpoint model such as doubao-pro-32k.',
-  providerHintDeepSeek:
-    'Use the DeepSeek OpenAI-compatible endpoint and a model such as deepseek-chat or deepseek-reasoner.',
-  providerHintAnthropic:
-    'Use an Anthropic Messages API endpoint and a Claude model such as Sonnet or Opus.',
-  providerHintGoogle:
-    'Use a Gemini API endpoint and a Gemini model such as gemini-2.5-flash.',
   minimaxModelPlaceholder: 'e.g. MiniMax-M3 or MiniMax-M2.7',
   minimaxEndpointPlaceholder: 'Please enter the MiniMax API endpoint',
   zhipuModelPlaceholder: 'e.g. glm-4.5 or glm-4-flash',

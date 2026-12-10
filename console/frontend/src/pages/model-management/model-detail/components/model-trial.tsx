@@ -1,35 +1,70 @@
 import { Link } from 'react-router-dom';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Input } from 'antd';
 import {
-  CheckCircleOutlined,
   CloseOutlined,
   DeleteOutlined,
   ExperimentOutlined,
   PaperClipOutlined,
   SendOutlined,
 } from '@ant-design/icons';
+import { useTranslation } from 'react-i18next';
 import type { ModelCapabilities, ModelInfo } from '@/types/model';
 import { LLMSource } from '@/types/model';
 import http from '@/utils/http';
+import { getModelDetail } from '@/services/model';
 import { MediaGeneration } from '@/components/media-generation';
 import { mediaAccept } from '@/components/agent-media';
 import styles from '../../model-workspace.module.scss';
 
-const CAPABILITY_LABELS = [
-  ['textOutput', '文本输出'],
-  ['reasoning', '深度思考'],
-  ['imageInput', '图片输入'],
-  ['audioInput', '音频输入'],
-] as const;
+function trialErrorMessage(reason: unknown, fallback: string): string {
+  if (reason instanceof Error && reason.message) return reason.message;
+  if (
+    reason &&
+    typeof reason === 'object' &&
+    'message' in reason &&
+    typeof reason.message === 'string' &&
+    reason.message
+  ) {
+    return reason.message;
+  }
+  return fallback;
+}
 
-const CAPABILITY_STATUS_TEXT = {
-  supported: '支持',
-  unsupported: '不支持',
-  unknown: '待验证',
-} as const;
+const ATTACHMENT_REJECTION_PATTERNS = [
+  /模型明确拒绝了此输入类型/,
+  /模型不支持此类输入/,
+  /rejected\s+this\s+input\s+type|unsupported\s+(?:image|audio|media|attachment|input)/i,
+];
+
+function structuredRejectedKind(
+  reason: unknown
+): 'imageInput' | 'audioInput' | null {
+  if (!reason || typeof reason !== 'object') return null;
+  const value = (reason as Record<string, unknown>).unsupportedInput;
+  if (value === 'image') return 'imageInput';
+  if (value === 'audio') return 'audioInput';
+  return null;
+}
+
+function isAttachmentRejectionError(reason: unknown, message: string): boolean {
+  if (structuredRejectedKind(reason)) return true;
+  if (reason && typeof reason === 'object') {
+    const record = reason as Record<string, unknown>;
+    const code = 'code' in record ? Number(record.code) : undefined;
+    if (code !== undefined && !Number.isNaN(code) && code !== 400) {
+      return false;
+    }
+  }
+  return ATTACHMENT_REJECTION_PATTERNS.some(pattern => pattern.test(message));
+}
+
+function attachmentKindOf(file: File): 'audioInput' | 'imageInput' {
+  return /\.(mp3|wav)$/i.test(file.name) ? 'audioInput' : 'imageInput';
+}
 
 export default function ModelTrial({ model }: { model: ModelInfo }) {
+  const { t } = useTranslation();
   const [input, setInput] = useState('');
   const [files, setFiles] = useState<File[]>([]);
   const [turns, setTurns] = useState<
@@ -39,41 +74,123 @@ export default function ModelTrial({ model }: { model: ModelInfo }) {
   const [error, setError] = useState('');
   const [dragging, setDragging] = useState(false);
   const [capabilities, setCapabilities] = useState(model.capabilities);
-  const [verified, setVerified] = useState(Boolean(model.verifiedAt));
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mounted = useRef(true);
+  const submitting = useRef(false);
+  const syncSeq = useRef(0);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      submitting.current = false;
+      syncSeq.current += 1;
+    };
+  }, []);
+  useEffect(() => {
+    setCapabilities(model.capabilities);
+  }, [model.capabilities]);
+
   const purpose = model.operation || 'chat';
   const catalog = model.llmSource === LLMSource.OFFICIAL;
-  const fileCapability = (file: File) =>
-    capabilities?.[
-      /\.(mp3|wav)$/i.test(file.name) ? 'audioInput' : 'imageInput'
-    ] ?? 'unknown';
-  const unsupported = files.some(
-    file => fileCapability(file) === 'unsupported'
-  );
+  const unsupportedKindsOf = (list: File[]): string[] =>
+    Array.from(
+      new Set(
+        list.flatMap(file => {
+          const kind = attachmentKindOf(file);
+          if (capabilities?.[kind] !== 'unsupported') return [];
+          return [
+            kind === 'audioInput'
+              ? t('model.trialKindAudio')
+              : t('model.trialKindImage'),
+          ];
+        })
+      )
+    );
+  const activeHistoryTurns = turns.slice(-5);
+  const activeHistoryFiles = activeHistoryTurns.flatMap(turn => turn.files);
+  const draftUnsupportedKinds = unsupportedKindsOf(files);
+  const historyUnsupportedKinds = unsupportedKindsOf(activeHistoryFiles);
+  const hasUnsupportedDraft = draftUnsupportedKinds.length > 0;
+  const hasUnsupportedHistory = historyUnsupportedKinds.length > 0;
+  const unsupported = hasUnsupportedDraft || hasUnsupportedHistory;
+  const unsupportedNotice =
+    hasUnsupportedDraft && hasUnsupportedHistory
+      ? t('model.trialUnsupportedDraftAndHistoryAttachment', {
+          kinds: Array.from(
+            new Set([...draftUnsupportedKinds, ...historyUnsupportedKinds])
+          ).join(t('model.trialKindSeparator')),
+        })
+      : hasUnsupportedDraft
+        ? t('model.trialUnsupportedAttachment', {
+            kinds: draftUnsupportedKinds.join(t('model.trialKindSeparator')),
+          })
+        : hasUnsupportedHistory
+          ? t('model.trialUnsupportedHistoryAttachment', {
+              kinds: historyUnsupportedKinds.join(
+                t('model.trialKindSeparator')
+              ),
+            })
+          : '';
+
   const attach = (selected: FileList | null) => {
-    if (!selected?.length || busy) return;
+    if (!selected?.length || busy || submitting.current) return;
     const additions = Array.from(selected);
     if (additions.some(item => !/\.(jpe?g|png|wav|mp3)$/i.test(item.name))) {
-      setError('请选择 JPEG、PNG、WAV 或 MP3 文件');
+      setError(t('model.trialInvalidFileType'));
       return;
     }
     if (files.length + additions.length > 10) {
-      setError('每条消息最多添加 10 个文件');
+      setError(t('model.trialTooManyFiles'));
       return;
     }
     setFiles(current => [...current, ...additions]);
     setError('');
   };
+
+  const syncCapabilitiesFromDetail = async (
+    seq: number
+  ): Promise<ModelCapabilities | null> => {
+    try {
+      const detail = await getModelDetail(
+        {
+          modelId: model.modelId,
+          llmSource: model.llmSource,
+        },
+        { suppressErrorToast: true }
+      );
+      if (mounted.current && seq === syncSeq.current && detail?.capabilities) {
+        setCapabilities(detail.capabilities);
+        return detail.capabilities;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
   const test = async () => {
-    if (busy || !input.trim() || unsupported || catalog || !model.enabled)
+    if (
+      busy ||
+      submitting.current ||
+      !input.trim() ||
+      unsupported ||
+      catalog ||
+      !model.enabled
+    )
       return;
     const text = input.trim();
-    const current = [...turns.slice(-5), { text, files, answer: '' }];
+    const sentFiles = files;
+    const sentHistoryTurns = turns.slice(-5);
+    const sentHistoryFiles = sentHistoryTurns.flatMap(turn => turn.files);
+    const current = [
+      ...sentHistoryTurns,
+      { text, files: sentFiles, answer: '' },
+    ];
     const size = current
       .flatMap(turn => turn.files)
       .reduce((sum, file) => sum + file.size, 0);
     if (size > 19 * 1024 * 1024) {
-      setError('当前对话附件合计超过 19 MiB，请移除附件或清空试用记录。');
+      setError(t('model.trialTotalSizeExceeded'));
       return;
     }
     const data = new FormData();
@@ -93,6 +210,8 @@ export default function ModelTrial({ model }: { model: ModelInfo }) {
       ];
     });
     data.append('messages', JSON.stringify(messages));
+    const seq = ++syncSeq.current;
+    submitting.current = true;
     setBusy(true);
     setError('');
     try {
@@ -102,43 +221,80 @@ export default function ModelTrial({ model }: { model: ModelInfo }) {
       >('/model/chat-trial', data, {
         timeout: 150000,
         headers: { 'Content-Type': 'multipart/form-data' },
+        suppressErrorToast: true,
       });
-      setTurns([...turns.slice(-5), { text, files, answer: result.answer }]);
+      if (!mounted.current || seq !== syncSeq.current) return;
+      setTurns([
+        ...sentHistoryTurns,
+        { text, files: sentFiles, answer: result.answer },
+      ]);
       setInput('');
       setFiles([]);
       setCapabilities(result.capabilities);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '试用失败');
+      if (!mounted.current || seq !== syncSeq.current) return;
+      const rawMessage = trialErrorMessage(reason, t('model.trialFailed'));
+      const hasSentDraftFiles = sentFiles.length > 0;
+      const hasSentHistoryFiles = sentHistoryFiles.length > 0;
+      const attachmentRejected =
+        (hasSentDraftFiles || hasSentHistoryFiles) &&
+        isAttachmentRejectionError(reason, rawMessage);
+      setError(
+        attachmentRejected
+          ? hasSentDraftFiles && hasSentHistoryFiles
+            ? t('model.trialRejectedDraftAndHistoryAttachment')
+            : hasSentDraftFiles
+              ? t('model.trialRejectedDraftAttachment')
+              : t('model.trialRejectedHistoryAttachment')
+          : rawMessage
+      );
+      if (attachmentRejected) {
+        const sentKinds = Array.from(
+          new Set([...sentHistoryFiles, ...sentFiles].map(attachmentKindOf))
+        );
+        const explicitKind = structuredRejectedKind(reason);
+        const synced = await syncCapabilitiesFromDetail(seq);
+        if (!mounted.current || seq !== syncSeq.current) return;
+        const confirmedKind =
+          explicitKind && sentKinds.includes(explicitKind)
+            ? explicitKind
+            : !synced && sentKinds.length === 1
+              ? sentKinds[0]
+              : null;
+        if (confirmedKind && synced?.[confirmedKind] !== 'unsupported') {
+          setCapabilities(current => ({
+            ...(synced ?? current),
+            [confirmedKind]: 'unsupported',
+          }));
+        }
+      }
     } finally {
-      setBusy(false);
+      if (mounted.current && seq === syncSeq.current) {
+        submitting.current = false;
+        setBusy(false);
+      }
     }
   };
 
   return (
-    <section className={styles.detailCard} aria-label="模型试用">
+    <section className={styles.detailCard} aria-label={t('model.trialTitle')}>
       <div className={styles.detailCardHeader}>
         <div className={styles.detailCardTitleGroup}>
           <ExperimentOutlined className={styles.detailCardIcon} />
-          <h2>模型试用</h2>
-          {purpose !== 'chat' && (
-            <span
-              className={
-                verified ? styles.statusPillSuccess : styles.statusPillNeutral
-              }
-            >
-              {verified && <CheckCircleOutlined />}
-              {verified ? '已验证生成' : '首次生成后标记已验证'}
-            </span>
-          )}
+          <h2>{t('model.trialTitle')}</h2>
         </div>
         {purpose === 'chat' && turns.length > 0 && (
           <Button
             size="small"
             icon={<DeleteOutlined />}
             disabled={busy}
-            onClick={() => setTurns([])}
+            onClick={() => {
+              if (busy || submitting.current) return;
+              setTurns([]);
+              setError('');
+            }}
           >
-            清空记录
+            {t('model.trialClearHistory')}
           </Button>
         )}
       </div>
@@ -148,7 +304,7 @@ export default function ModelTrial({ model }: { model: ModelInfo }) {
           className={styles.inlineNotice}
           type="warning"
           showIcon
-          message="该模型当前未启用，请在模型列表启用后再进行在线试用。"
+          message={t('model.trialDisabledNotice')}
         />
       )}
 
@@ -157,40 +313,16 @@ export default function ModelTrial({ model }: { model: ModelInfo }) {
           operation={purpose}
           modelId={model.modelId}
           disabled={!model.enabled}
-          onVerified={setVerified}
+          onVerified={() => undefined}
         />
       ) : (
         <div className={styles.trialBody}>
-          <div className={styles.capabilityGrid}>
-            {CAPABILITY_LABELS.map(([key, label]) => {
-              const state = capabilities?.[key] || 'unknown';
-              const toneClass =
-                state === 'supported'
-                  ? styles.capabilitySupported
-                  : state === 'unsupported'
-                    ? styles.capabilityUnsupported
-                    : styles.capabilityUnknown;
-              return (
-                <span
-                  key={key}
-                  className={`${styles.capabilityPill} ${toneClass}`}
-                >
-                  <span className={styles.capabilityDot} aria-hidden="true" />
-                  <span>{label}</span>
-                  <span className={styles.capabilityState}>
-                    {CAPABILITY_STATUS_TEXT[state]}
-                  </span>
-                </span>
-              );
-            })}
-          </div>
-
           {catalog ? (
             <div className={styles.catalogBanner}>
-              <p>使用自己的模型连接即可在线对话与多模态能力验证。</p>
+              <p>{t('model.trialCatalogNotice')}</p>
               <Link to="/management/model/personalModel">
                 <Button type="primary" size="small">
-                  添加模型连接
+                  {t('model.trialAddConnection')}
                 </Button>
               </Link>
             </div>
@@ -198,43 +330,40 @@ export default function ModelTrial({ model }: { model: ModelInfo }) {
             <>
               <div
                 aria-live="polite"
+                aria-atomic={false}
                 className={
-                  turns.length > 0 ? styles.chatFeed : styles.chatFeedEmpty
+                  turns.length > 0
+                    ? styles.chatFeed
+                    : styles.chatFeedEmptyRegion
                 }
               >
-                {turns.length === 0 ? (
-                  <p>
-                    输入消息开始测试模型响应，支持拖拽或粘贴图片与音频附件。
-                  </p>
-                ) : (
-                  turns.map((turn, index) => (
-                    <div key={index} className={styles.chatTurn}>
-                      <div className={styles.chatUserRow}>
-                        <div className={styles.chatUserBubble}>
-                          {turn.files.length > 0 && (
-                            <div className={styles.chatTurnFiles}>
-                              {turn.files.map((file, fileIndex) => (
-                                <span
-                                  className={styles.chatFileBadge}
-                                  key={fileIndex}
-                                >
-                                  <PaperClipOutlined />
-                                  {file.name}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                          <p className={styles.chatTurnText}>{turn.text}</p>
-                        </div>
-                      </div>
-                      <div className={styles.chatAssistantRow}>
-                        <div className={styles.chatAssistantBubble}>
-                          <p className={styles.chatTurnText}>{turn.answer}</p>
-                        </div>
+                {turns.map((turn, index) => (
+                  <div key={index} className={styles.chatTurn}>
+                    <div className={styles.chatUserRow}>
+                      <div className={styles.chatUserBubble}>
+                        {turn.files.length > 0 && (
+                          <div className={styles.chatTurnFiles}>
+                            {turn.files.map((file, fileIndex) => (
+                              <span
+                                className={styles.chatFileBadge}
+                                key={fileIndex}
+                              >
+                                <PaperClipOutlined />
+                                {file.name}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <p className={styles.chatTurnText}>{turn.text}</p>
                       </div>
                     </div>
-                  ))
-                )}
+                    <div className={styles.chatAssistantRow}>
+                      <div className={styles.chatAssistantBubble}>
+                        <p className={styles.chatTurnText}>{turn.answer}</p>
+                      </div>
+                    </div>
+                  </div>
+                ))}
               </div>
 
               <div
@@ -282,12 +411,16 @@ export default function ModelTrial({ model }: { model: ModelInfo }) {
                           type="button"
                           className={styles.attachmentRemove}
                           disabled={busy}
-                          aria-label={`移除 ${file.name}`}
-                          onClick={() =>
+                          aria-label={t('model.trialRemoveAttachment', {
+                            name: file.name,
+                          })}
+                          onClick={() => {
+                            if (busy || submitting.current) return;
                             setFiles(current =>
                               current.filter((_, i) => i !== index)
-                            )
-                          }
+                            );
+                            setError('');
+                          }}
                         >
                           <CloseOutlined />
                         </button>
@@ -296,16 +429,25 @@ export default function ModelTrial({ model }: { model: ModelInfo }) {
                   </div>
                 )}
 
+                {unsupported && (
+                  <p role="alert" className={styles.capabilityWarning}>
+                    {unsupportedNotice}
+                  </p>
+                )}
+
                 <Input.TextArea
                   rows={3}
                   value={input}
                   maxLength={16000}
                   disabled={busy}
                   variant="borderless"
-                  placeholder="输入试用消息，支持粘贴或拖拽图片、音频文件…"
+                  aria-label={t('model.trialTitle')}
+                  placeholder={t('model.trialMessagePlaceholder')}
                   onChange={e => setInput(e.target.value)}
                   onPressEnter={e => {
                     if (
+                      !busy &&
+                      !submitting.current &&
                       !e.shiftKey &&
                       !e.nativeEvent.isComposing &&
                       model.enabled
@@ -336,10 +478,10 @@ export default function ModelTrial({ model }: { model: ModelInfo }) {
                       disabled={busy}
                       onClick={() => fileInputRef.current?.click()}
                     >
-                      添加图片或音频
+                      {t('model.trialAddAttachment')}
                     </Button>
                     <span className={styles.composerHint}>
-                      支持 JPEG / PNG / WAV / MP3
+                      {t('model.trialAttachmentLimitHint')}
                     </span>
                   </div>
                   <Button
@@ -347,22 +489,15 @@ export default function ModelTrial({ model }: { model: ModelInfo }) {
                     icon={<SendOutlined />}
                     loading={busy}
                     disabled={
-                      Boolean(unsupported) || !input.trim() || !model.enabled
+                      busy || unsupported || !input.trim() || !model.enabled
                     }
                     onClick={() => void test()}
                   >
-                    发送试用消息
+                    {t('model.trialSendMessage')}
                   </Button>
                 </div>
               </div>
 
-              {files.some(file => fileCapability(file) !== 'supported') && (
-                <p role="status" className={styles.capabilityWarning}>
-                  {unsupported
-                    ? '当前模型不支持此附件格式，请更换附件。'
-                    : '该输入能力尚待验证，发送样例后可查看结果。'}
-                </p>
-              )}
               {error && <Alert type="error" showIcon message={error} />}
             </>
           )}

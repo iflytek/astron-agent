@@ -124,7 +124,6 @@ function Catalog() {
         <header className={styles.header}>
           <div className={styles.heading}>
             <h1>Super Agent</h1>
-            <p>选择多个现有 Agent，按任务分工调度并汇总答复。</p>
           </div>
           {canCreate && (
             <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
@@ -207,9 +206,11 @@ function Catalog() {
                       </span>
                     </div>
                   </header>
-                  <p className={styles.description}>
-                    {row.description || '尚未填写用途。'}
-                  </p>
+                  {row.description?.trim() && (
+                    <p className={styles.description} title={row.description}>
+                      {row.description}
+                    </p>
+                  )}
                   <div className={styles.resources}>
                     <span
                       className={`${workspace.statusChip} ${

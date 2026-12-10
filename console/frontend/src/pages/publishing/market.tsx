@@ -78,9 +78,11 @@ function MarketCard({
           </div>
         </Link>
       </div>
-      <p className={styles.description} title={item.botDesc}>
-        {item.botDesc || '暂无描述'}
-      </p>
+      {item.botDesc?.trim() && (
+        <p className={styles.description} title={item.botDesc}>
+          {item.botDesc}
+        </p>
+      )}
       <div className={styles.resources} aria-label="分类">
         <span className={styles.resourceChip}>
           <TagOutlined />
@@ -89,7 +91,6 @@ function MarketCard({
       </div>
       <div className={styles.footer}>
         <div className={styles.cardMeta}>
-          <span className={styles.updated}>已发布到市场</span>
           <div className={styles.cardMenus}>
             <Button
               type="text"
@@ -196,7 +197,6 @@ export default function Market(): ReactElement {
         <header className={styles.header}>
           <div className={styles.heading}>
             <h1>Agent 市场</h1>
-            <p>发现并使用已发布的 Agent 和工作流。</p>
           </div>
           <Button href="/management/release">管理我的发布</Button>
         </header>

@@ -271,10 +271,9 @@ function ReleaseDetails({
                 : `当前版本 #${bot.currentVersionId}`}
             </span>
           </div>
-          <p className={styles.objectSummaryDesc}>
-            {bot.botDesc ||
-              '暂无描述，发布后会从编辑器已保存配置生成版本快照。'}
-          </p>
+          {bot.botDesc?.trim() && (
+            <p className={styles.objectSummaryDesc}>{bot.botDesc}</p>
+          )}
         </div>
         <Button className={styles.editorLinkBtn} href={editorHref}>
           前往编辑器 <ArrowRightOutlined />
@@ -337,9 +336,6 @@ function ReleaseDetails({
           <section className={styles.detailSection}>
             <div className={styles.sectionHeader}>
               <h2>发布新版本</h2>
-              <p className={styles.hint}>
-                从编辑器已保存配置创建新版本，生效后所有已启用渠道同步更新。
-              </p>
             </div>
             {superAgent && !!bot.members?.length && (
               <ul className={styles.releaseMembers} aria-label="已保存的成员">
@@ -635,7 +631,7 @@ function ReleaseDetails({
                   {shareKey ? '刷新分享链接' : '获取分享链接'}
                 </Button>
               </div>
-              {shareKey ? (
+              {shareKey && (
                 <div className={styles.shareCard}>
                   <Input
                     aria-label="分享链接"
@@ -672,10 +668,6 @@ function ReleaseDetails({
                     撤销
                   </Button>
                 </div>
-              ) : (
-                <p className={styles.hint}>
-                  点击右上角按钮生成可访问市场版本的专属分享链接。
-                </p>
               )}
             </section>
           )}
@@ -826,7 +818,6 @@ function PublishingCatalog() {
         <header className={styles.header}>
           <div>
             <h1>发布管理</h1>
-            <p>管理 Agent、工作流和 Super Agent 的发布渠道。</p>
           </div>
         </header>
         <nav className={styles.tabs} aria-label="发布管理">
@@ -981,9 +972,11 @@ function PublishingCatalog() {
                                 >
                                   <span>{bot.botName || '未命名'}</span>
                                 </button>
-                                <p className={styles.description}>
-                                  {bot.botDesc || '暂无描述'}
-                                </p>
+                                {bot.botDesc?.trim() && (
+                                  <p className={styles.description}>
+                                    {bot.botDesc}
+                                  </p>
+                                )}
                               </div>
                             </div>
                           </td>
@@ -1016,9 +1009,11 @@ function PublishingCatalog() {
                                   </Tag>
                                 ))
                               ) : (
-                                <span className={styles.hint}>
-                                  无已上线渠道
-                                </span>
+                                bot.currentVersionId != null && (
+                                  <span className={styles.hint}>
+                                    无已上线渠道
+                                  </span>
+                                )
                               )}
                               {!!bot.pendingApprovals.length && (
                                 <Tag color="gold" bordered={false}>

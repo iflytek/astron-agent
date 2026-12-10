@@ -105,7 +105,6 @@ const SpaceManage: React.FC = () => {
     <div className={styles.enterpriseManage}>
       <div className={styles.header}>
         <h1 className={styles.title}>空间管理</h1>
-        <p className={styles.description}>管理团队中的共享空间及协作范围。</p>
       </div>
 
       <div className={styles.content}>

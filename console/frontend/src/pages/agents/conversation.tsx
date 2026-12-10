@@ -817,11 +817,9 @@ function SessionMessages({
           <div className="agents-empty agent-conversation-welcome">
             <img src={agentAvatar} alt="" />
             <h3>今天有什么可以帮你？</h3>
-            <p>
-              {session.kind === 'debug'
-                ? '发送消息，看看 Agent 的表现。'
-                : agent.botDesc || '从一个问题或任务开始。'}
-            </p>
+            {session.kind !== 'debug' && agent.botDesc?.trim() && (
+              <p>{agent.botDesc}</p>
+            )}
           </div>
         )}
         {runs.map((run, index) => (
@@ -1194,7 +1192,7 @@ export default function Conversation({
           </button>
           {loading && <Skeleton active paragraph={{ rows: 3 }} />}
           {!loading && !error && !sessions.length && (
-            <p className="agents-muted">还没有会话，点击上方按钮开始。</p>
+            <p className="agents-muted">暂无会话</p>
           )}
           {sessions.map(session => (
             <div

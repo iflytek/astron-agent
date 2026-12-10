@@ -73,7 +73,6 @@ export default function Invitations() {
       <header className={styles.header}>
         <div>
           <h1>我的空间与团队邀请</h1>
-          <p>查看邀请来源、有效期和处理状态。</p>
         </div>
         <Link to="/space">管理空间</Link>
       </header>

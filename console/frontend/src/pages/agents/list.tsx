@@ -11,18 +11,14 @@ import {
   Spin,
 } from 'antd';
 import {
-  ApiOutlined,
-  ApartmentOutlined,
-  DatabaseOutlined,
   EllipsisOutlined,
-  FileTextOutlined,
   PlusOutlined,
   ReloadOutlined,
   StarFilled,
   StarOutlined,
-  ToolOutlined,
 } from '@ant-design/icons';
 import { Link, useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import useSpaceStore from '@/store/space-store';
 import {
   createAgent,
@@ -42,57 +38,31 @@ import {
 } from './categories';
 import { formatCatalogUpdatedAt } from './catalog-utils';
 
-function ResourceSummary({ agent }: { agent: AgentDefinition }): ReactElement {
-  const mcpCount =
-    (agent.mcpServerIds?.length || 0) + (agent.configuredMcpCount || 0);
-  const resources = [
-    {
-      label: agent.model || (agent.modelId ? '已配置模型' : '模型待配置'),
-      icon: <DatabaseOutlined />,
-    },
-    ...(agent.tools?.length
-      ? [{ label: `工具 ${agent.tools.length}`, icon: <ToolOutlined /> }]
-      : []),
-    ...(agent.repoIds?.length
-      ? [
-          {
-            label: `知识库 ${agent.repoIds.length}`,
-            icon: <FileTextOutlined />,
-          },
-        ]
-      : []),
-    ...(agent.skills?.length
-      ? [{ label: `Skill ${agent.skills.length}`, icon: <FileTextOutlined /> }]
-      : []),
-    ...(mcpCount ? [{ label: `MCP ${mcpCount}`, icon: <ApiOutlined /> }] : []),
-    ...(agent.workflows?.length
-      ? [
-          {
-            label: `工作流 ${agent.workflows.length}`,
-            icon: <ApartmentOutlined />,
-          },
-        ]
-      : []),
-    ...(agent.legacyDatasetIds?.length
-      ? [
-          {
-            label: `旧知识 ${agent.legacyDatasetIds.length}`,
-            icon: <FileTextOutlined />,
-          },
-        ]
-      : []),
-  ];
+function ConfigStatus({
+  agent,
+}: {
+  agent: AgentDefinition;
+}): ReactElement | null {
+  const { t } = useTranslation();
+  const notices: Array<{ key: string; label: string }> = [];
+  if (!agent.model && !agent.modelId) {
+    notices.push({
+      key: 'modelPending',
+      label: t('common.agentConfigStatus.modelPending'),
+    });
+  }
+  if (agent.legacyDatasetIds?.length) {
+    notices.push({
+      key: 'legacyKnowledgePending',
+      label: t('common.agentConfigStatus.legacyKnowledgePending'),
+    });
+  }
+  if (!notices.length) return null;
   return (
-    <div className={styles.resources} aria-label="关联资源">
-      <span className={styles.resourceLabel}>关联资源</span>
-      {resources.map((resource, index) => (
-        <span
-          className={styles.resourceChip}
-          key={`${index}-${resource.label}`}
-          title={resource.label}
-        >
-          {resource.icon}
-          {resource.label}
+    <div className={styles.resources}>
+      {notices.map(notice => (
+        <span className={styles.statusWarn} key={notice.key}>
+          {notice.label}
         </span>
       ))}
     </div>
@@ -199,7 +169,6 @@ export default function AgentList(): ReactElement {
         <header className={styles.header}>
           <div className={styles.heading}>
             <h1>Agent</h1>
-            <p>连接模型、工具与知识，构建并调试你的智能应用。</p>
           </div>
           <div className={styles.actions}>
             <Button onClick={() => navigate('/store/agent')}>Agent 市场</Button>
@@ -342,16 +311,19 @@ export default function AgentList(): ReactElement {
                     </div>
                   </Link>
                 </div>
-                <p className={styles.description} title={agent.botDesc}>
-                  {agent.botDesc ||
-                    '尚未填写描述，可在配置中完善 Agent 的用途。'}
-                </p>
-                <ResourceSummary agent={agent} />
+                {agent.botDesc?.trim() && (
+                  <p className={styles.description} title={agent.botDesc}>
+                    {agent.botDesc}
+                  </p>
+                )}
+                <ConfigStatus agent={agent} />
                 <div className={styles.footer}>
                   <div className={styles.cardMeta}>
-                    <span className={styles.updated}>
-                      {formatCatalogUpdatedAt(agent.updatedAt) || '独立 Agent'}
-                    </span>
+                    {formatCatalogUpdatedAt(agent.updatedAt) && (
+                      <span className={styles.updated}>
+                        {formatCatalogUpdatedAt(agent.updatedAt)}
+                      </span>
+                    )}
                     <div className={styles.cardMenus}>
                       <Button
                         type="text"
