@@ -97,7 +97,7 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  min-height: 236px;
+  min-height: 168px;
   padding: 16px 16px 0;
   border: 1px solid var(--console-line);
   border-radius: 14px;
@@ -130,6 +130,7 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
+  margin-bottom: 12px;
   > :global(.ant-btn) {
     flex: none;
     border: none;
@@ -180,6 +181,7 @@
   display: flex;
   flex: none;
   gap: 2px;
+  margin-left: auto;
   :global(.ant-btn) {
     position: relative;
     z-index: 2;
@@ -202,8 +204,7 @@
   color: #526580;
   font-size: 13px;
   line-height: 20px;
-  min-height: 40px;
-  margin: 12px 0;
+  margin: 0 0 12px;
 }
 .resources {
   display: flex;
@@ -212,10 +213,16 @@
   gap: 6px;
   margin-bottom: 12px;
 }
-.resourceLabel {
-  color: var(--console-muted);
+.statusWarn {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: #fff4e8;
+  color: #9c4515;
   font-size: 12px;
-  margin-right: 3px;
+  font-weight: 500;
+  line-height: 19px;
 }
 .resourceChip {
   display: inline-flex;

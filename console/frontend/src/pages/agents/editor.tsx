@@ -155,7 +155,6 @@ function Memory({
       <div className="agent-page-heading">
         <div>
           <h2>长期记忆</h2>
-          <p>让 Agent 在未来的对话中记住你的偏好。</p>
         </div>
         <span className="agent-scope-note">仅当前空间、用户与 Agent 可用</span>
       </div>
@@ -198,7 +197,6 @@ function Memory({
               <div className="agent-setting-row">
                 <div>
                   <label htmlFor="agent-memory-enabled">长期记忆</label>
-                  <p>通过 Mem0 保存和检索偏好</p>
                 </div>
                 <Switch
                   id="agent-memory-enabled"
@@ -223,16 +221,10 @@ function Memory({
                   }
                   onChange={event => setApiKey(event.target.value)}
                 />
-                <small>
-                  {config.hasApiKey
-                    ? '点击眼睛查看已保存的密钥，留空可保留原值。'
-                    : '配置后即可连接记忆服务。'}
-                </small>
               </label>
               <div className="agent-setting-row">
                 <div>
                   <label htmlFor="agent-memory-search">自动检索</label>
-                  <p>回复前查找相关记忆</p>
                 </div>
                 <Switch
                   id="agent-memory-search"
@@ -448,13 +440,6 @@ function ResourceSelect({
   disabled?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const descriptions: Record<string, string> = {
-    插件工具: '让 Agent 搜索信息或执行操作',
-    工作流工具: '将已有工作流作为工具使用',
-    知识库: '连接 Agent 回答问题时可检索的知识',
-    Skill: '添加 Agent 可复用的专业技能',
-    'MCP 服务': '连接外部应用与服务',
-  };
   return (
     <section className="agent-resource-section">
       <div className="agent-resource-heading">
@@ -513,7 +498,6 @@ function ResourceSelect({
           onClick={() => setExpanded(true)}
         >
           <span>未添加{title === 'Skill' ? '技能' : title}</span>
-          <small>{descriptions[title]}</small>
         </button>
       )}
     </section>
@@ -542,6 +526,7 @@ const agentDraftSnapshot = (value: AgentDefinition | null) =>
 
 function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
   const navigate = useNavigate();
+  const { spaceId, spaceType } = useSpaceStore();
   const [agent, setAgent] = useState<AgentDefinition | null>(null);
   const [draft, setDraft] = useState<AgentDefinition | null>(null);
   const categories = useCatalogCategories();
@@ -570,7 +555,12 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
   const [versionsRevision, setVersionsRevision] = useState(0);
   const [contentGuard, setContentGuard] = useState('');
   const [pendingTab, setPendingTab] = useState<string | null>(null);
+  const [versionAction, setVersionAction] = useState<
+    { kind: 'save' } | { kind: 'select'; versionId: number } | null
+  >(null);
+  const [versionActionError, setVersionActionError] = useState('');
   const saving = useRef(false);
+  const versionSubmitting = useRef(false);
   const [mobilePanel, setMobilePanel] = useState<'configuration' | 'preview'>(
     'configuration'
   );
@@ -761,10 +751,33 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
     if (nextTab !== tab && contentGuard) setPendingTab(nextTab);
     else setTab(nextTab);
   };
-  const saveVersion = async (): Promise<void> => {
-    if (busy || isDirty || versionsLoading || !agent) return;
+  const isTeamSpace =
+    spaceType === 'team' || Boolean(spaceId) || agent?.spaceId != null;
+  const openVersionAction = (
+    next: { kind: 'save' } | { kind: 'select'; versionId: number }
+  ) => {
+    if (busy || versionSubmitting.current || !agent) return;
+    if (
+      next.kind === 'save' &&
+      (isDirty || versionsLoading || !!agent.legacyDatasetIds?.length)
+    )
+      return;
+    setVersionActionError('');
+    setVersionAction(next);
+  };
+  const saveVersion = async (): Promise<boolean> => {
+    if (
+      busy ||
+      versionSubmitting.current ||
+      isDirty ||
+      versionsLoading ||
+      !agent
+    )
+      return false;
+    versionSubmitting.current = true;
     setBusy(true);
     setError('');
+    setVersionActionError('');
     try {
       const version = await createAgentVersion(id);
       setVersions(current => [version, ...current]);
@@ -778,11 +791,50 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
           ? '版本已保存并提交审批'
           : '版本已保存并设为当前版本'
       );
+      return true;
     } catch (reason) {
-      setError(errorText(reason));
+      setVersionActionError(errorText(reason));
+      return false;
     } finally {
+      versionSubmitting.current = false;
       setBusy(false);
     }
+  };
+  const applyCurrentVersion = async (versionId: number): Promise<boolean> => {
+    if (busy || versionSubmitting.current || !agent) return false;
+    versionSubmitting.current = true;
+    setBusy(true);
+    setError('');
+    setVersionActionError('');
+    try {
+      const result = await selectAgentVersion(id, versionId);
+      void messageApi.success(
+        result.approvalRequired ? '已提交版本切换审批' : '当前版本已更新'
+      );
+      setAgent(previous =>
+        previous
+          ? {
+              ...previous,
+              currentVersionId: result.currentVersionId,
+            }
+          : previous
+      );
+      return true;
+    } catch (reason) {
+      setVersionActionError(errorText(reason));
+      return false;
+    } finally {
+      versionSubmitting.current = false;
+      setBusy(false);
+    }
+  };
+  const confirmVersionAction = async (): Promise<void> => {
+    if (!versionAction) return;
+    const ok =
+      versionAction.kind === 'save'
+        ? await saveVersion()
+        : await applyCurrentVersion(versionAction.versionId);
+    if (ok) setVersionAction(null);
   };
 
   const sandboxFilesButton = (
@@ -980,7 +1032,7 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
                     ? '请先重新关联知识库并保存。'
                     : undefined
               }
-              onSaveVersion={() => void saveVersion()}
+              onSaveVersion={() => openVersionAction({ kind: 'save' })}
               onPublishingChange={setBusy}
               onPublished={currentVersionId => {
                 setAgent(current =>
@@ -1058,10 +1110,7 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
               >
                 <fieldset disabled={busy} className="agents-definition-fields">
                   <div className="agents-section-heading agent-config-intro">
-                    <h2>
-                      配置 <span>构建模式</span>
-                    </h2>
-                    <p>设定 Agent 的行为，在右侧对话中测试效果。</p>
+                    <h2>配置</h2>
                   </div>
                   <AgentModelPicker
                     modelId={draft.modelId}
@@ -1092,12 +1141,9 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
                         }}
                       />
                     </div>
-                    <p>限制单次回答中调用工具的决策轮数。</p>
                   </div>
                   <label className="agent-prompt-field">
-                    <span>
-                      提示词 <small>告诉 Agent 如何帮助用户</small>
-                    </span>
+                    <span>提示词</span>
                     <textarea
                       placeholder="定义 Agent 的身份、任务、行为和回答方式…"
                       maxLength={2048}
@@ -1235,9 +1281,6 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
                 <div className="agents-actions agents-save-bar">
                   <span className="agent-save-status" role="status">
                     {isDirty ? '待应用的修改' : '配置已保存'}
-                    <small>
-                      {isDirty ? '应用后，新消息使用最新配置' : '可以开始调试'}
-                    </small>
                   </span>
                   {isDirty && (
                     <Button disabled={busy} onClick={discard}>
@@ -1285,9 +1328,6 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
               <div className="agent-page-heading">
                 <div>
                   <h2>版本历史</h2>
-                  <p>
-                    引用和已发布渠道使用当前版本。已发布的团队资源可能需要审批。
-                  </p>
                 </div>
                 <Button
                   icon={<PlusOutlined />}
@@ -1297,7 +1337,7 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
                     versionsLoading ||
                     !!agent.legacyDatasetIds?.length
                   }
-                  onClick={() => void saveVersion()}
+                  onClick={() => openVersionAction({ kind: 'save' })}
                 >
                   保存版本
                 </Button>
@@ -1356,7 +1396,9 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
                         <div className="agent-version-content">
                           <div className="agent-version-description">
                             <h3>{definition.botName || agent.botName}</h3>
-                            <p>{definition.botDesc || '暂无描述'}</p>
+                            {definition.botDesc?.trim() && (
+                              <p>{definition.botDesc}</p>
+                            )}
                           </div>
                           <dl>
                             <div>
@@ -1381,29 +1423,12 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
                           </p>
                           <Button
                             disabled={busy || current}
-                            onClick={() => {
-                              setBusy(true);
-                              setError('');
-                              void selectAgentVersion(id, Number(version.id))
-                                .then(result => {
-                                  void messageApi.success(
-                                    result.approvalRequired
-                                      ? '已提交版本切换审批'
-                                      : '当前版本已更新'
-                                  );
-                                  setAgent(previous =>
-                                    previous
-                                      ? {
-                                          ...previous,
-                                          currentVersionId:
-                                            result.currentVersionId,
-                                        }
-                                      : previous
-                                  );
-                                })
-                                .catch(reason => setError(errorText(reason)))
-                                .finally(() => setBusy(false));
-                            }}
+                            onClick={() =>
+                              openVersionAction({
+                                kind: 'select',
+                                versionId: Number(version.id),
+                              })
+                            }
                           >
                             {current ? '当前版本' : '设为当前版本'}
                           </Button>
@@ -1504,6 +1529,40 @@ function Workspace({ id, mode }: { id: number; mode: 'edit' | 'chat' }) {
               <Alert type="error" showIcon message={metadataError} />
             )}
           </div>
+        )}
+      </Modal>
+      <Modal
+        title={versionAction?.kind === 'select' ? '设为当前版本' : '保存版本'}
+        open={versionAction !== null}
+        okText={
+          versionAction?.kind === 'select' ? '设为当前版本' : '保存并设为当前'
+        }
+        cancelText="取消"
+        confirmLoading={busy}
+        closable={!busy}
+        keyboard={!busy}
+        maskClosable={!busy}
+        cancelButtonProps={{ disabled: busy }}
+        onCancel={() => {
+          if (!versionSubmitting.current && !busy) {
+            setVersionAction(null);
+            setVersionActionError('');
+          }
+        }}
+        onOk={() => void confirmVersionAction()}
+      >
+        <p>
+          {versionAction?.kind === 'select'
+            ? `将版本 #${versionAction.versionId} 设为当前版本，可能影响引用此 Agent 的资源及已启用的发布渠道。`
+            : '将基于已保存的配置创建新版本并设为当前版本，可能影响引用此 Agent 的资源及已启用的发布渠道。'}
+        </p>
+        {isTeamSpace && (
+          <p>
+            若存在已发布渠道或被已发布资源引用，团队成员提交的切换可能需要审批通过后生效。
+          </p>
+        )}
+        {versionActionError && (
+          <Alert type="error" showIcon message={versionActionError} />
         )}
       </Modal>
       <Modal

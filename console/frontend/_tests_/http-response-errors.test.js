@@ -130,6 +130,40 @@ test('HTTP 401 redirects and rejects without global or caller error toast', asyn
   assert.deepEqual(redirects, ['login']);
 });
 
+test('suppressErrorToast lets inline callers take over 400/business errors while keeping 401/session redirects', async t => {
+  const rejectServer = await startServer(t, 400, {
+    code: 400,
+    message: '模型明确拒绝了此输入类型，可移除该附件或更换模型',
+  });
+  const authServer = await startServer(t, 401, { code: 401, message: '请登录' });
+  const sessionServer = await startServer(t, 200, {
+    code: 80000,
+    message: '登录已过期',
+  });
+  const { http, messages, redirects } = createClient();
+  await assert.rejects(
+    http.post(
+      `${rejectServer.url}/model/chat-trial`,
+      {},
+      { suppressErrorToast: true }
+    ),
+    error =>
+      error.code === 400 &&
+      error.message === '模型明确拒绝了此输入类型，可移除该附件或更换模型'
+  );
+  assert.deepEqual(messages, []);
+  await assert.rejects(
+    http.get(authServer.url, { suppressErrorToast: true }),
+    error => error.code === 101
+  );
+  await assert.rejects(
+    http.get(sessionServer.url, { suppressErrorToast: true }),
+    error => error.code === 80000
+  );
+  assert.deepEqual(messages, []);
+  assert.deepEqual(redirects, ['login', 'login']);
+});
+
 test('canceled request remains the same Axios cancellation and never toasts', async () => {
   const { http, message, messages, redirects } = createClient();
   const cancellation = axios.CancelToken.source();

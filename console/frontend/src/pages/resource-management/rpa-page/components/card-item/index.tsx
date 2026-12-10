@@ -65,9 +65,11 @@ export const CardItem: FC<CardItemProps> = ({
           {rpa.assistantName || rpa.name}
         </button>
       </div>
-      <p className={styles.description} title={rpa.remarks || ''}>
-        {rpa.remarks || '暂无说明'}
-      </p>
+      {rpa.remarks?.trim() && (
+        <p className={styles.description} title={rpa.remarks}>
+          {rpa.remarks}
+        </p>
+      )}
       <div className={styles.stats}>
         <span>{rpa.userName || 'RPA'}</span>
         <span>

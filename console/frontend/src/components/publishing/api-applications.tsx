@@ -69,7 +69,6 @@ export function ApiApplications({ botId }: { botId: number }): ReactElement {
 
   return (
     <>
-      <p>授权后，应用可用原有密钥调用此资源的当前版本。</p>
       {error && (
         <Alert
           type="error"

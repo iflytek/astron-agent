@@ -167,6 +167,10 @@ const translation = {
     rpa: 'RPA',
     skill: 'Skill',
   },
+  agentConfigStatus: {
+    modelPending: 'Model not configured',
+    legacyKnowledgePending: 'Legacy knowledge migration needed',
+  },
   // ToolInputParameters component translations
   pleaseEnterDefaultValue: 'Please enter default value',
   pleaseEnterParameterValue: 'Please enter parameter value',

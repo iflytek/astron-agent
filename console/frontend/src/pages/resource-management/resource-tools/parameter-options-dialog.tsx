@@ -190,7 +190,7 @@ function StructureEditor({
         </Tooltip>
       </div>
       {!Object.keys(properties).length ? (
-        <p className="resource-tool-hint">尚无子字段，点击右侧加号添加。</p>
+        <p className="resource-tool-hint">尚无子字段</p>
       ) : (
         <div className="parameter-schema-table">
           <div

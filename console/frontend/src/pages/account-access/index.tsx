@@ -30,13 +30,6 @@ const titles: Record<Mode, string> = {
   account: '我的账号',
 };
 
-const descriptions: Record<Mode, string> = {
-  login: '登录后，在同一工作空间构建、调试和发布。',
-  register: '创建账号，开始使用 Astron Agent。',
-  reset: '使用管理员提供的重设链接设置密码。',
-  account: '管理个人资料与登录安全。',
-};
-
 const loginDestination = (): string => {
   const destination = sessionStorage.getItem('postLoginRedirect');
   sessionStorage.removeItem('postLoginRedirect');
@@ -218,7 +211,6 @@ export default function AccountAccess({ mode }: { mode: Mode }): ReactElement {
           <div className={styles.accountHeading}>
             <div>
               <h1>{titles.account}</h1>
-              <p className={styles.intro}>{descriptions.account}</p>
             </div>
             <a className={styles.outlineButton} href="/space/agent">
               <ArrowLeftOutlined aria-hidden="true" />
@@ -425,7 +417,6 @@ export default function AccountAccess({ mode }: { mode: Mode }): ReactElement {
           aria-labelledby="access-title"
         >
           <h1 id="access-title">{titles[mode]}</h1>
-          <p className={styles.intro}>{descriptions[mode]}</p>
           {renderFeedback('credentials')}
           {!(mode === 'reset' && feedback?.notice) && (
             <form onSubmit={submitCredentials}>

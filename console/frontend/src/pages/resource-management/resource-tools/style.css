@@ -76,6 +76,7 @@
   display: flex;
   align-items: flex-start;
   gap: 10px;
+  margin-bottom: 12px;
 }
 .resource-tool-icon {
   display: flex;
@@ -116,11 +117,10 @@
   flex: 0 0 auto;
 }
 .resource-tool-description {
-  margin: 14px 0 12px;
+  margin: 0 0 12px;
   color: #526580;
   font-size: 13px;
   line-height: 21px;
-  min-height: 42px;
   overflow-wrap: anywhere;
 }
 .resource-tools-meta {

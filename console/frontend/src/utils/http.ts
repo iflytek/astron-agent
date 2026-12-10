@@ -24,6 +24,12 @@ import type {
 import type { ResponseResult } from '@/types/global';
 import { handleLoginRedirect } from './auth';
 
+declare module 'axios' {
+  export interface AxiosRequestConfig {
+    suppressErrorToast?: boolean;
+  }
+}
+
 /**
  * 获取后端需要的语言代码
  * @returns 语言代码
@@ -182,7 +188,7 @@ export const initBusinessError = (
   response: AxiosResponse,
   result: ResponseResult
 ) => {
-  if (result?.code !== 0) {
+  if (result?.code !== 0 && !response.config?.suppressErrorToast) {
     message.error(result?.message || result?.desc);
   }
   // 添加套餐用量耗尽处理
@@ -398,7 +404,11 @@ axios.interceptors.response.use(
     const error = initServerError(err);
     // HTTP failures follow the same global feedback path as business errors.
     // Authentication failures are handled by the login redirect above.
-    if (err.response && err.response.status !== 401) {
+    if (
+      err.response &&
+      err.response.status !== 401 &&
+      !err.config?.suppressErrorToast
+    ) {
       message.error(error.message);
     }
     return Promise.reject(error);

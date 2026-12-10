@@ -267,3 +267,146 @@ test('workflow picker keeps the stored reference and distinguishes loading, fail
   assert.equal(nodeParam.llmId, 44);
   act(() => tree.unmount());
 });
+
+test('workflow model select omits retainedPorts notice while preserving connected media and reasoning ports on switch', () => {
+  const zhWorkflow = readFileSync(
+    new URL('../src/locales/zh-ZH/workflow.ts', import.meta.url),
+    'utf8'
+  );
+  const enWorkflow = readFileSync(
+    new URL('../src/locales/en-En/workflow.ts', import.meta.url),
+    'utf8'
+  );
+  assert.equal(zhWorkflow.includes('retainedPorts'), false);
+  assert.equal(enWorkflow.includes('retainedPorts'), false);
+
+  const candidates = [
+    {
+      id: 10,
+      llmId: 100,
+      name: 'MultimodalThink',
+      domain: 'mm-think',
+      serviceId: 'svc-1',
+      url: 'https://example.test/v1',
+      provider: 'openai',
+      multiMode: true,
+      isThink: true,
+      tag: [],
+    },
+    {
+      id: 11,
+      llmId: 101,
+      name: 'PlainUndeclared',
+      domain: 'plain',
+      serviceId: 'svc-2',
+      url: 'https://example.test/v1',
+      provider: 'openai',
+      tag: [],
+    },
+  ];
+  const nodeData = {
+    nodeParam: { modelId: 10, llmId: 100, modelName: 'MultimodalThink' },
+    inputs: [
+      {
+        id: 'img-port-1',
+        name: 'SYSTEM_IMAGE',
+        customParameterType: 'image_understanding',
+        fileType: 'image',
+        schema: {
+          type: 'string',
+          value: {
+            type: 'ref',
+            content: { nodeId: 'node-start::1', id: 'f1', name: 'photo' },
+          },
+        },
+      },
+    ],
+    outputs: [
+      {
+        id: 'reason-port-1',
+        name: 'REASONING_CONTENT',
+        customParameterType: 'deepseekr1',
+        schema: { type: 'string' },
+      },
+      { id: 'out-1', name: 'output', schema: { type: 'string' } },
+    ],
+  };
+  let savedNode = { id: 'spark-llm::1', data: structuredClone(nodeData) };
+  let autoSaved = 0;
+  const flowStore = {
+    setNode: (_id, updater) => {
+      savedNode = updater(savedNode);
+    },
+  };
+  const managerStore = {
+    currentFlow: { appId: 'app' },
+    modelCatalog: { appId: 'app', status: 'ready' },
+    setModels: () => {},
+    autoSaveCurrentFlow: () => {
+      autoSaved += 1;
+    },
+    getCurrentStore: () => selector => selector(flowStore),
+  };
+  function Select(props) {
+    return React.createElement('select', props);
+  }
+  Select.Option = 'option';
+  const Picker = load(
+    'components/workflow/nodes/components/model-select/index.tsx',
+    {
+      ahooks: { useMemoizedFn: fn => fn },
+      lodash: { cloneDeep: value => structuredClone(value) },
+      'react-i18next': { useTranslation: () => ({ t: key => key }) },
+      antd: { Button: 'button', Tooltip: 'aside' },
+      '../../model-ports': ports,
+      '../../model-avatar': { workflowModelAvatar: () => '' },
+      '@/components/workflow/nodes/model-settings': {
+        readModelSettings: () => [],
+        writeModelSetting: () => {},
+      },
+      '@ant-design/icons': { SlidersOutlined: () => null },
+      '@/store/user-store': selector => selector({ user: { uid: 'u1' } }),
+      '@/components/workflow/store/use-flows-manager': selector =>
+        selector(managerStore),
+      '@/components/workflow/hooks/use-node-common': {
+        useNodeCommon: () => ({
+          models: candidates,
+          nodeParam: nodeData.nodeParam,
+          model: ports.selectedWorkflowModel(
+            candidates,
+            nodeData.nodeParam.modelId
+          ),
+        }),
+      },
+      '@/components/workflow/ui': { FlowSelect: Select },
+    }
+  ).default;
+
+  let tree;
+  act(() => {
+    tree = create(
+      React.createElement(Picker, { id: 'spark-llm::1', data: nodeData })
+    );
+  });
+  act(() => {
+    tree.root.findByType('select').props.onChange(11);
+  });
+  act(() => {
+    tree.update(
+      React.createElement(Picker, { id: 'spark-llm::1', data: savedNode.data })
+    );
+  });
+
+  assert.equal(tree.root.findAllByProps({ role: 'status' }).length, 0);
+  assert.equal(savedNode.data.nodeParam.modelId, 11);
+  assert.equal(savedNode.data.inputs[0].id, 'img-port-1');
+  assert.deepEqual(savedNode.data.inputs[0].schema.value.content, {
+    nodeId: 'node-start::1',
+    id: 'f1',
+    name: 'photo',
+  });
+  assert.equal(savedNode.data.outputs[0].id, 'reason-port-1');
+  assert.equal(savedNode.data.outputs[0].name, 'REASONING_CONTENT');
+  assert.equal(autoSaved, 1);
+  act(() => tree.unmount());
+});

@@ -281,7 +281,6 @@ const PlatformAccountManagement = (): React.ReactElement => {
       <header className={styles.header}>
         <div>
           <h1>平台账号管理</h1>
-          <p>管理平台能力的连接配置与鉴权凭证。</p>
         </div>
         <Button
           disabled={loading}
@@ -346,9 +345,6 @@ const PlatformAccountManagement = (): React.ReactElement => {
         destroyOnClose
         width={720}
       >
-        <p className={styles.hint}>
-          点击眼睛查看已保存的凭证。重新隐藏后可编辑，保存时保留未修改的凭证。
-        </p>
         {saveError && (
           <Alert type="error" showIcon message={saveError} className="mb-4" />
         )}

@@ -101,10 +101,7 @@ export default function ConfigPanel({
     <section className={styles.configPanel} aria-label="配置">
       <div className={styles.configScroll}>
         <div className={styles.configIntro}>
-          <h2>
-            配置
-            <span className={styles.modeTag}>编排模式</span>
-          </h2>
+          <h2>配置</h2>
         </div>
 
         {saveError && (
@@ -389,7 +386,6 @@ export default function ConfigPanel({
               onClick={onOpenAddAgent}
             >
               <span>未添加成员 Agent</span>
-              <small>点击添加当前空间可用的普通 Agent</small>
             </button>
           ) : (
             <div className={styles.emptyMemberStatic}>未添加成员 Agent</div>
