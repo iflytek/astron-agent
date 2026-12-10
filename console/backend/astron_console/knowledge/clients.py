@@ -14,6 +14,10 @@ logger = logging.getLogger(__name__)
 class ResourceServiceError(Exception):
     """Safe error; never include upstream payloads or secret-bearing URLs."""
 
+    def __init__(self, public_message: str):
+        super().__init__(public_message)
+        self.public_message = public_message
+
 
 def remote(base, path, *, data=None, files=None, headers=None):
     try:
@@ -90,7 +94,7 @@ def service_errors(view):
     def wrapped(*args, **kwargs):
         try:
             return view(*args, **kwargs)
-        except ResourceServiceError:
-            return response(message="资源服务暂时不可用", status=502)
+        except ResourceServiceError as exc:
+            return response(message=exc.public_message, status=502)
 
     return wrapped

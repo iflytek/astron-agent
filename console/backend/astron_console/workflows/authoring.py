@@ -747,8 +747,8 @@ def turns(request, workflow_id):
             else clarification
         )
         status = "plan" if candidate is not None else "clarification" if question else "failed"
-    except UpstreamError:
-        message = "工作流生成服务暂时不可用，请稍后重试。"
+    except UpstreamError as exc:
+        message = exc.public_message
         WorkflowAuthoringTurn.objects.filter(pk=key, status="generating").update(
             status="failed", validation={"issues": [message]}, candidate=graph
         )
