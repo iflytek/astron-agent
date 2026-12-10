@@ -135,7 +135,10 @@ test('suppressErrorToast lets inline callers take over 400/business errors while
     code: 400,
     message: '模型明确拒绝了此输入类型，可移除该附件或更换模型',
   });
-  const authServer = await startServer(t, 401, { code: 401, message: '请登录' });
+  const authServer = await startServer(t, 401, {
+    code: 401,
+    message: '请登录',
+  });
   const sessionServer = await startServer(t, 200, {
     code: 80000,
     message: '登录已过期',

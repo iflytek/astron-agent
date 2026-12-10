@@ -230,14 +230,20 @@ test('ModelTrial keeps aria-live mounted from start, syncs history/draft rejecti
     'utf8'
   );
   assert.match(zhModelSource, /modelCreateSuccess:\s*'模型配置已保存'/);
-  assert.match(enModelSource, /modelCreateSuccess:\s*'Model configuration saved'/);
+  assert.match(
+    enModelSource,
+    /modelCreateSuccess:\s*'Model configuration saved'/
+  );
   assert.match(zhModelSource, /trialRejectedHistoryAttachment:/);
   assert.match(enModelSource, /trialRejectedHistoryAttachment:/);
   const emptyRegionRule = workspaceCss.match(
     /\.chatFeedEmptyRegion\s*\{[^}]*\}/
   );
   assert.ok(emptyRegionRule, 'chatFeedEmptyRegion style must exist');
-  assert.equal(/display\s*:\s*none|visibility\s*:\s*hidden/i.test(emptyRegionRule[0]), false);
+  assert.equal(
+    /display\s*:\s*none|visibility\s*:\s*hidden/i.test(emptyRegionRule[0]),
+    false
+  );
 
   const zhDict = {
     'model.trialTitle': '模型试用',
@@ -343,7 +349,8 @@ test('ModelTrial keeps aria-live mounted from start, syncs history/draft rejecti
 
   const collectText = node => {
     if (node == null || typeof node === 'boolean') return '';
-    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (typeof node === 'string' || typeof node === 'number')
+      return String(node);
     if (Array.isArray(node)) return node.map(collectText).join('');
     return collectText(node.children);
   };
@@ -385,21 +392,23 @@ test('ModelTrial keeps aria-live mounted from start, syncs history/draft rejecti
     tree.root
       .findAllByType('button')
       .find(
-        b =>
-          b.props.children === '发送试用消息' || b.props.children === 'Send'
+        b => b.props.children === '发送试用消息' || b.props.children === 'Send'
       );
   const clearBtn = () =>
     tree.root
       .findAllByType('button')
       .find(
         b =>
-          b.props.children === '清空记录' || b.props.children === 'Clear history'
+          b.props.children === '清空记录' ||
+          b.props.children === 'Clear history'
       );
 
   // Non-attachment 400 error must NOT trigger detail sync
   act(() => {
     fileInput.props.onChange({ target: { files: [imgFile], value: 'x' } });
-    tree.root.findByType('textarea').props.onChange({ target: { value: 'hi' } });
+    tree.root
+      .findByType('textarea')
+      .props.onChange({ target: { value: 'hi' } });
   });
   assert.equal(tree.root.findAllByProps({ role: 'status' }).length, 0);
   assert.equal(tree.root.findAllByProps({ role: 'alert' }).length, 0);
@@ -544,7 +553,9 @@ test('ModelTrial keeps aria-live mounted from start, syncs history/draft rejecti
     tree.root
       .findByProps({ type: 'file' })
       .props.onChange({ target: { files: [imgFile], value: 'en' } });
-    tree.root.findByType('textarea').props.onChange({ target: { value: 'hi' } });
+    tree.root
+      .findByType('textarea')
+      .props.onChange({ target: { value: 'hi' } });
   });
   await act(async () => {
     await sendBtn().props.onClick();
@@ -586,7 +597,9 @@ test('ModelTrial keeps aria-live mounted from start, syncs history/draft rejecti
     tree.root
       .findByProps({ type: 'file' })
       .props.onChange({ target: { files: [imgFile], value: 's1' } });
-    tree.root.findByType('textarea').props.onChange({ target: { value: 'img' } });
+    tree.root
+      .findByType('textarea')
+      .props.onChange({ target: { value: 'img' } });
   });
   await act(async () => {
     await sendBtn().props.onClick();
@@ -623,13 +636,19 @@ test('ModelTrial keeps aria-live mounted from start, syncs history/draft rejecti
   });
   postBehavior = async () => ({
     answer: 'turn 1 ok',
-    capabilities: { textOutput: 'supported', imageInput: 'unknown', audioInput: 'unknown' },
+    capabilities: {
+      textOutput: 'supported',
+      imageInput: 'unknown',
+      audioInput: 'unknown',
+    },
   });
   act(() => {
     tree.root
       .findByProps({ type: 'file' })
       .props.onChange({ target: { files: [imgFile], value: 'h1' } });
-    tree.root.findByType('textarea').props.onChange({ target: { value: 't1' } });
+    tree.root
+      .findByType('textarea')
+      .props.onChange({ target: { value: 't1' } });
   });
   await act(async () => {
     await sendBtn().props.onClick();
@@ -641,7 +660,9 @@ test('ModelTrial keeps aria-live mounted from start, syncs history/draft rejecti
     };
   };
   act(() => {
-    tree.root.findByType('textarea').props.onChange({ target: { value: 't2 draft' } });
+    tree.root
+      .findByType('textarea')
+      .props.onChange({ target: { value: 't2 draft' } });
   });
   await act(async () => {
     await sendBtn().props.onClick();
@@ -675,7 +696,9 @@ test('ModelTrial keeps aria-live mounted from start, syncs history/draft rejecti
     tree.root
       .findByProps({ type: 'file' })
       .props.onChange({ target: { files: [imgFile, audioFile], value: 'm1' } });
-    tree.root.findByType('textarea').props.onChange({ target: { value: 'mix' } });
+    tree.root
+      .findByType('textarea')
+      .props.onChange({ target: { value: 'mix' } });
   });
   await act(async () => {
     await sendBtn().props.onClick();
@@ -834,7 +857,8 @@ test('AgentList uses ZH/EN locale keys for config status badges and omits decora
     react: React,
     'react/jsx-runtime': jsx,
     'react-router-dom': {
-      Link: ({ children, ...props }) => React.createElement('a', props, children),
+      Link: ({ children, ...props }) =>
+        React.createElement('a', props, children),
       useNavigate: () => () => undefined,
     },
     'react-i18next': {
@@ -1057,7 +1081,8 @@ test('Agent editor shows impact notice before save-version and set-current actio
 
   const collectText = node => {
     if (node == null || typeof node === 'boolean') return '';
-    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (typeof node === 'string' || typeof node === 'number')
+      return String(node);
     if (Array.isArray(node)) return node.map(collectText).join('');
     return collectText(node.children);
   };
@@ -1145,7 +1170,13 @@ test('SkillPage folder cards do not render isolated 0 for zero-byte files withou
   const Form = Object.assign(
     ({ children }) => React.createElement('form', null, children),
     {
-      useForm: () => [{ resetFields() {}, setFieldsValue() {}, validateFields: async () => ({}) }],
+      useForm: () => [
+        {
+          resetFields() {},
+          setFieldsValue() {},
+          validateFields: async () => ({}),
+        },
+      ],
       Item: ({ children }) => React.createElement('div', null, children),
     }
   );
@@ -1166,7 +1197,9 @@ test('SkillPage folder cards do not render isolated 0 for zero-byte files withou
         Segmented: () => null,
         Tooltip: ({ children }) => React.createElement('span', null, children),
         Tree: props => React.createElement('skill-tree', props),
-        Typography: { Text: ({ children }) => React.createElement('span', null, children) },
+        Typography: {
+          Text: ({ children }) => React.createElement('span', null, children),
+        },
         message: { success() {}, error() {}, warning() {} },
       },
       '@ant-design/icons': Object.fromEntries(
@@ -1267,8 +1300,14 @@ test('SkillPage folder cards do not render isolated 0 for zero-byte files withou
     // empty.txt and spaces-zero.txt render no childCardMeta and no isolated "0"
     for (const fileName of ['empty.txt', 'spaces-zero.txt']) {
       const card = cardOf(fileName);
-      assert.equal(card.findAllByProps({ className: 'childCardMeta' }).length, 0);
-      assert.equal(card.children.includes(0) || card.children.includes('0'), false);
+      assert.equal(
+        card.findAllByProps({ className: 'childCardMeta' }).length,
+        0
+      );
+      assert.equal(
+        card.children.includes(0) || card.children.includes('0'),
+        false
+      );
     }
     // spaces-sized.md ignores whitespace-only description and falls back to file size
     const sizedMeta = cardOf('spaces-sized.md').findByProps({

@@ -998,23 +998,21 @@ function PublishingCatalog() {
                                   ? '未发布'
                                   : `#${bot.currentVersionId}`}
                               </span>
-                              {bot.publications.length ? (
-                                [
-                                  ...new Set(
-                                    bot.publications.map(pub => pub.channel)
-                                  ),
-                                ].map(channel => (
-                                  <Tag key={channel} bordered={false}>
-                                    {channelName(channel)}
-                                  </Tag>
-                                ))
-                              ) : (
-                                bot.currentVersionId != null && (
-                                  <span className={styles.hint}>
-                                    无已上线渠道
-                                  </span>
-                                )
-                              )}
+                              {bot.publications.length
+                                ? [
+                                    ...new Set(
+                                      bot.publications.map(pub => pub.channel)
+                                    ),
+                                  ].map(channel => (
+                                    <Tag key={channel} bordered={false}>
+                                      {channelName(channel)}
+                                    </Tag>
+                                  ))
+                                : bot.currentVersionId != null && (
+                                    <span className={styles.hint}>
+                                      无已上线渠道
+                                    </span>
+                                  )}
                               {!!bot.pendingApprovals.length && (
                                 <Tag color="gold" bordered={false}>
                                   待审批 {bot.pendingApprovals.length}
