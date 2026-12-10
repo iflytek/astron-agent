@@ -755,7 +755,11 @@ def turns(request, workflow_id):
         logger.warning("Authoring upstream failed workflow=%s turn=%s", workflow.pk, key)
         return response(message=message, status=502)
     except (ValidationError, PermissionDenied, Http404) as exc:
-        issues = exc.messages if isinstance(exc, ValidationError) else ["资源不可用或无权访问，请重新选择。"]
+        issues = (
+            exc.messages
+            if isinstance(exc, ValidationError)
+            else ["资源不可用或无权访问，请重新选择。"]
+        )
         WorkflowAuthoringTurn.objects.filter(pk=key, status="generating").update(
             status="failed", validation={"issues": issues}, candidate=graph
         )
