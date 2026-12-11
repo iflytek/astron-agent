@@ -22,6 +22,10 @@ logger = logging.getLogger(__name__)
 class UpstreamError(Exception):
     """Contains an operation label, never a response body or credentials."""
 
+    def __init__(self, public_message: str):
+        super().__init__(public_message)
+        self.public_message = public_message
+
 
 def upstream_errors(view):
     @wraps(view)
@@ -29,8 +33,8 @@ def upstream_errors(view):
         try:
             return view(*args, **kwargs)
         except UpstreamError as exc:
-            logger.warning("Resource upstream operation failed: %s", exc)
-            return response(message=str(exc), status=502)
+            logger.warning("Resource upstream operation failed: %s", exc.public_message)
+            return response(message=exc.public_message, status=502)
 
     return wrapped
 
