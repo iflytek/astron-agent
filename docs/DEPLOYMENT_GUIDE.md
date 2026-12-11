@@ -73,6 +73,12 @@ Expose the application gateway to users. Bundled MinIO maintenance ports remain 
 
 New users register at `/register`; no default administrator password is provisioned. Existing users retain their UID and receive operator-issued password-reset links.
 
+#### Workflow requests and optional Kafka logging
+
+For the Compose deployment, clients send workflow requests to the nginx gateway. The three public endpoints (`/workflow/v1/chat/completions`, `/workflow/v1/resume` and `/workflow/v1/stop`) use a Console authorization subrequest and proxy to `console-hub:8080`. Console coordinates execution with `core-workflow`. To investigate a streaming request, follow the same request through nginx, Console and Workflow logs.
+
+Kafka execution logging is optional and defaults to `KAFKA_ENABLE=0`. To enable it, provision a broker reachable from the service containers, set `KAFKA_SERVERS` to its advertised address and set `KAFKA_ENABLE=1` before recreating the services. The example address `kafka:29092` requires a separately provided broker. From `docker/astronAgent`, use `docker compose config --services` to list the services in your deployment and `docker compose logs nginx console-hub core-workflow` to inspect the request path.
+
 ### Step 4: Start astronAgent Core Services (Required Deployment Step)
 
 #### 4.1 Start astronAgent Services
