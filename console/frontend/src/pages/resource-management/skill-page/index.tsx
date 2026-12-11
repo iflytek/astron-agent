@@ -21,7 +21,6 @@ import {
 } from 'antd';
 import type { DataNode, TreeProps } from 'antd/es/tree';
 import {
-  BulbOutlined,
   CodeOutlined,
   DeleteOutlined,
   EditOutlined,
@@ -967,74 +966,63 @@ function SkillPage(): React.ReactElement {
             </div>
           ) : (
             <div className={styles.childGrid}>
-              {children.map(child => (
-                <button
-                  key={child.id}
-                  type="button"
-                  className={styles.childCard}
-                  onClick={() => void handleSelect([child.id])}
-                >
-                  <div className={styles.childCardTop}>
-                    <span
-                      className={
-                        child.entryType === 'folder'
-                          ? styles.childIconFolder
-                          : child.skillEntry
-                            ? styles.childIconSkill
-                            : styles.childIconFile
-                      }
-                    >
-                      {child.entryType === 'folder' ? (
-                        <FolderOutlined />
-                      ) : child.skillEntry ? (
-                        <FileMarkdownOutlined />
-                      ) : (
-                        <FileOutlined />
-                      )}
-                    </span>
-                    {child.skillEntry ? (
-                      <span className={styles.treeBadge}>SKILL</span>
-                    ) : child.entryType === 'folder' ? (
-                      <span className={styles.monoTag}>目录</span>
-                    ) : (
-                      <span className={styles.monoTag}>
-                        .{child.fileExt || 'txt'}
+              {children.map(child => {
+                const trimmedDescription = child.skillDescription?.trim();
+                const hasFileSize = (child.fileSize ?? 0) > 0;
+                const childMeta =
+                  child.entryType === 'folder'
+                    ? `${child.children?.length || 0} 个子项`
+                    : trimmedDescription ||
+                      (hasFileSize
+                        ? `${Math.max(1, Math.round((child.fileSize || 0) / 1024))} KB`
+                        : '');
+                return (
+                  <button
+                    key={child.id}
+                    type="button"
+                    className={styles.childCard}
+                    onClick={() => void handleSelect([child.id])}
+                  >
+                    <div className={styles.childCardTop}>
+                      <span
+                        className={
+                          child.entryType === 'folder'
+                            ? styles.childIconFolder
+                            : child.skillEntry
+                              ? styles.childIconSkill
+                              : styles.childIconFile
+                        }
+                      >
+                        {child.entryType === 'folder' ? (
+                          <FolderOutlined />
+                        ) : child.skillEntry ? (
+                          <FileMarkdownOutlined />
+                        ) : (
+                          <FileOutlined />
+                        )}
                       </span>
+                      {child.skillEntry ? (
+                        <span className={styles.treeBadge}>SKILL</span>
+                      ) : child.entryType === 'folder' ? (
+                        <span className={styles.monoTag}>目录</span>
+                      ) : (
+                        <span className={styles.monoTag}>
+                          .{child.fileExt || 'txt'}
+                        </span>
+                      )}
+                    </div>
+                    <div className={styles.childCardName} title={child.name}>
+                      {child.name}
+                      {child.entryType === 'folder' ? '/' : ''}
+                    </div>
+                    {Boolean(childMeta) && (
+                      <div className={styles.childCardMeta}>{childMeta}</div>
                     )}
-                  </div>
-                  <div className={styles.childCardName} title={child.name}>
-                    {child.name}
-                    {child.entryType === 'folder' ? '/' : ''}
-                  </div>
-                  <div className={styles.childCardMeta}>
-                    {child.entryType === 'folder'
-                      ? `${child.children?.length || 0} 个子项`
-                      : child.skillDescription ||
-                        (child.fileSize
-                          ? `${Math.max(1, Math.round(child.fileSize / 1024))} KB`
-                          : '点击查看或编辑')}
-                  </div>
-                </button>
-              ))}
+                  </button>
+                );
+              })}
             </div>
           )}
-
-          <div className={styles.structureHintBox}>
-            <div className={styles.structureHintTitle}>
-              <BulbOutlined className={styles.folderSummaryIcon} />
-              <span>
-                推荐技能结构：按标准目录组织文件，当目录包含 SKILL.md
-                时会自动出现在 Agent 的技能导入列表中
-              </span>
-            </div>
-            <div className={styles.structureFlow}>
-              <span className={styles.structurePill}>技能目录</span>
-              <span className={styles.structurePlus}>+</span>
-              <span className={styles.structurePillAccent}>SKILL.md</span>
-              <span className={styles.structurePlus}>+</span>
-              <span className={styles.structurePill}>脚本 / 参考文件</span>
-            </div>
-          </div>
         </div>
       </div>
     );
@@ -1074,14 +1062,14 @@ function SkillPage(): React.ReactElement {
             </span>
             <span className={styles.shortcutHint}>⌘/Ctrl + S 快捷保存</span>
           </div>
-          {currentFile?.skillDescription ? (
+          {Boolean(currentFile?.skillDescription?.trim()) && (
             <div
               className={styles.editorDescription}
-              title={currentFile.skillDescription}
+              title={currentFile?.skillDescription?.trim()}
             >
-              {currentFile.skillDescription}
+              {currentFile?.skillDescription?.trim()}
             </div>
-          ) : null}
+          )}
         </div>
         <div className={styles.editorActions}>
           <Segmented
@@ -1166,7 +1154,6 @@ function SkillPage(): React.ReactElement {
       <header className={styles.pageHeader}>
         <div>
           <h1>Skill 文件</h1>
-          <p>用目录组织 SKILL.md、脚本和参考文件，供 Agent 按需加载。</p>
         </div>
         <div className={styles.headerActions}>
           <Button

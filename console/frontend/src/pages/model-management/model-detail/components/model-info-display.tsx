@@ -54,6 +54,13 @@ const ModelInfoDisplay: React.FC<ModelInfoDisplayProps> = ({
   const extraTags = [...modelCategoryTags, ...modelScenarioTags].filter(
     name => name !== t('model.other')
   );
+  const detailMeta = bottomTexts.filter(
+    item =>
+      item &&
+      item !== providerLabel &&
+      !item.includes(t('model.updated')) &&
+      !/^\d{4}-\d{2}-\d{2}\b/.test(item)
+  );
 
   return (
     <section className={styles.detailHeroCard}>
@@ -79,7 +86,9 @@ const ModelInfoDisplay: React.FC<ModelInfoDisplayProps> = ({
                     }
                   >
                     <span className={styles.statusDot} aria-hidden="true" />
-                    {modelDetail.enabled ? '已启用' : '未启用'}
+                    {modelDetail.enabled
+                      ? t('model.statusEnabled')
+                      : t('model.statusDisabled')}
                   </span>
                 )}
                 {extraTags.map(name => (
@@ -92,13 +101,11 @@ const ModelInfoDisplay: React.FC<ModelInfoDisplayProps> = ({
                 )}
               </div>
             </div>
-            {(modelDetail?.desc || bottomTexts.length > 0) && (
-              <p className={styles.detailDescription}>
-                {modelDetail?.desc || bottomTexts.join(' · ')}
-              </p>
+            {modelDetail?.desc?.trim() && (
+              <p className={styles.detailDescription}>{modelDetail.desc}</p>
             )}
-            {modelDetail?.desc && bottomTexts.length > 0 && (
-              <p className={styles.detailSubMeta}>{bottomTexts.join(' · ')}</p>
+            {detailMeta.length > 0 && (
+              <p className={styles.detailSubMeta}>{detailMeta.join(' · ')}</p>
             )}
           </div>
         </div>

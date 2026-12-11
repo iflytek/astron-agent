@@ -51,10 +51,6 @@ export default function AppListPage(): ReactElement {
           </Button>
         </div>
       </header>
-      <p>
-        一组应用密钥可调用多个已授权的 Agent
-        和工作流。请在发布管理中为应用授权，并在服务端保存密钥。
-      </p>
       {error && (
         <Alert
           type="error"

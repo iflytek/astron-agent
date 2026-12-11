@@ -1,6 +1,6 @@
 import type { NodePropsFor } from '@/components/workflow/nodes/types';
 import type { NodeComponentProps } from '@/components/workflow/nodes/types';
-import React, { memo } from 'react';
+import React, { memo, useId } from 'react';
 import {
   FlowSelect,
   FlowTemplateEditor,
@@ -30,6 +30,8 @@ const PromptSection = ({
   'id' | 'data' | 'handleChangeNodeParam'
 >): React.ReactElement => {
   const { t } = useTranslation();
+  const systemPromptLabelId = useId();
+  const userPromptLabelId = useId();
   const canvasesDisabled = useFlowsManager(state => state.canvasesDisabled);
   const setPromptOptimizeModalInfo = useFlowsManager(
     state => state.setPromptOptimizeModalInfo
@@ -50,7 +52,9 @@ const PromptSection = ({
         <div className="rounded-md px-[18px] pb-3 pointer-events-auto">
           {/* System Prompt */}
           <div className="my-2 flex items-center justify-between">
-            <span>{t('workflow.nodes.largeModelNode.systemPrompt')}</span>
+            <span id={systemPromptLabelId}>
+              {t('workflow.nodes.largeModelNode.systemPrompt')}
+            </span>
             {!canvasesDisabled && data?.nodeParam?.systemTemplate?.trim() && (
               <img
                 src={promptOptimizationIcon}
@@ -70,6 +74,7 @@ const PromptSection = ({
           <FlowTemplateEditor
             id={id}
             data={data}
+            ariaLabelledBy={systemPromptLabelId}
             onBlur={() => delayCheckNode(id)}
             value={data?.nodeParam?.systemTemplate}
             onChange={value =>
@@ -78,14 +83,13 @@ const PromptSection = ({
                 value
               )
             }
-            placeholder={t(
-              'workflow.nodes.largeModelNode.systemPromptPlaceholder'
-            )}
           />
 
           {/* User Prompt */}
           <div className="mb-2 mt-3 flex items-center justify-between">
-            <span>{t('workflow.nodes.largeModelNode.userPrompt')}</span>
+            <span id={userPromptLabelId}>
+              {t('workflow.nodes.largeModelNode.userPrompt')}
+            </span>
             {!canvasesDisabled && data?.nodeParam?.template?.trim() && (
               <img
                 src={promptOptimizationIcon}
@@ -105,6 +109,7 @@ const PromptSection = ({
           <FlowTemplateEditor
             id={id}
             data={data}
+            ariaLabelledBy={userPromptLabelId}
             onBlur={() => delayCheckNode(id)}
             value={data?.nodeParam?.template}
             onChange={value =>
@@ -113,9 +118,6 @@ const PromptSection = ({
                 value
               )
             }
-            placeholder={t(
-              'workflow.nodes.largeModelNode.userPromptPlaceholder'
-            )}
           />
           <p className="text-xs text-[#F74E43]">
             {data.nodeParam.templateErrMsg}

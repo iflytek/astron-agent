@@ -4,6 +4,7 @@ import {
   useMemo,
   useCallback,
   useEffect,
+  useRef,
   JSX,
   Fragment,
 } from 'react';
@@ -51,7 +52,42 @@ function ModelCardHeader({
   const { t } = useTranslation();
   const [enabled, setEnabled] = useState(model.enabled);
   const [updating, setUpdating] = useState(false);
-  useEffect(() => setEnabled(model.enabled), [model.enabled]);
+  const confirmedEnabledRef = useRef(model.enabled);
+  const pendingExpectedRef = useRef<boolean | null>(null);
+  const submittingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const requestSeqRef = useRef(0);
+  const prevModelRef = useRef(model);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return (): void => {
+      mountedRef.current = false;
+      submittingRef.current = false;
+      requestSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    const prev = prevModelRef.current;
+    prevModelRef.current = model;
+    if (prev.id !== model.id || prev.llmSource !== model.llmSource) {
+      requestSeqRef.current += 1;
+      submittingRef.current = false;
+      pendingExpectedRef.current = null;
+      confirmedEnabledRef.current = model.enabled;
+      setUpdating(false);
+      setEnabled(model.enabled);
+      return;
+    }
+    if (prev === model || submittingRef.current) return;
+    if (pendingExpectedRef.current !== null) {
+      if (model.enabled !== pendingExpectedRef.current) return;
+      pendingExpectedRef.current = null;
+    }
+    confirmedEnabledRef.current = model.enabled;
+    setEnabled(model.enabled);
+  }, [model]);
   return (
     <div className={styles.identity}>
       <div className={`flex items-center ${styles.modelCardHeader}`}>
@@ -107,26 +143,46 @@ function ModelCardHeader({
         <Switch
           aria-label={`启用模型 ${model.name}`}
           loading={updating}
+          disabled={updating}
           size="small"
           checked={enabled}
           onChange={(checked, e) => {
             e.stopPropagation();
+            if (submittingRef.current || updating) return;
+            const seq = ++requestSeqRef.current;
+            submittingRef.current = true;
             setEnabled(checked);
             setUpdating(true);
-            enabledModelAPI(model.id, model.llmSource, checked ? 'on' : 'off')
+            enabledModelAPI(
+              model.id,
+              model.llmSource,
+              checked ? 'enable' : 'disable'
+            )
               .then(() => {
+                getModels();
+                if (!mountedRef.current || seq !== requestSeqRef.current)
+                  return;
+                confirmedEnabledRef.current = checked;
+                pendingExpectedRef.current = checked;
+                setEnabled(checked);
                 message.success(
                   checked
                     ? t('model.modelEnableSuccess')
                     : t('model.modelDisableSuccess')
                 );
-                getModels();
               })
               .catch((error: ResponseBusinessError) => {
-                setEnabled(model.enabled);
+                if (!mountedRef.current || seq !== requestSeqRef.current)
+                  return;
+                setEnabled(confirmedEnabledRef.current);
                 shouldShowRequestError(error) && message.error(error.message);
               })
-              .finally(() => setUpdating(false));
+              .finally(() => {
+                if (!mountedRef.current || seq !== requestSeqRef.current)
+                  return;
+                submittingRef.current = false;
+                setUpdating(false);
+              });
           }}
         />
       )}
@@ -307,12 +363,14 @@ function ModelCard({
       />
 
       {/* 描述 */}
-      <p
-        className={styles.modelDesc}
-        title={model.desc} // 原生浏览器提示
-      >
-        {model.desc}
-      </p>
+      {model.desc?.trim() && (
+        <p
+          className={styles.modelDesc}
+          title={model.desc} // 原生浏览器提示
+        >
+          {model.desc}
+        </p>
+      )}
 
       <Button type="link" className={styles.detailButton} onClick={handleUse}>
         查看详情

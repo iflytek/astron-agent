@@ -78,9 +78,7 @@ export default function CandidatePicker({
       footer={
         <div className={styles.pickerFooter}>
           <span className={styles.muted}>
-            {selected.length
-              ? `已选择 ${selected.length} 个成员`
-              : '勾选当前空间可用的普通 Agent'}
+            {selected.length ? `已选择 ${selected.length} 个成员` : ''}
           </span>
           <div className={styles.composerActions}>
             <Button

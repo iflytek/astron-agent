@@ -12,7 +12,6 @@ export { styles as resourceStyles };
 
 export function ResourceCatalog({
   title,
-  description,
   search,
   onSearch,
   onCreate,
@@ -24,7 +23,6 @@ export function ResourceCatalog({
   children,
 }: {
   title: string;
-  description: string;
   search: string;
   onSearch: (value: string) => void;
   onCreate: () => void;
@@ -40,7 +38,6 @@ export function ResourceCatalog({
       <header className={styles.heading}>
         <div>
           <h1>{title}</h1>
-          <p>{description}</p>
         </div>
         <Button type="primary" icon={<PlusOutlined />} onClick={onCreate}>
           {createText}

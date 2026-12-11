@@ -11,7 +11,6 @@ const KnowledgePage: FC = () => {
     <>
       <ResourceCatalog
         title="知识库"
-        description="管理知识文档与检索配置，为 Agent 和工作流提供参考内容。"
         search={page.searchValue}
         onSearch={page.search}
         onCreate={page.create}

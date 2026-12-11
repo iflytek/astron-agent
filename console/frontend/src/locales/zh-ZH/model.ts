@@ -97,8 +97,8 @@ const translation = {
   // 成功消息
   modelEnableSuccess: '模型启用成功',
   modelDisableSuccess: '模型禁用成功',
-  modelCreateSuccess: '模型创建成功',
-  modelUpdateSuccess: '模型更新成功',
+  modelCreateSuccess: '模型配置已保存',
+  modelUpdateSuccess: '模型配置已保存',
   modelDeleteSuccess: '模型删除成功',
   // 错误消息
   modelEnableFailed: '模型启用失败',
@@ -127,7 +127,38 @@ const translation = {
   image: '图像生成',
   speech: '文字转语音',
   saveModel: '保存模型',
-  verifyAndSave: '校验并保存',
+  statusEnabled: '已启用',
+  statusDisabled: '未启用',
+  trialTitle: '模型试用',
+  trialClearHistory: '清空记录',
+  trialDisabledNotice: '该模型当前未启用，请在模型列表启用后再进行在线试用。',
+  trialCatalogNotice: '添加自己的模型连接后即可在线试用。',
+  trialAddConnection: '添加模型连接',
+  trialMessagePlaceholder: '输入试用消息…',
+  trialAddAttachment: '添加图片或音频',
+  trialAttachmentLimitHint: 'JPEG / PNG / WAV / MP3，最多 10 个，合计 ≤ 19 MiB',
+  trialSendMessage: '发送试用消息',
+  trialInvalidFileType: '请选择 JPEG、PNG、WAV 或 MP3 文件',
+  trialTooManyFiles: '每条消息最多添加 10 个文件',
+  trialTotalSizeExceeded:
+    '当前对话附件合计超过 19 MiB，请移除附件或清空试用记录。',
+  trialUnsupportedAttachment:
+    '当前模型不支持{{kinds}}输入，请移除对应附件后再发送。',
+  trialUnsupportedHistoryAttachment:
+    '历史试用记录包含当前模型不支持的{{kinds}}附件，请清空记录后再发送（当前输入内容会保留）。',
+  trialUnsupportedDraftAndHistoryAttachment:
+    '当前草稿与历史试用记录包含当前模型不支持的{{kinds}}附件，请移除对应附件并清空记录后再发送。',
+  trialRejectedDraftAttachment:
+    '模型拒绝了当前附件输入，请移除对应附件或更换模型后重试。',
+  trialRejectedHistoryAttachment:
+    '模型拒绝了历史记录中的附件输入，请清空记录或更换模型后重试（当前输入内容会保留）。',
+  trialRejectedDraftAndHistoryAttachment:
+    '模型拒绝了当前或历史记录中的附件输入，请移除附件、清空记录或更换模型后重试。',
+  trialKindImage: '图片',
+  trialKindAudio: '音频',
+  trialKindSeparator: '、',
+  trialRemoveAttachment: '移除 {{name}}',
+  trialFailed: '试用失败',
   enterServiceKey: '填写当前服务的 API Key',
   providerLabel: '模型供应商',
   providerFilter: '供应商筛选',
@@ -142,25 +173,6 @@ const translation = {
   providerMoonshot: '月之暗面',
   providerChatGPT: 'ChatGPT',
   providerDoubao: '豆包',
-  providerHintOpenAI: '使用 OpenAI 接口地址，例如 /v1/chat/completions。',
-  providerHintMiniMax:
-    '使用 MiniMax 官方接口地址，并填写 MiniMax-M3 等模型名称。',
-  providerHintZhipu:
-    '使用智谱官方接口地址，并填写 glm-4.5、glm-4-flash 等模型名称。',
-  providerHintQwen:
-    '使用千问官方兼容接口地址，并填写 qwen-max、qwen-plus 等模型名称。',
-  providerHintMoonshot:
-    '使用月之暗面官方接口地址，并填写 moonshot-v1-8k 等模型名称。',
-  providerHintChatGPT:
-    '使用 OpenAI 官方接口地址，并填写 gpt-4o、gpt-4.1-mini 等模型名称。',
-  providerHintDoubao:
-    '使用豆包官方接口地址，并填写 doubao-pro-32k 等推理接入点模型名称。',
-  providerHintDeepSeek:
-    '使用 DeepSeek 官方兼容 OpenAI 的地址，并填写 deepseek-chat 或 deepseek-reasoner 等模型名。',
-  providerHintAnthropic:
-    '使用 Anthropic Messages API 地址，并填写 Claude Sonnet / Opus 等模型名。',
-  providerHintGoogle:
-    '使用 Gemini API 地址，并填写 gemini-2.5-flash 等模型名。',
   minimaxModelPlaceholder: '例如 MiniMax-M3 或 MiniMax-M2.7',
   minimaxEndpointPlaceholder: '请输入 MiniMax API 地址',
   zhipuModelPlaceholder: '例如 glm-4.5 或 glm-4-flash',
