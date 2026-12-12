@@ -5,8 +5,36 @@ import type {
   StartNodeType,
 } from '../../types/drawer/chat-debugger';
 
+export function usesSingleTextInput(
+  params: StartNodeType[]
+): params is [StartNodeType] {
+  return (
+    params.length === 1 && params[0]?.type === 'string' && !params[0].fileType
+  );
+}
+
 function isConfigObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Reopen and late graph loading initialize inputs; runtime node clones do not. */
+export function createStartInputInitializer(): (
+  open: boolean,
+  flowId: string | undefined,
+  outputs: unknown[] | undefined
+) => boolean {
+  let initialized: string | undefined;
+  return (open, flowId, outputs) => {
+    if (!open) {
+      initialized = undefined;
+      return false;
+    }
+    if (!outputs) return false;
+    const key = JSON.stringify([flowId, outputs]);
+    if (key === initialized) return false;
+    initialized = key;
+    return true;
+  };
 }
 
 export function readConfigObject(

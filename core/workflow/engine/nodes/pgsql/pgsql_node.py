@@ -2,7 +2,7 @@ import json
 import re
 from typing import Annotated, Any, List, Literal, Optional, Union
 
-from pydantic import BaseModel, Field, StringConstraints, field_validator
+from pydantic import BaseModel, Field, SecretStr, StringConstraints, field_validator
 from pydantic_core.core_schema import ValidationInfo
 from sqlalchemy import text
 
@@ -80,7 +80,7 @@ class PGSqlNode(BaseNode):
 
     # --- authentication & basic settings ---
     appId: str = Field(min_length=1, max_length=10)  # App identifier for API auth
-    apiKey: str = Field(min_length=1)  # API key for service auth
+    apiKey: SecretStr = Field(min_length=1, repr=False, exclude=True)
     uid: str = Field(max_length=64, pattern=r"^[0-9a-zA-Z]+")  # User identifier
     dbId: int  # Target database ID
     mode: Literal[0, 1, 2, 3, 4]  # 0=CUSTOM,1=ADD,2=UPDATE,3=SEARCH,4=DELETE
@@ -522,7 +522,7 @@ class PGSqlNode(BaseNode):
         # Create PostgreSQL configuration object
         pgsql_config = PGSqlConfig(
             appId=self.appId,
-            apiKey=self.apiKey,
+            apiKey=self.apiKey.get_secret_value(),
             database_id=self.dbId,
             uid=self.uid,
             spaceId=str(self.spaceId) if self.spaceId else "",

@@ -1,7 +1,9 @@
+import { shouldShowRequestError } from '@/utils/http-error';
 import { useState, useEffect, useMemo, JSX } from 'react';
 import { useTranslation } from 'react-i18next';
 import { message } from 'antd';
 import ModelCard from './model-card';
+import styles from '../model-workspace.module.scss';
 import { CreateModal } from './modal-component';
 import { getCategoryTree } from '@/services/model';
 import { ModelInfo, CategoryNode } from '@/types/model';
@@ -11,7 +13,6 @@ interface Props {
   /* 是否展示「新建模型」卡片，默认 false */
   showCreate?: boolean;
   keyword: string;
-  filterType?: number;
   setModels?: (value: ModelInfo[]) => void;
   refreshModels: () => void;
   showShelfOnly: boolean;
@@ -21,7 +22,6 @@ function ModelCardList({
   models,
   showCreate = false,
   keyword,
-  filterType,
   setModels,
   refreshModels,
   showShelfOnly,
@@ -43,7 +43,7 @@ function ModelCardList({
           error instanceof Error
             ? error.message
             : t('model.getCategoryTreeFailed');
-        message.error(errorMessage);
+        shouldShowRequestError(error) && message.error(errorMessage);
       });
   }, []);
 
@@ -60,13 +60,12 @@ function ModelCardList({
   return (
     <div>
       {/* 卡片网格 */}
-      <div className={`grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3`}>
+      <div className={styles.grid}>
         {/* 普通模型卡片 */}
         {renderList.map(model => (
           <ModelCard
             key={model.id}
             model={model}
-            filterType={filterType}
             categoryTree={categoryTree}
             getModels={refreshModels}
             showShelfOnly={showShelfOnly}
@@ -81,7 +80,6 @@ function ModelCardList({
           modelId={modelId?.toString() || ''}
           categoryTree={categoryTree}
           setModels={setModels}
-          filterType={filterType}
         />
       )}
     </div>

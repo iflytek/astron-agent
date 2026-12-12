@@ -41,6 +41,8 @@ export type FlowType = {
   data?: string;
   publishedData?: string;
   originData?: string;
+  draftRevision?: number;
+  canAuthor?: boolean;
   description?: string;
   updateTime?: string;
   createTime?: string;
@@ -55,6 +57,8 @@ export type FlowType = {
   avatarIcon: string;
   status: number;
   color: string;
+  category?: string | number | null;
+  favorite?: boolean;
   edgeType: string;
   evalSetId?: string;
   evalPageFirstTime?: boolean;

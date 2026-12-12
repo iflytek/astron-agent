@@ -577,21 +577,15 @@ function validateAgentParams(currentCheckNode: WorkflowNode): boolean {
     return true;
   }
 
-  currentCheckNode.data.nodeParam.instruction ??= {};
-  if (!currentCheckNode.data.nodeParam.instruction.query?.trim()) {
-    currentCheckNode.data.nodeParam.instruction.queryErrMsg = i18next.t(
-      'workflow.nodes.validation.valueCannotBeEmpty'
-    );
-    return false;
-  }
-
-  currentCheckNode.data.nodeParam.instruction.queryErrMsg = '';
-
-  return Boolean(
-    currentCheckNode?.data.nodeParam.instruction?.query?.trim() &&
-      currentCheckNode?.data.nodeParam?.plugin?.mcpServerUrls?.every(
-        (item: string) => !item?.trim() || isValidURL(item)
-      )
+  const valid = Boolean(currentCheckNode.data.nodeParam.agentId);
+  currentCheckNode.data.nodeParam.agentIdErrMsg = valid
+    ? ''
+    : '请选择已有 Agent';
+  return (
+    valid &&
+    currentCheckNode.data.inputs.some(input =>
+      ['query', 'input'].includes(input.name)
+    )
   );
 }
 
@@ -728,12 +722,21 @@ export function validateDatabaseParams(
 }
 
 function validateServiceIdParams(currentCheckNode: WorkflowNode): boolean {
+  if (currentCheckNode.nodeType === 'question-answer') {
+    const params = currentCheckNode.data.nodeParam;
+    if (
+      params.answerType === 'option' ||
+      !params.directAnswer?.handleResponse
+    ) {
+      params.llmIdErrMsg = '';
+      return true;
+    }
+  }
   const nodeTypesRequiringServiceId = [
     'spark-llm',
     'knowledge-pro-base',
     'question-answer',
     'decision-making',
-    'agent',
     'extractor-parameter',
   ];
 
@@ -1070,14 +1073,6 @@ export function isOldVersionFlow(inputTime: string): boolean {
   const fixedTime = new Date('2025-03-14T06:00:00.000+00:00');
   const inputDate = new Date(inputTime);
   return inputDate < fixedTime;
-}
-
-export function hasDecisionMakingNode(nodes: WorkflowNode[]): boolean {
-  return nodes?.some(
-    node =>
-      node?.id?.startsWith('decision-making') &&
-      node?.data?.nodeParam?.reasonMode !== 1
-  );
 }
 
 export const handleReplaceNodeId = <T>(
@@ -1618,7 +1613,7 @@ function buildSchemaReferences(
         value: baseValue,
         type: schema.type || 'string',
         parentType: parent.parentType,
-        fileType: schema.allowedFileType?.[0] || '',
+        fileType: schema.allowedFileType?.[0] || schema.fileType || '',
       },
     ];
   }
@@ -1632,7 +1627,7 @@ function buildSchemaReferences(
       value: baseValue,
       type: schema?.type,
       parentType: parent.parentType,
-      fileType: schema.allowedFileType?.[0] || '',
+      fileType: schema.allowedFileType?.[0] || schema.fileType || '',
       children: Array.isArray(schema.properties)
         ? schema.properties.flatMap(prop =>
             buildSchemaReferences(
@@ -1655,6 +1650,11 @@ function buildSchemaReferences(
   ];
 }
 
+const generationFileTypes = new Map([
+  ['image-generation', 'image'],
+  ['speech-generation', 'audio'],
+]);
+
 function buildOwnReferences(
   sourceNode: NodeType,
   targetNode: NodeType
@@ -1672,6 +1672,10 @@ function buildOwnReferences(
         )
       : [...(sourceNode?.data?.outputs || []), ...errorOutputs];
 
+  const generatedFileType = generationFileTypes.get(
+    sourceNode.id.split('::')[0] ?? ''
+  );
+
   return (
     outputs?.flatMap(output =>
       buildSchemaReferences(
@@ -1681,6 +1685,9 @@ function buildOwnReferences(
           name: output.name,
           id: output.id,
           allowedFileType: output.allowedFileType,
+          fileType:
+            output.fileType ||
+            (output.name === 'file' ? generatedFileType : undefined),
         },
         { originId: sourceNode.id }
       )

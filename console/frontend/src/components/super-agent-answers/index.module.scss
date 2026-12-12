@@ -1,0 +1,71 @@
+.answers {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.phaseList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.phaseCard {
+  position: relative;
+  padding: 12px 14px 12px 16px;
+  border: 1px solid #e4ebf7;
+  border-inline-start: 3px solid var(--console-primary);
+  border-radius: 12px;
+  background: #f8faff;
+}
+
+.phaseHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.phaseBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: #e7eeff;
+  color: #2246ba;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+.phaseIndex {
+  color: var(--console-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.finalReply {
+  padding-top: 4px;
+}
+
+.finalHeader {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+  color: var(--console-muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.finalDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--console-primary);
+}

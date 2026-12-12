@@ -2,6 +2,7 @@ import abc
 from asyncio import Event
 from typing import Any, AsyncIterator
 
+from common.utils.model_auth import ModelAuthMode
 from pydantic import BaseModel, Field
 
 from workflow.engine.nodes.entities.llm_response import LLMResponse
@@ -18,11 +19,13 @@ class ChatAI(abc.ABC, BaseModel):
     construction, message decoding, and asynchronous chat functionality.
     """
 
+    remote: bool = False
     model_url: str  # URL endpoint for the LLM model API
     model_name: str  # Name identifier of the LLM model
     temperature: float  # Sampling temperature for response generation (0.0 to 1.0)
     app_id: str  # Application identifier for API authentication
     api_key: str  # API key for authentication
+    auth_mode: ModelAuthMode = "api_key"
     api_secret: str  # API secret for authentication
     max_tokens: int  # Maximum number of tokens to generate in response
     top_k: int  # Number of top-k tokens to consider during sampling

@@ -8,6 +8,8 @@ class NodeType(Enum):
 
     START = "node-start"
     END = "node-end"
+    IMAGE_GENERATION = "image-generation"
+    SPEECH_GENERATION = "speech-generation"
     LLM = "spark-llm"
     KNOWLEDGE_BASE = "knowledge-base"
     KNOWLEDGE_EXPERT = "knowledge-expert-base"
@@ -74,19 +76,6 @@ class SystemVariable(Enum):
             if system_variable.value == value:
                 return system_variable
         raise ValueError(f"invalid system variable value {value}")
-
-
-class NodeRunMetadataKey(Enum):
-    """
-    Enumeration of metadata keys for node execution tracking.
-    """
-
-    TOTAL_TOKENS = "total_tokens"
-    TOTAL_PRICE = "total_price"
-    CURRENCY = "currency"
-    TOOL_INFO = "tool_info"
-    ITERATION_ID = "iteration_id"
-    ITERATION_INDEX = "iteration_index"
 
 
 # Node types that continue execution on error without streaming

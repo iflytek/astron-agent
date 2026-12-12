@@ -1,3 +1,4 @@
+import { modelMediaKind } from '../nodes/model-ports';
 import {
   getNodeId,
   getEdgeId,
@@ -59,6 +60,8 @@ const undo = (get: FlowGetter): void => {
       history.pop();
       return cloneDeep(history);
     });
+    useFlowsManager.getState().canPublishSetNot();
+    useFlowsManager.getState().autoSaveCurrentFlow();
   }
 };
 
@@ -598,7 +601,10 @@ function applyReference(
   input.schema.value.content.nodeId = nodeId;
   if (item?.nodeType !== 'plugin' && item?.nodeType !== 'flow') {
     input.schema.type = reference.type ?? 'string';
-    input.fileType = reference?.fileType;
+    const mediaPort =
+      item.nodeType === 'spark-llm' || item.nodeType === 'agent';
+    input.fileType =
+      (mediaPort ? modelMediaKind(input) : undefined) ?? reference.fileType;
   }
 }
 

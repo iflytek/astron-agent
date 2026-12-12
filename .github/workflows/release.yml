@@ -105,10 +105,10 @@ jobs:
             echo "✅ Detected $CORE_COUNT Core service components"
           fi
 
-          # Detect Console Hub (Java)
-          if [[ -f "console/backend/hub/pom.xml" && -f "console/backend/hub/Dockerfile" ]]; then
+          # Detect Console Hub (Python)
+          if [[ -f "console/backend/pyproject.toml" && -f "console/backend/Dockerfile" ]]; then
             HAS_CONSOLE_HUB="true"
-            echo "✅ Console Hub: console/backend/hub/ (Java Spring Boot)"
+            echo "✅ Console Hub: console/backend/ (Django ASGI)"
           fi
 
           # Detect Console Frontend (React)
@@ -315,7 +315,7 @@ jobs:
         uses: docker/build-push-action@v5
         with:
           context: .
-          file: ./console/backend/hub/Dockerfile
+          file: ./console/backend/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
@@ -379,6 +379,44 @@ jobs:
             BUILD_TIME=${{ github.run_id }}
           no-cache: true
 
+  build-local-sandbox:
+    name: Build Local Sandbox ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    needs: prepare-release
+    strategy:
+      matrix:
+        target: [runner, runtime]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY_GHCR }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Extract sandbox image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY_GHCR }}/${{ github.repository }}/console-hub
+          flavor: latest=false
+          tags: |
+            type=semver,pattern={{version}},prefix=local-sandbox-${{ matrix.target }}-
+            type=semver,pattern={{major}}.{{minor}},prefix=local-sandbox-${{ matrix.target }}-
+            type=semver,pattern={{major}},prefix=local-sandbox-${{ matrix.target }}-
+            type=raw,value=${{ needs.prepare-release.outputs.version }},prefix=local-sandbox-${{ matrix.target }}-
+      - name: Publish sandbox image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./docker/astronAgent/local-sandbox
+          target: ${{ matrix.target }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
   # ============================================================================
   # Stage 3: Create GitHub Release
   # ============================================================================
@@ -390,8 +428,17 @@ jobs:
       - build-core-services
       - build-console-hub
       - build-console-frontend
-    if: always() && needs.prepare-release.result == 'success'
+      - build-local-sandbox
+    if: always() && needs.prepare-release.result == 'success' && needs.build-local-sandbox.result == 'success'
     steps:
+      - name: Verify public sandbox images
+        env:
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: |
+          for target in runner runtime; do
+            docker manifest inspect "${REGISTRY_GHCR}/${GITHUB_REPOSITORY}/console-hub:local-sandbox-${target}-${VERSION}" >/dev/null
+          done
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v1
         with:
@@ -415,13 +462,15 @@ jobs:
           echo "  🏗️ Core Services: ${{ needs.build-core-services.result }}"
           echo "  ☕ Console Hub: ${{ needs.build-console-hub.result }}"
           echo "  🌐 Console Frontend: ${{ needs.build-console-frontend.result }}"
+          echo "Local Sandbox Runner and Runtime: ${{ needs.build-local-sandbox.result }}"
           echo ""
 
           echo "🎯 Quick Start:"
           echo "git clone https://github.com/${{ github.repository }}.git"
           echo "cd astron-agent"
           echo "git checkout ${{ needs.prepare-release.outputs.version }}"
-          echo "docker-compose up -d"
+          echo "cd docker/astronAgent"
+          echo "ASTRON_AGENT_VERSION=${{ needs.prepare-release.outputs.version }} docker compose up -d"
           echo ""
 
           echo "✅ 🚀 Astron Agent Release Complete!"

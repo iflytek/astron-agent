@@ -9,13 +9,14 @@ from agent.api.schemas.workflow_agent_inputs import (
     CustomCompletionInputs,
     CustomCompletionPluginKnowledgeInputs,
 )
-from agent.service.builder.base_builder import (
-    BaseApiBuilder,
-    CotRunnerParams,
-    RunnerParams,
-)
+from agent.engine.deepagents_runner import DeepAgentsRunner
+from agent.exceptions.plugin_exc import KnowledgeQueryExc
+from agent.service.builder.base_builder import BaseApiBuilder
+from agent.service.plugin.generation import generation_plugin
 from agent.service.plugin.knowledge import KnowledgePluginFactory
+from agent.service.plugin.web_search import tavily_search_plugin
 from agent.service.runner.workflow_agent_runner import WorkflowAgentRunner
+from agent.service.sandbox import AgentSandboxConfig
 
 
 @dataclass
@@ -42,85 +43,118 @@ class WorkflowAgentRunnerBuilder(BaseApiBuilder):
                 base_url=self.inputs.model_config_inputs.api,
                 provider=self.inputs.model_config_inputs.provider,
                 api_key=self.inputs.model_config_inputs.api_key,
+                auth_mode=self.inputs.model_config_inputs.auth_mode,
             )
 
-            skills = [skill.model_dump() for skill in self.inputs.plugin.skills]
-            self._inject_skill_runtime_context(skills)
-            plugins = await self.build_plugins(
-                tool_ids=self.inputs.plugin.tools,
-                mcp_server_ids=self.inputs.plugin.mcp_server_ids,
-                mcp_server_urls=self.inputs.plugin.mcp_server_urls,
-                workflow_ids=self.inputs.plugin.workflow_ids,
-                skills=skills,
-            )
-            metadata_list, knowledge = await self.query_knowledge_by_workflow(
-                self.inputs.plugin.knowledge, sp
-            )
+            try:
+                skills = self.inputs.plugin.skills
+                sandbox_config = self._sandbox_config()
+                plugins = await self.build_plugins(
+                    tool_ids=self.inputs.plugin.tools,
+                    mcp_server_ids=self.inputs.plugin.mcp_server_ids,
+                    mcp_server_urls=self.inputs.plugin.mcp_server_urls,
+                    **(
+                        {"link_grant_token": token}
+                        if (
+                            token := self.inputs.plugin.link_grant_token.get_secret_value()
+                        )
+                        else {}
+                    ),
+                    workflow_ids=self.inputs.plugin.workflow_ids,
+                    console_context=self.inputs.meta_data.console_context,
+                )
+                plugins = [
+                    *plugins,
+                    *(
+                        generation_plugin(kind, self.inputs.meta_data.console_context)
+                        for kind in self.inputs.plugin.generation_operations
+                    ),
+                    *(
+                        tavily_search_plugin(
+                            tool.tool_id, tool.version, tool.api_key.get_secret_value()
+                        )
+                        for tool in self.inputs.plugin.tavily
+                    ),
+                ]
+                metadata_list, knowledge = await self.query_knowledge_by_workflow(
+                    self.inputs.plugin.knowledge, sp
+                )
+                meta = self.inputs.meta_data
+                content = self.inputs.messages[-1].content
+                engine = DeepAgentsRunner(
+                    model_handle=model,
+                    plugins=plugins,
+                    skills=skills,
+                    sandbox_config=sandbox_config,
+                    workspace_scope=self._workspace_scope(),
+                    chat_history=self.inputs.get_chat_history(),
+                    reasoning_instruction=self.inputs.instruction.reasoning,
+                    answer_instruction=self.inputs.instruction.answer,
+                    knowledge=knowledge,
+                    question=self.inputs.get_last_message_content(),
+                    question_parts=content if isinstance(content, list) else None,
+                    max_loop=self.inputs.max_loop_count,
+                    steering_run_id=(
+                        meta.run_id
+                        if meta.steering
+                        and self.inputs.stream
+                        and meta.caller in {"console-chat", "console-debug"}
+                        and meta.run_id == meta.console_context.get("root_id")
+                        and meta.run_id == meta.console_context.get("run_id")
+                        else ""
+                    ),
+                )
+                return WorkflowAgentRunner(
+                    engine=engine,
+                    knowledge_metadata_list=metadata_list,
+                )
+            except BaseException:
+                await model.aclose()
+                raise
 
-            chat_params = RunnerParams(
-                model=model,
-                chat_history=self.inputs.get_chat_history(),
-                instruct=self.inputs.instruction.answer,
-                knowledge=knowledge,
-                question=self.inputs.get_last_message_content(),
-            )
-            chat_runner = await self.build_chat_runner(chat_params)
-            process_params = RunnerParams(
-                model=model,
-                chat_history=self.inputs.get_chat_history(),
-                instruct=self.inputs.instruction.answer,
-                knowledge=knowledge,
-                question=self.inputs.get_last_message_content(),
-            )
-            process_runner = await self.build_process_runner(process_params)
-            cot_params = CotRunnerParams(
-                model=model,
-                plugins=plugins,
-                chat_history=self.inputs.get_chat_history(),
-                instruct=self.inputs.instruction.reasoning,
-                knowledge=knowledge,
-                question=self.inputs.get_last_message_content(),
-                process_runner=process_runner,
-                max_loop=self.inputs.max_loop_count,
-            )
-            cot_runner = await self.build_cot_runner(cot_params)
+    def _workspace_scope(self) -> tuple[str, ...]:
+        metadata = self.inputs.meta_data
+        context = metadata.console_context
+        if not metadata.run_id or context.get("run_id") != metadata.run_id:
+            return ()
+        owner = (str(metadata.space_id), self.inputs.uid, metadata.agent_id)
+        if metadata.session_id:
+            return (*owner, "session", metadata.session_id)
+        return (
+            *owner,
+            "run",
+            metadata.run_id,
+            metadata.node_id,
+            str(context.get("invocation_id", "")),
+        )
 
-            return WorkflowAgentRunner(
-                chat_runner=chat_runner,
-                cot_runner=cot_runner,
-                plugins=plugins,
-                knowledge_metadata_list=metadata_list,
-            )
-
-    def _inject_skill_runtime_context(self, skills: list[dict[str, Any]]) -> None:
-        for skill in skills:
-            sandbox = skill.get("sandbox")
-            if not isinstance(sandbox, dict) or not sandbox:
-                continue
-            for untrusted_key in (
-                "provider",
-                "apiKey",
-                "api_key",
-                "timeoutSeconds",
-                "timeout_seconds",
-                "allowInternetAccess",
-                "allow_internet_access",
-                "runtimeConfigUrl",
-                "runtime_config_url",
-                "artifactUploadUrl",
-                "artifact_upload_url",
-                "artifactUploadToken",
-                "artifact_upload_token",
-                "runtimeCredentialToken",
-                "runtime_credential_token",
-            ):
-                sandbox.pop(untrusted_key, None)
-            sandbox["uid"] = self.inputs.uid
-            sandbox["workflow_id"] = self.inputs.meta_data.workflow_id
-            sandbox["run_id"] = (
-                self.inputs.meta_data.run_id or self.inputs.meta_data.caller_sid
-            )
-            sandbox["node_id"] = self.inputs.meta_data.node_id
+    def _sandbox_config(self) -> AgentSandboxConfig | None:
+        selection = self.inputs.sandbox
+        if selection is None or not selection.enabled:
+            return None
+        metadata = self.inputs.meta_data
+        context = metadata.console_context
+        if context and any(
+            not isinstance(context.get(key), str) or not context[key]
+            for key in ("run_id", "root_id")
+        ):
+            raise ValueError("Console artifact execution context is incomplete")
+        if context and context["run_id"] != metadata.run_id:
+            raise ValueError("Console artifact run identity does not match")
+        return AgentSandboxConfig(
+            enabled=True,
+            provider=selection.provider,
+            console=bool(context),
+            root_id=context.get("root_id", ""),
+            uid=str(metadata.execution_uid or self.inputs.uid),
+            artifact_uid=str(self.inputs.uid),
+            workflow_id=str(metadata.workflow_id or ""),
+            run_id=str(metadata.run_id or metadata.caller_sid),
+            node_id=str(metadata.node_id or ""),
+            agent_id=str(metadata.agent_id or ""),
+            session_id=str(metadata.session_id or ""),
+            space_id=str(metadata.space_id or ""),
+        )
 
     async def query_knowledge_by_workflow(
         self, knowledge_list: list[CustomCompletionPluginKnowledgeInputs], span: Span
@@ -132,7 +166,15 @@ class WorkflowAgentRunnerBuilder(BaseApiBuilder):
             if not tasks:
                 return [], ""
 
-            results = await asyncio.gather(*tasks)
+            pending = [asyncio.create_task(task) for task in tasks]
+            try:
+                results = await asyncio.gather(*pending)
+            finally:
+                # gather does not cancel siblings when one retrieval fails.
+                for task in pending:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
             metadata_list, _ = self._process_knowledge_results(results)
             backgrounds = self._extract_backgrounds(metadata_list)
 
@@ -155,6 +197,8 @@ class WorkflowAgentRunnerBuilder(BaseApiBuilder):
             "3": "Ragflow-RAG",
         }
         tasks = []
+        if any(not item.match.repo_ids for item in knowledge_list):
+            raise KnowledgeQueryExc()
 
         for knowledge in knowledge_list:
             repo_ids = knowledge.match.repo_ids or []
@@ -171,10 +215,6 @@ class WorkflowAgentRunnerBuilder(BaseApiBuilder):
                     "dataset_ids": dataset_ids,
                 }
             )
-
-            if not (repo_ids or doc_ids):
-                span.add_info_events({"skip_reason": "no repo_ids or doc_ids"})
-                continue
 
             top_k = knowledge.top_k or 3
             score_threshold = 0.3
@@ -208,7 +248,8 @@ class WorkflowAgentRunnerBuilder(BaseApiBuilder):
         metadata_map: dict[str, list[dict[str, str]]] = {}
 
         for resp in results:
-            for result in resp.get("data", {}).get("results", []):
+            KnowledgePluginFactory.validate_response(resp)
+            for result in resp["data"]["results"]:
                 title = result.get("title", "")
                 source_id = result.get("docId", "")
                 content = result.get("content", "")

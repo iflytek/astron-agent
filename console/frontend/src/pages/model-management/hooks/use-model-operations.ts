@@ -1,13 +1,9 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { message } from 'antd';
 import { useModelContext } from '../context/model-context';
-import { getModelList } from '@/services/model';
-import {
-  ModelFilterParams,
-  ModelInfo,
-  ModelType,
-  ShelfStatus,
-} from '@/types/model';
+import { getAllModels } from '@/services/model';
+import { shouldShowRequestError } from '@/utils/http-error';
+import { ModelInfo, ModelType, ShelfStatus } from '@/types/model';
 
 /**
  * 模型操作Hook
@@ -28,22 +24,40 @@ export const useModelOperations = (
   handleModelSaveSuccess: () => void;
   handleModelDeleteSuccess: () => void;
 } => {
-  const { state, actions } = useModelContext();
+  const { state, actions, modelRequest } = useModelContext();
+  const ownedRequest = useRef<AbortController | null>(null);
+  const activeModelType = useRef<ModelType | null>(null);
+  useEffect(() => {
+    activeModelType.current = modelType;
+    return (): void => {
+      activeModelType.current = null;
+      ownedRequest.current?.abort();
+    };
+  }, [modelType]);
 
   // 刷新模型列表
   const refreshModels = useCallback(async (): Promise<void> => {
+    // A completed card action may still hold a callback from an old tab or
+    // an unmounted page. It must not cancel the current initialization.
+    if (activeModelType.current !== modelType) {
+      return;
+    }
+    modelRequest.current?.abort();
+    const controller = new AbortController();
+    modelRequest.current = controller;
+    ownedRequest.current = controller;
     try {
       actions.setLoading(true);
+      actions.setError('');
 
-      const params: ModelFilterParams = {
-        type: modelType,
-        page: 1,
-        pageSize: 9999,
-        filter: modelType === 2 ? (state.filterType ?? 0) : 0,
-      };
-
-      const data = await getModelList(params);
-      const records = data?.records ?? [];
+      const records = await getAllModels(
+        {
+          type: modelType,
+          filter: 0,
+        },
+        controller.signal
+      );
+      if (controller.signal.aborted) return;
 
       actions.setModels(records);
 
@@ -52,10 +66,21 @@ export const useModelOperations = (
         m => m.shelfStatus === ShelfStatus.WAIT_OFF_SHELF
       );
       actions.setShelfOffModels(willBeRemoved);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      actions.setError(
+        error instanceof Error ? error.message : '模型列表加载失败'
+      );
+      // HTTP/business errors are already displayed by the shared interceptor.
+      if (shouldShowRequestError(error)) {
+        message.error(
+          error instanceof Error ? error.message : '模型列表加载失败'
+        );
+      }
     } finally {
-      actions.setLoading(false);
+      if (!controller.signal.aborted) actions.setLoading(false);
     }
-  }, [modelType, state.filterType, actions]);
+  }, [modelType, actions, modelRequest]);
 
   // 快速筛选即将下架的模型
   const handleQuickFilter = useCallback((): void => {

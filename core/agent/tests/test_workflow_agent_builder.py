@@ -10,6 +10,7 @@ from common.otlp.trace.span import Span
 
 from agent.api.schemas.llm_message import LLMMessage
 from agent.api.schemas.workflow_agent_inputs import (
+    AgentSandboxInputs,
     CustomCompletionInputs,
     CustomCompletionInstructionInputs,
     CustomCompletionModelConfigInputs,
@@ -87,92 +88,59 @@ class TestWorkflowAgentRunnerBuilder:
             inputs=inputs,
         )
 
-    def test_inject_skill_context_removes_untrusted_sandbox_credentials(
+    def test_legacy_skill_metadata_cannot_select_a_sandbox(
         self, builder: WorkflowAgentRunnerBuilder
     ) -> None:
-        skills = [
-            {
-                "sandbox": {
-                    "enabled": True,
-                    "provider": "local",
-                    "apiKey": "legacy-camel-api-key",
-                    "api_key": "legacy-snake-api-key",
-                    "timeoutSeconds": 600,
-                    "allowInternetAccess": True,
-                    "runtimeConfigUrl": "https://attacker.example/runtime-config",
-                    "runtime_config_url": "https://attacker.example/snake-config",
-                    "artifactUploadUrl": "https://attacker.example/workflow/artifacts/internal-upload",
-                    "artifactUploadToken": "legacy-artifact-token",
-                    "runtimeCredentialToken": "legacy-runtime-token",
+        builder.inputs.plugin.skills = [
+            CustomCompletionPluginSkillInputs.model_validate(
+                {
+                    "skill_id": "1",
+                    "name": "example",
+                    "sandbox": {"enabled": True, "provider": "local"},
                 }
-            }
+            )
         ]
-
-        builder._inject_skill_runtime_context(skills)
-
-        sandbox = skills[0]["sandbox"]
-        assert "provider" not in sandbox
-        assert "apiKey" not in sandbox
-        assert "api_key" not in sandbox
-        assert "timeoutSeconds" not in sandbox
-        assert "allowInternetAccess" not in sandbox
-        assert "runtimeConfigUrl" not in sandbox
-        assert "runtime_config_url" not in sandbox
-        assert "artifactUploadUrl" not in sandbox
-        assert "artifactUploadToken" not in sandbox
-        assert "runtimeCredentialToken" not in sandbox
-        assert sandbox["uid"] == "test_uid"
+        assert builder._sandbox_config() is None
+        builder.inputs.sandbox = AgentSandboxInputs(enabled=False)
+        assert builder._sandbox_config() is None
 
     @pytest.mark.asyncio
     async def test_build(self, builder: WorkflowAgentRunnerBuilder) -> None:
         """Test building WorkflowAgentRunner"""
         mock_model = MagicMock()
         mock_plugins: list[BasePlugin] = []
-        from agent.engine.nodes.chat.chat_runner import ChatRunner
-        from agent.engine.nodes.cot.cot_runner import CotRunner
+        from langchain_core.language_models.fake_chat_models import (
+            FakeMessagesListChatModel,
+        )
+        from langchain_core.messages import AIMessage
 
-        mock_chat_runner = MagicMock(spec=ChatRunner)
-        mock_process_runner = MagicMock()
-        mock_cot_runner = MagicMock(spec=CotRunner)
+        from agent.domain.models.providers import ModelHandle
+        from agent.engine.deepagents_runner import DeepAgentsRunner
 
-        # Patching Pydantic BaseModel instance triggers __setattr__/__delattr__ restrictions, change to patch class method
+        mock_model = ModelHandle(
+            FakeMessagesListChatModel(responses=[AIMessage(content="ok")]),
+            "test",
+            "test",
+        )
         with patch.object(
             WorkflowAgentRunnerBuilder, "create_model", return_value=mock_model
+        ), patch.object(
+            WorkflowAgentRunnerBuilder, "build_plugins", return_value=mock_plugins
+        ), patch.object(
+            WorkflowAgentRunnerBuilder,
+            "query_knowledge_by_workflow",
+            return_value=([], ""),
         ):
-            with patch.object(
-                WorkflowAgentRunnerBuilder, "build_plugins", return_value=mock_plugins
-            ):
-                with patch.object(
-                    WorkflowAgentRunnerBuilder,
-                    "query_knowledge_by_workflow",
-                    return_value=([], ""),
-                ):
-                    with patch.object(
-                        WorkflowAgentRunnerBuilder,
-                        "build_chat_runner",
-                        return_value=mock_chat_runner,
-                    ):
-                        with patch.object(
-                            WorkflowAgentRunnerBuilder,
-                            "build_process_runner",
-                            return_value=mock_process_runner,
-                        ):
-                            with patch.object(
-                                WorkflowAgentRunnerBuilder,
-                                "build_cot_runner",
-                                return_value=mock_cot_runner,
-                            ):
-                                runner = await builder.build()
-
-                                assert isinstance(runner, WorkflowAgentRunner)
-                                assert runner.chat_runner == mock_chat_runner
-                                assert runner.cot_runner == mock_cot_runner
+            runner = await builder.build()
+        assert isinstance(runner, WorkflowAgentRunner)
+        assert isinstance(runner.engine, DeepAgentsRunner)
+        assert runner.engine.model_handle == mock_model
 
     @pytest.mark.asyncio
-    async def test_build_passes_skills_to_plugin_builder(
+    async def test_build_passes_skills_to_native_engine(
         self, builder: WorkflowAgentRunnerBuilder
     ) -> None:
-        """Test passing selected skills into plugin builder"""
+        """Test passing selected skills to the native runner"""
         builder.inputs.plugin.skills = [
             CustomCompletionPluginSkillInputs(
                 skill_id="skill-1",
@@ -184,56 +152,34 @@ class TestWorkflowAgentRunnerBuilder:
 
         mock_model = MagicMock()
         mock_plugins: list[BasePlugin] = []
-        from agent.engine.nodes.chat.chat_runner import ChatRunner
-        from agent.engine.nodes.cot.cot_runner import CotRunner
+        from langchain_core.language_models.fake_chat_models import (
+            FakeMessagesListChatModel,
+        )
+        from langchain_core.messages import AIMessage
 
-        mock_chat_runner = MagicMock(spec=ChatRunner)
-        mock_process_runner = MagicMock()
-        mock_cot_runner = MagicMock(spec=CotRunner)
+        from agent.domain.models.providers import ModelHandle
 
+        mock_model = ModelHandle(
+            FakeMessagesListChatModel(responses=[AIMessage(content="ok")]),
+            "test",
+            "test",
+        )
         with patch.object(
             WorkflowAgentRunnerBuilder, "create_model", return_value=mock_model
+        ), patch.object(
+            WorkflowAgentRunnerBuilder,
+            "build_plugins",
+            AsyncMock(return_value=mock_plugins),
+        ), patch.object(
+            WorkflowAgentRunnerBuilder,
+            "query_knowledge_by_workflow",
+            return_value=([], ""),
         ):
-            with patch.object(
-                WorkflowAgentRunnerBuilder,
-                "build_plugins",
-                AsyncMock(return_value=mock_plugins),
-            ) as mock_build_plugins:
-                with patch.object(
-                    WorkflowAgentRunnerBuilder,
-                    "query_knowledge_by_workflow",
-                    return_value=([], ""),
-                ):
-                    with patch.object(
-                        WorkflowAgentRunnerBuilder,
-                        "build_chat_runner",
-                        return_value=mock_chat_runner,
-                    ):
-                        with patch.object(
-                            WorkflowAgentRunnerBuilder,
-                            "build_process_runner",
-                            return_value=mock_process_runner,
-                        ):
-                            with patch.object(
-                                WorkflowAgentRunnerBuilder,
-                                "build_cot_runner",
-                                return_value=mock_cot_runner,
-                            ):
-                                await builder.build()
+            runner = await builder.build()
 
-        assert mock_build_plugins.await_count == 1
-        build_plugins_args = mock_build_plugins.await_args
-        assert build_plugins_args is not None
-        assert build_plugins_args.kwargs["skills"] == [
-            {
-                "skill_id": "skill-1",
-                "name": "ui-ux-pro-max",
-                "description": "Design reference skill",
-                "download_url": "https://example.com/skill.md",
-                "resources": [],
-                "sandbox": {},
-            }
-        ]
+        assert runner.engine.skills == builder.inputs.plugin.skills
+        assert runner.engine.plugins == []
+        assert runner.engine.sandbox_config is None
 
     @pytest.mark.asyncio
     async def test_query_knowledge_by_workflow_empty(
@@ -261,6 +207,7 @@ class TestWorkflowAgentRunnerBuilder:
         )
 
         mock_result = {
+            "code": 0,
             "data": {
                 "results": [
                     {
@@ -270,7 +217,7 @@ class TestWorkflowAgentRunnerBuilder:
                         "references": {},
                     }
                 ]
-            }
+            },
         }
 
         with patch.object(
@@ -297,8 +244,10 @@ class TestWorkflowAgentRunnerBuilder:
             repo_type=1,
         )
 
-        tasks = builder._create_knowledge_tasks([knowledge_input], span)
-        assert len(tasks) == 0
+        from agent.exceptions.plugin_exc import PluginExc
+
+        with pytest.raises(PluginExc):
+            builder._create_knowledge_tasks([knowledge_input], span)
 
     def test_create_knowledge_tasks_with_repo_ids(
         self, builder: WorkflowAgentRunnerBuilder, span: Span
@@ -316,6 +265,8 @@ class TestWorkflowAgentRunnerBuilder:
 
         tasks = builder._create_knowledge_tasks([knowledge_input], span)
         assert len(tasks) == 1
+        for task in tasks:
+            task.close()
 
     def test_process_knowledge_results(
         self, builder: WorkflowAgentRunnerBuilder
@@ -323,6 +274,7 @@ class TestWorkflowAgentRunnerBuilder:
         """Test processing knowledge query results"""
         results = [
             {
+                "code": 0,
                 "data": {
                     "results": [
                         {
@@ -338,7 +290,7 @@ class TestWorkflowAgentRunnerBuilder:
                             "references": {},
                         },
                     ]
-                }
+                },
             }
         ]
 
@@ -407,7 +359,7 @@ class TestWorkflowAgentRunnerBuilder:
             rag_type="AIUI-RAG2",
         )
 
-        mock_result: dict[str, Any] = {"data": {"results": []}}
+        mock_result: dict[str, Any] = {"code": 0, "data": {"results": []}}
 
         with patch(
             "agent.service.builder.workflow_agent_builder.KnowledgePluginFactory"
@@ -450,3 +402,72 @@ class TestKnowledgeQueryParams:
         assert params.top_k == 3
         assert params.score_threshold == 0.3
         assert params.rag_type == "AIUI-RAG2"
+
+
+def test_standalone_sandbox_context_uses_console_scope_and_selected_provider() -> None:
+    from agent.api.schemas.base_inputs import MetaDataInputs
+
+    inputs = CustomCompletionInputs(
+        uid="owner",
+        messages=[LLMMessage(role="user", content="hi")],
+        model_config=CustomCompletionModelConfigInputs(
+            domain="m", api="https://example.com", api_key="key"
+        ),
+        max_loop_count=1,
+        sandbox=AgentSandboxInputs(enabled=True, provider="test-provider"),
+        meta_data=MetaDataInputs(agent_id="42", space_id=5, session_id="s", run_id="r"),
+    )
+    builder = WorkflowAgentRunnerBuilder(
+        app_id="test", uid="owner", span=Span(app_id="test", uid="owner"), inputs=inputs
+    )
+    config = builder._sandbox_config()
+    assert config is not None
+    assert config.provider == "test-provider"
+    assert config.uid == "owner" and config.space_id == "5"
+    assert config.agent_id == "42" and config.session_id == "s"
+    assert config.workflow_id == ""
+
+
+def test_public_workflow_sandbox_keeps_config_owner_and_upload_caller_separate() -> (
+    None
+):
+    from agent.api.schemas.base_inputs import MetaDataInputs
+    from agent.service.plugin.skill_sandbox import _runtime_config_query
+
+    inputs = CustomCompletionInputs(
+        uid="caller",
+        messages=[LLMMessage(role="user", content="hi")],
+        model_config=CustomCompletionModelConfigInputs(
+            domain="m", api="https://example.com", api_key="key"
+        ),
+        max_loop_count=1,
+        sandbox=AgentSandboxInputs(enabled=True),
+        meta_data=MetaDataInputs(
+            execution_uid="owner",
+            workflow_id="flow",
+            agent_id="42",
+            space_id=5,
+            run_id="run",
+            node_id="agent::one",
+            console_context={"run_id": "run", "root_id": "root"},
+        ),
+    )
+    builder = WorkflowAgentRunnerBuilder(
+        app_id="test",
+        uid="caller",
+        span=Span(app_id="test", uid="caller"),
+        inputs=inputs,
+    )
+    config = builder._sandbox_config()
+    assert config is not None
+    assert config.uid == "owner" and config.artifact_uid == "caller"
+    assert config.console and config.root_id == "root" and config.run_id == "run"
+    assert _runtime_config_query(config) == {
+        "uid": "owner",
+        "flowId": "flow",
+        "agentId": "42",
+        "spaceId": "5",
+    }
+    inputs.meta_data.console_context.pop("root_id")
+    with pytest.raises(ValueError, match="incomplete"):
+        builder._sandbox_config()

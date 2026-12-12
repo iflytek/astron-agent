@@ -14,7 +14,7 @@ from workflow.engine.entities.node_entities import NodeType
 from workflow.engine.entities.node_running_status import NodeRunningStatus
 from workflow.engine.entities.retry_config import RetryConfig
 from workflow.engine.entities.variable_pool import VariablePool
-from workflow.engine.entities.workflow_dsl import InputItem, Node, OutputItem
+from workflow.engine.entities.workflow_dsl import InputItem, Node, NodeRef, OutputItem
 from workflow.engine.nodes.base_node import BaseNode
 from workflow.engine.nodes.entities.node_run_result import (
     NodeRunResult,
@@ -26,6 +26,7 @@ from workflow.extensions.otlp.log_trace.node_log import NodeLog
 from workflow.extensions.otlp.log_trace.workflow_log import WorkflowLog
 from workflow.extensions.otlp.trace.span import Span
 from workflow.service.history_service import add_history
+from workflow.utils.trace_sanitization import redact_private_workflow_upload_urls
 
 _TOOL_NODE_TYPES = {
     NodeType.CODE.value,
@@ -49,6 +50,25 @@ _CHAIN_NODE_TYPES = {
     NodeType.PARAMETER_EXTRACTOR.value,
     NodeType.QUESTION_ANSWER.value,
 }
+
+
+def _model_input_file_type(item: InputItem) -> str:
+    """Recover the media type lost when older canvases bound a file as an object."""
+    if item.name in ("SYSTEM_AUDIO", "SYSTEM_IMAGE"):
+        return "audio" if item.name == "SYSTEM_AUDIO" else "image"
+    if item.fileType in ("image", "audio", "video"):
+        return item.fileType
+    ref = item.input_schema.value
+    if (
+        ref.type == "ref"
+        and isinstance(ref.content, NodeRef)
+        and ref.content.name == "file"
+    ):
+        producer = ref.content.nodeId.partition("::")[0]
+        return {"image-generation": "image", "speech-generation": "audio"}.get(
+            producer, item.fileType
+        )
+    return item.fileType
 
 
 def _langfuse_node_type(node_type: str) -> str:
@@ -248,7 +268,12 @@ class NodeExecutionTemplate:
                 parameters = self._build_execution_parameters(span_context, **kwargs)
                 # Execute node logic
                 await span_context.add_info_events_async(
-                    {"config": str(self.node.node_instance)}
+                    {
+                        "config": json.dumps(
+                            NodeLog.safe_config(self.node.node_instance),
+                            ensure_ascii=False,
+                        )
+                    }
                 )
                 result = await self.node.node_instance.async_execute(**parameters)
                 span_context.set_attributes(_node_result_attributes(result))
@@ -519,7 +544,11 @@ class NodeExecutionTemplate:
         res_wb = result.dict()
         res_wb.update({"status": "succeed"})
         await span_context.add_info_events_async(
-            {"node_result": json.dumps(res_wb, ensure_ascii=False)}
+            {
+                "node_result": redact_private_workflow_upload_urls(
+                    json.dumps(res_wb, ensure_ascii=False)
+                )
+            }
         )
 
     async def _handle_node_end_callback(
@@ -679,19 +708,15 @@ class SparkFlowEngineNode(BaseModel):
         """
         # Process input data
         for key, value in result.inputs.items():
-            if isinstance(value, (list, dict)):
-                value = f"{value}"
-            else:
-                value = str(value)
-            self.node_log.append_input_data(key, value)
+            self.node_log.append_input_data(
+                key, redact_private_workflow_upload_urls(str(value))
+            )
 
         # Process output data
         for key, value in result.outputs.items():
-            if isinstance(value, (list, dict)):
-                value = f"{value}"
-            else:
-                value = str(value)
-            self.node_log.append_output_data(key, value)
+            self.node_log.append_output_data(
+                key, redact_private_workflow_upload_urls(str(value))
+            )
 
         # Record token consumption
         if result.token_cost:
@@ -699,12 +724,14 @@ class SparkFlowEngineNode(BaseModel):
 
         # Record LLM output
         if self.node_id.split(":")[0] in self.llm_nodes:
-            self.node_log.llm_output = result.raw_output
+            self.node_log.llm_output = redact_private_workflow_upload_urls(
+                result.raw_output
+            )
 
         try:
-            self.node_log.append_config_data(self.node_instance.__dict__)
+            self.node_log.append_config_data(self.node_instance)
         except Exception as err:
-            logger.error(f"Failed to append config data: {err}")
+            logger.error("Failed to append config data: {}", type(err).__name__)
 
         self.node_log.set_end()
 
@@ -1067,13 +1094,16 @@ class NodeFactory:
         else:
             input_keys = [node_input.name for node_input in inputs]
 
-        # Build input_to_filetype_map from input definitions
+        model_node = node.get_node_type() in {NodeType.LLM.value, NodeType.AGENT.value}
         input_to_filetype_map = {}
         for node_input in inputs:
-            input_name = node_input.name
-            file_type = node_input.fileType
-            if file_type:  # Only add to map if fileType is not empty
-                input_to_filetype_map[input_name] = file_type
+            kind = (
+                _model_input_file_type(node_input)
+                if model_node
+                else node_input.fileType
+            )
+            if kind:
+                input_to_filetype_map[node_input.name] = kind
 
         return node_class(
             node_id=node.id,

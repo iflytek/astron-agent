@@ -20,3 +20,212 @@
     }
   }
 }
+
+.workflow-debugger {
+  color: #18243d;
+  background: #fff;
+  padding: 0 0 12px;
+  .workflow-debugger-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 16px 20px 12px;
+    flex-shrink: 0;
+  }
+  .debugger-chat-content {
+    min-height: 120px;
+  }
+  .workflow-chat-empty {
+    margin: auto 0;
+    padding: 30px 0;
+    color: #607089;
+    strong {
+      display: block;
+      color: #18243d;
+      font-weight: 600;
+    }
+    p {
+      max-width: 32ch;
+      margin: 8px auto 0;
+      line-height: 1.7;
+    }
+  }
+  .workflow-chat-ask {
+    display: flex;
+    flex-direction: row-reverse;
+    align-items: flex-start;
+    gap: 10px;
+    padding-left: 36px;
+    > div:first-child {
+      display: none;
+    }
+    > div:last-child {
+      max-width: 100%;
+    }
+  }
+  .workflow-chat-ask-bubble {
+    background: #eaf2fc;
+    color: #18243d;
+    border-radius: 14px 14px 4px 14px;
+    padding: 12px 14px;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .workflow-chat-input-media-group {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+  .workflow-chat-input-text-group {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    min-width: 0;
+  }
+  .workflow-chat-input-pill {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.78);
+    color: #36507a;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 18px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .workflow-chat-user-content {
+    width: 100%;
+    min-width: 0;
+    font-size: 14px;
+    line-height: 22px;
+    color: #18243d;
+    p {
+      margin: 0;
+    }
+  }
+  .workflow-chat-reply {
+    min-width: 0;
+    > div:first-child > div:last-child {
+      flex: 1;
+      min-width: 0;
+    }
+    .workflow-chat-reply-bubble {
+      background: transparent;
+      padding: 4px 0;
+    }
+    .markdown {
+      overflow-wrap: anywhere;
+    }
+  }
+  .workflow-chat-generating {
+    display: flex;
+    align-items: center;
+    min-height: 28px;
+    color: #8aa0bb;
+    font-size: 18px;
+  }
+  .workflow-chat-status {
+    margin: 0 0 6px 40px;
+    color: #607089;
+    font-size: 12px;
+    &.is-failed,
+    &.is-interrupted {
+      color: #b42318;
+    }
+    &.is-paused {
+      color: #945600;
+    }
+  }
+  .workflow-debugger-composer {
+    padding-top: 12px;
+    border-top: 1px solid #edf1f8;
+    flex-shrink: 0;
+  }
+  .workflow-debugger-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 0 20px;
+  }
+  .workflow-debugger-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .workflow-debugger-field-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .workflow-debugger-field-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #18243d;
+    line-height: 18px;
+  }
+  .workflow-debugger-field-type {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: #f1f5fc;
+    color: #52688c;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 16px;
+  }
+  .user-chat-input {
+    border-radius: 12px;
+    color: #18243d;
+    border-color: #dfe6f1;
+    background: #f8fafc;
+    box-shadow: none;
+    &:hover,
+    &:focus {
+      border-color: #8494aa;
+      box-shadow: none;
+      outline: none;
+    }
+    &:focus-visible {
+      outline: 2px solid #b8c7dc;
+      outline-offset: 2px;
+    }
+  }
+  .workflow-debugger-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    padding: 10px 20px 0;
+    flex-shrink: 0;
+    .ant-btn {
+      height: 34px;
+    }
+  }
+  .ant-btn {
+    box-shadow: none;
+  }
+  @media (max-width: 600px) {
+    .workflow-debugger-header {
+      padding: 12px;
+    }
+    .workflow-debugger-footer {
+      justify-content: flex-end;
+      padding-inline: 12px;
+    }
+    .workflow-chat-ask {
+      padding-left: 12px;
+    }
+  }
+}

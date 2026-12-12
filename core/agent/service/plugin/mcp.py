@@ -6,10 +6,10 @@ from typing import Any, cast
 
 import aiohttp
 from common.otlp.trace.span import Span
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 from agent.exceptions.plugin_exc import GetMcpPluginExc, RunMcpPluginExc
-from agent.service.plugin.base import BasePlugin, PluginResponse
+from agent.service.plugin.base import BasePlugin, PluginResponse, link_headers
 
 
 class McpPlugin(BasePlugin):
@@ -18,6 +18,8 @@ class McpPlugin(BasePlugin):
 
 
 class McpPluginRunner(BaseModel):
+    link_grant_token: SecretStr = SecretStr("")
+
     server_id: str
     server_url: str
     sid: str
@@ -33,11 +35,7 @@ class McpPluginRunner(BaseModel):
                 "tool_args": action_input,
                 "sid": sp.sid,
             }
-            sp.add_info_events(
-                attributes={
-                    "mcp-plugin-run-inputs": json.dumps(data, ensure_ascii=False)
-                }
-            )
+            sp.add_info_events({"server_id": self.server_id, "tool_name": self.name})
             try:
                 run_url = os.getenv("RUN_MCP_PLUGIN_URL")
                 if not run_url:
@@ -49,19 +47,17 @@ class McpPluginRunner(BaseModel):
                     async with session.post(
                         run_url,
                         json=data,
-                        headers={"Content-Type": "application/json"},
+                        headers={
+                            "Content-Type": "application/json",
+                            **link_headers(self.link_grant_token),
+                        },
+                        allow_redirects=False,
                         timeout=timeout,
                     ) as response:
                         response.raise_for_status()
                         if response.status == 200:
                             resp = await response.json()
-                            sp.add_info_events(
-                                attributes={
-                                    "mcp-plugin-run-outputs": json.dumps(
-                                        resp, ensure_ascii=False
-                                    )
-                                }
-                            )
+                            sp.add_info_events({"mcp-response-received": True})
                         else:
                             sp.add_info_events(
                                 attributes={
@@ -71,9 +67,11 @@ class McpPluginRunner(BaseModel):
                                 }
                             )
                             raise RunMcpPluginExc
-            except asyncio.TimeoutError as e:
-                raise RunMcpPluginExc from e
+            except (asyncio.TimeoutError, aiohttp.ClientError, ValueError):
+                raise RunMcpPluginExc from None
 
+            if resp.get("code") != 0 or resp.get("data", {}).get("isError") is True:
+                raise RunMcpPluginExc("MCP tool execution failed")
             end_time = int(round(time.time() * 1000))
             plugin_response = PluginResponse(
                 code=resp.get("code", ""),
@@ -88,48 +86,45 @@ class McpPluginRunner(BaseModel):
 
 
 class McpPluginFactory(BaseModel):
+    link_grant_token: SecretStr = SecretStr("")
+
     app_id: str
     mcp_server_ids: list
     mcp_server_urls: list
 
     async def gen(self, span: Span) -> list[McpPlugin]:
-        return await self.build_tools(span)
+        try:
+            return await self.build_tools(span)
+        except Exception:
+            raise GetMcpPluginExc() from None
 
     async def build_tools(self, span: Span) -> list[McpPlugin]:
         mcp_plugins: list[McpPlugin] = []
         servers_list = await self.query_servers(span)
+        expected = len(set(self.mcp_server_ids)) + len(set(self.mcp_server_urls))
+        if len(servers_list) < expected:
+            raise GetMcpPluginExc()
         for server in servers_list:
             server_status = server.get("server_status")
-            server_id = server.get("server_id", "")
-            server_url = server.get("server_url", "")
-            server_message = server.get("server_message", "")
+            server_id = server.get("server_id") or ""
+            server_url = server.get("server_url") or ""
 
-            # Skip failed servers with warning log, don't break entire plugin building
             if server_status != 0:
-                span.add_info_events(
-                    attributes={
-                        "mcp-server-error": json.dumps(
-                            {
-                                "server_id": server_id,
-                                "server_url": server_url,
-                                "status": server_status,
-                                "message": server_message,
-                            },
-                            ensure_ascii=False,
-                        )
-                    }
-                )
-                continue
+                # Missing configured tools must fail the run, not change its abilities.
+                raise GetMcpPluginExc
 
-            for tool in server.get("tools", []):
+            if not isinstance(server.get("tools"), list) or not server["tools"]:
+                raise GetMcpPluginExc()
+            for tool in server["tools"]:
                 mcp_plugin = McpPlugin(
                     server_id=server_id,
                     server_url=server_url,
                     name=tool.get("name", ""),
-                    description=tool.get("description", ""),
+                    description=tool.get("description") or "",
                     schema_template=await self.convert_tool(tool),
                     typ="mcp",
                     run=McpPluginRunner(
+                        link_grant_token=self.link_grant_token,
                         server_id=server_id,
                         server_url=server_url,
                         sid="",
@@ -147,8 +142,9 @@ class McpPluginFactory(BaseModel):
                 "mcp_server_urls": self.mcp_server_urls,
             }
             sp.add_info_events(
-                attributes={
-                    "mcp-query-servers-inputs": json.dumps(data, ensure_ascii=False)
+                {
+                    "mcp-server-count": len(self.mcp_server_ids)
+                    + len(self.mcp_server_urls)
                 }
             )
             try:
@@ -160,18 +156,14 @@ class McpPluginFactory(BaseModel):
                     async with session.post(
                         list_url,
                         json=data,
+                        headers=link_headers(self.link_grant_token),
+                        allow_redirects=False,
                         timeout=timeout,
                     ) as response:
                         response.raise_for_status()
                         if response.status == 200:
                             resp = await response.json()
-                            sp.add_info_events(
-                                attributes={
-                                    "mcp-plugin-list-outputs": json.dumps(
-                                        resp, ensure_ascii=False
-                                    )
-                                }
-                            )
+                            sp.add_info_events({"mcp-list-response-received": True})
                         else:
                             sp.add_info_events(
                                 attributes={
@@ -181,8 +173,8 @@ class McpPluginFactory(BaseModel):
                                 }
                             )
                             raise GetMcpPluginExc
-            except asyncio.TimeoutError as e:
-                raise GetMcpPluginExc from e
+            except (asyncio.TimeoutError, aiohttp.ClientError, ValueError):
+                raise GetMcpPluginExc from None
 
             code = resp.get("code")
             if code != 0:
@@ -200,9 +192,7 @@ class McpPluginFactory(BaseModel):
     async def convert_tool(tool: dict) -> str:
         property_template = json.dumps(
             {
-                "type": "object",
-                "properties": tool.get("inputSchema", {}).get("properties", {}),
-                "required": tool.get("inputSchema", {}).get("required", []),
+                **(tool.get("inputSchema") or {"type": "object", "properties": {}}),
             },
             ensure_ascii=False,
         )

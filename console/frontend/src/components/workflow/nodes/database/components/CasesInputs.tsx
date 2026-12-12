@@ -30,6 +30,7 @@ import {
 } from '@/components/workflow/ui';
 import useFlowsManager from '@/components/workflow/store/use-flows-manager';
 import { useNodeCommon } from '@/components/workflow/hooks/use-node-common';
+import { ValidationField } from '@/components/workflow/nodes/components/validation-indicator';
 
 import inputAddIcon from '@/assets/imgs/workflow/input-add-icon.png';
 import remove from '@/assets/imgs/workflow/input-remove-icon.png';
@@ -187,23 +188,27 @@ const ConditionRow = ({
       <div className="flex flex-col mt-2.5 overflow-hidden">
         <div className="flex-1 flex items-center text-desc gap-2.5">
           <div className="w-1/4">
-            <FlowSelect
-              value={condition.fieldName ?? undefined}
-              onChange={value => handleFieldChange(value, condition)}
-              options={getFieldOptions(condition.selectCondition)}
-              onBlur={() => checkNode(id)}
-            />
+            <ValidationField error={condition.fieldErrMsg} hasArrow>
+              <FlowSelect
+                value={condition.fieldName ?? undefined}
+                onChange={value => handleFieldChange(value, condition)}
+                options={getFieldOptions(condition.selectCondition)}
+                onBlur={() => checkNode(id)}
+              />
+            </ValidationField>
           </div>
           <div className="flex-1">
-            <FlowSelect
-              value={condition.selectCondition ?? undefined}
-              onChange={value => handleConditionChange(value, condition)}
-              options={getConditionOptions(condition.fieldType)}
-              onBlur={() => {
-                checkNode(id);
-              }}
-              virtual={false}
-            />
+            <ValidationField error={condition.compareOperatorErrMsg} hasArrow>
+              <FlowSelect
+                value={condition.selectCondition ?? undefined}
+                onChange={value => handleConditionChange(value, condition)}
+                options={getConditionOptions(condition.fieldType)}
+                onBlur={() => {
+                  checkNode(id);
+                }}
+                virtual={false}
+              />
+            </ValidationField>
           </div>
           <div className="flex-1">
             <FlowSelect
@@ -236,71 +241,76 @@ const ConditionRow = ({
             />
           </div>
           <div className="w-1/4">
-            {selectedInput?.schema.value.type === 'literal' ? (
-              ['in', 'not in'].includes(condition.selectCondition ?? '') ? (
-                <label
-                  onClick={() => handleNotInClick(condition)}
-                  className="cursor-pointer"
-                >
-                  <Input
-                    value={getTextArray(condition)}
-                    style={{ pointerEvents: 'none' }}
-                    placeholder={t('workflow.nodes.databaseNode.pleaseEnter')}
-                    className="!border-[#e4eaff] h-[30px] !bg-[#fff]"
-                    disabled
+            <ValidationField
+              error={selectedInput?.schema.value.contentErrMsg}
+              hasArrow={selectedInput?.schema.value.type !== 'literal'}
+            >
+              {selectedInput?.schema.value.type === 'literal' ? (
+                ['in', 'not in'].includes(condition.selectCondition ?? '') ? (
+                  <label
+                    onClick={() => handleNotInClick(condition)}
+                    className="cursor-pointer"
+                  >
+                    <Input
+                      value={getTextArray(condition)}
+                      style={{ pointerEvents: 'none' }}
+                      placeholder={t('workflow.nodes.databaseNode.pleaseEnter')}
+                      className="!border-[#e4eaff] h-[30px] !bg-[#fff]"
+                      disabled
+                    />
+                  </label>
+                ) : (
+                  <FlowNodeInput
+                    nodeId={id}
+                    key={condition.selectCondition}
+                    disabled={['not null', 'null'].includes(
+                      condition.selectCondition ?? ''
+                    )}
+                    value={
+                      typeof selectedInput?.schema.value.content === 'string'
+                        ? selectedInput.schema.value.content
+                        : ''
+                    }
+                    onChange={value =>
+                      handleChangeInputParam(
+                        varIndex,
+                        (data, value) => {
+                          data.schema.value.content = value;
+                        },
+                        value
+                      )
+                    }
                   />
-                </label>
+                )
               ) : (
-                <FlowNodeInput
-                  nodeId={id}
-                  key={condition.selectCondition}
-                  disabled={['not null', 'null'].includes(
-                    condition.selectCondition ?? ''
-                  )}
+                <FlowCascader
                   value={
-                    typeof selectedInput?.schema.value.content === 'string'
-                      ? selectedInput.schema.value.content
-                      : ''
+                    reference?.nodeId
+                      ? [reference.nodeId, reference.name].filter(isPresent)
+                      : []
                   }
-                  onChange={value =>
+                  options={references}
+                  handleTreeSelect={node => {
                     handleChangeInputParam(
                       varIndex,
                       (data, value) => {
-                        data.schema.value.content = value;
+                        data.schema.value.content = value.content;
+                        // data.schema.type = value.type;
                       },
-                      value
-                    )
-                  }
+                      {
+                        content: {
+                          id: node.id,
+                          nodeId: node.originId,
+                          name: node.value,
+                        },
+                        type: node.type,
+                      }
+                    );
+                  }}
+                  onBlur={() => checkNode(id)}
                 />
-              )
-            ) : (
-              <FlowCascader
-                value={
-                  reference?.nodeId
-                    ? [reference.nodeId, reference.name].filter(isPresent)
-                    : []
-                }
-                options={references}
-                handleTreeSelect={node => {
-                  handleChangeInputParam(
-                    varIndex,
-                    (data, value) => {
-                      data.schema.value.content = value.content;
-                      // data.schema.type = value.type;
-                    },
-                    {
-                      content: {
-                        id: node.id,
-                        nodeId: node.originId,
-                        name: node.value,
-                      },
-                      type: node.type,
-                    }
-                  );
-                }}
-                onBlur={() => checkNode(id)}
-              />
-            )}
+              )}
+            </ValidationField>
           </div>
           {(item?.conditions?.length > 1 || mode === 3) && (
             <img
@@ -309,19 +319,6 @@ const ConditionRow = ({
               alt=""
               onClick={() => handleRemoveLine(condition)}
             />
-          )}
-        </div>
-        <div className="flex-1 flex items-center gap-2.5 text-xs overflow-hidden text-[#F74E43]">
-          <div className="flex flex-col w-1/4">{condition.fieldErrMsg}</div>
-          <div className="flex flex-col flex-1">
-            {condition.compareOperatorErrMsg}
-          </div>
-          <div className="flex flex-col flex-1"></div>
-          <div className="flex flex-col w-1/4">
-            {selectedInput?.schema.value.contentErrMsg}
-          </div>
-          {(item?.conditions?.length > 1 || mode === 3) && (
-            <span className="flex-shrink-0 w-4"></span>
           )}
         </div>
       </div>

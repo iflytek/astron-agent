@@ -1,3 +1,4 @@
+import { WorkflowNodeIcon } from '@/components/workflow/nodes/node-icon';
 import React, { useMemo, useCallback, memo } from 'react';
 import { Drawer, Form, Button } from 'antd';
 import { cloneDeep } from 'lodash';
@@ -192,6 +193,7 @@ const useSingleNodeDebugging = (
       if (Array.isArray(input.default) && multiple) {
         input.default.push({
           id: fileId,
+          localFile: file,
           name: file.name,
           size: file.size,
           loading: true,
@@ -200,6 +202,7 @@ const useSingleNodeDebugging = (
         input.default = [
           {
             id: fileId,
+            localFile: file,
             name: file.name,
             size: file.size,
             loading: true,
@@ -290,10 +293,10 @@ function SingleNodeDebugging({
         </div>
         <div className="flex-1 mt-4">
           <div className="flex items-center gap-3">
-            <img
-              src={String(currentNode?.data?.icon || '')}
+            <WorkflowNodeIcon
+              nodeType={id.split('::')[0] || ''}
+              src={currentNode?.data?.icon}
               className="w-5 h-5"
-              alt=""
             />
             <span className="text-base font-medium">
               {String(currentNode?.data?.label || '')}节点
@@ -312,6 +315,7 @@ function SingleNodeDebugging({
                   </div>
                 </div>
                 {renderParamInput(params, index, {
+                  nodeId: id,
                   handleChangeParam,
                   uploadComplete,
                   handleFileUpload,

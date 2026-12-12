@@ -12,6 +12,7 @@ from workflow.engine.entities.chains import Chains
 from workflow.engine.entities.node_entities import NodeType
 from workflow.engine.entities.node_running_status import NodeRunningStatus
 from workflow.engine.entities.variable_pool import (
+    ParamKey,
     VariablePool,
     schema_type_default_value,
 )
@@ -418,6 +419,12 @@ class LoopNode(BaseNode):
         span: Span,
     ) -> NodeRunResult:
         new_variable_pool = copy.deepcopy(variable_pool)
+        parent = variable_pool.system_params.get(
+            ParamKey.GenerationBranch, default="root"
+        )
+        new_variable_pool.system_params.set(
+            ParamKey.GenerationBranch, f"{parent}/{loop_index}"
+        )
         loop_chains = copy.deepcopy(source_loop_chains)
 
         loop_one_engine.engine_ctx.variable_pool = new_variable_pool
