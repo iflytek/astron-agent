@@ -3,6 +3,7 @@
 import io
 import json
 import re
+from contextlib import closing
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from itertools import count
@@ -429,23 +430,25 @@ def import_xlsx(file):
     if file is None or file.size > 20 * 1024 * 1024 or not file.name.lower().endswith(".xlsx"):
         raise ValidationError("请选择不超过20MB的xlsx文件")
     try:
-        workbook = load_workbook(file, read_only=True, data_only=True)
-        rows = workbook.active.iter_rows(values_only=True)
-        names = next(rows)
-        result = []
-        for values in rows:
-            if len(result) >= 1000:
-                raise ValidationError("每次最多导入1000行")
-            if any(v is not None for v in values):
-                result.append(
-                    {
-                        str(name): value
-                        for name, value in zip(names, values, strict=False)
-                        if name is not None
-                    }
-                )
-        workbook.close()
-        return result
+        with closing(load_workbook(file, read_only=True, data_only=True)) as workbook:
+            rows = workbook.active.iter_rows(values_only=True)
+            names = [str(name) if name is not None else None for name in next(rows)]
+            headers = [name for name in names if name is not None]
+            if len(headers) != len(set(headers)):
+                raise ValidationError("工作表表头重复，请使用不同的列名")
+            result = []
+            for values in rows:
+                if len(result) >= 1000:
+                    raise ValidationError("每次最多导入1000行")
+                if any(v is not None for v in values):
+                    result.append(
+                        {
+                            name: value
+                            for name, value in zip(names, values, strict=False)
+                            if name is not None
+                        }
+                    )
+            return result
     except (ValueError, KeyError, StopIteration):
         raise ValidationError("无法读取工作表") from None
 
