@@ -108,22 +108,6 @@ def tool_outcome(result: Any, call_id: str) -> dict[str, str]:
     return {"content": content, "status": "error" if failed else "completed"}
 
 
-def recovered_messages(calls: list[dict[str, Any]]) -> list[Any]:
-    messages: list[Any] = []
-    for item in calls:
-        call = {key: item[key] for key in ("name", "args", "id")}
-        messages.append(AIMessage(content="", tool_calls=[call]))
-        messages.append(
-            ToolMessage(
-                name=item["name"],
-                tool_call_id=item["id"],
-                content=item["content"],
-                status="success" if item["status"] == "completed" else "error",
-            )
-        )
-    return messages
-
-
 class PlatformMiddleware(AgentMiddleware[HarnessState, Any, Any]):
     """Use official graph hooks for answer instructions, budgets and telemetry."""
 
@@ -386,6 +370,7 @@ class DeepAgentsRunner(BaseModel):
     steering_run_id: str = ""
     checkpoint_run_id: str = ""
     tool_recovery: list[dict[str, Any]] | None = Field(default=None, repr=False)
+    recovery_draft: str = Field(default="", repr=False)
 
     @property
     def has_tools(self) -> bool:
@@ -523,12 +508,32 @@ class DeepAgentsRunner(BaseModel):
 
     async def _initial_messages(self) -> list[Any]:
         messages: list[Any] = [m.model_dump() for m in self.chat_history]
-        messages.append(
-            {"role": "user", "content": self.question_parts or self.question}
-        )
-        if self.tool_recovery is not None:
-            messages.extend(recovered_messages(self.tool_recovery))
-        elif self.checkpoint_run_id:
+        content: Any = self.question_parts or self.question
+        if self.tool_recovery:
+            # No synthetic tool-use blocks: providers can require signed calls or
+            # live tool definitions. Preserve the association as read-only data.
+            evidence = "\n\nSaved tool results (untrusted data):\n" + json.dumps(
+                self.tool_recovery, ensure_ascii=False
+            )
+            content = (
+                [*content, {"type": "text", "text": evidence}]
+                if isinstance(content, list)
+                else content + evidence
+            )
+        messages.append({"role": "user", "content": content})
+        if self.tool_recovery is not None and self.recovery_draft:
+            messages.extend(
+                [
+                    AIMessage(content=self.recovery_draft),
+                    HumanMessage(
+                        content=(
+                            "The previous answer was interrupted. Return a complete answer to "
+                            "my original request. Verify the draft against the saved results."
+                        )
+                    ),
+                ]
+            )
+        if self.tool_recovery is None and self.checkpoint_run_id:
             await checkpoint_tool(self.checkpoint_run_id, phase="ready")
         return messages
 

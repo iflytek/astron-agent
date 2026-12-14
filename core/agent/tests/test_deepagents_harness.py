@@ -161,17 +161,55 @@ async def test_durable_tool_result_reaches_recovered_model_once(
     assert entries[1]["id"] == entries[3]["id"] == "call-1"
     assert entries[3]["status"] == "completed"
     saved = {**entries[1], **entries[3]}
-    recovered, model = engine([answer()], [plugin(run=execute)], tool_recovery=[saved])
+    recovered, model = engine(
+        [answer()],
+        [plugin(run=execute)],
+        tool_recovery=[saved],
+        recovery_draft="partial answer",
+    )
     _ = [chunk async for chunk in recovered.run(span, trace)]
     messages = model.prompts[0]
-    tools = [m for m in messages if isinstance(m, ToolMessage)]
-    assert len(tools) == 1 and "saved-42" in tools[0].content
-    assert (
-        messages[messages.index(tools[0]) - 1].tool_calls[0]["id"]
-        == tools[0].tool_call_id
+    assert not any(
+        isinstance(m, ToolMessage) or getattr(m, "tool_calls", []) for m in messages
     )
+    assert messages[-3].content.startswith(recovered.question)
+    assert "call-1" in messages[-3].content and "saved-42" in messages[-3].content
+    assert messages[-2].content == "partial answer"
+    assert isinstance(messages[-1], HumanMessage)
     assert not any(model.bindings)
     assert len(entries) == 4
+
+
+def test_recovery_rejects_invalid_calls_and_scope() -> None:
+    from agent.api.schemas.base_inputs import MetaDataInputs
+
+    call_data = {
+        "id": "c",
+        "name": "search",
+        "args": {},
+        "content": "value",
+        "status": "completed",
+    }
+    data = {
+        "run_id": "r",
+        "caller": "console-chat",
+        "console_context": {"root_id": "r", "run_id": "r"},
+        "tool_checkpoint": True,
+        "tool_recovery": [call_data],
+    }
+    assert "tool_recovery" not in MetaDataInputs.model_validate(data).model_dump()
+    change: dict[str, Any]
+    for change in (
+        {"caller": "workflow-agent-node"},
+        {"tool_checkpoint": False},
+        {"run_id": "other"},
+        {"tool_recovery": [{}]},
+        {"tool_recovery": [call_data, call_data]},
+        {"tool_recovery": [{**call_data, "name": "bad name"}]},
+        {"tool_recovery": [{**call_data, "status": "running"}]},
+    ):
+        with pytest.raises(ValueError):
+            MetaDataInputs.model_validate({**data, **change})
 
 
 @pytest.mark.asyncio

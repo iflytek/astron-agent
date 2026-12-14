@@ -457,6 +457,8 @@ class SuperConversationTests(TransactionTestCase):
                     "definition__superTaskId", flat=True
                 ).aget(pk=run_id)
                 if task_id == "research":
+                    # A positive ready acknowledgement proves no tool was started.
+                    await AgentRun.objects.filter(pk=run_id).aupdate(steering={"toolCalls": []})
                     yield json.dumps({"code": "failed"})
                     yield "[DONE]"
                     return
@@ -469,6 +471,30 @@ class SuperConversationTests(TransactionTestCase):
         self.assertEqual(routed_results, [[], ["failed"], ["failed", "completed"]])
         self.assertIn("Which source", output)
         self.assertFalse(AgentSession.objects.filter(kind="dispatch", agent_id=writer.pk).exists())
+
+    def test_transport_failure_before_ready_blocks_retry(self):
+        import httpx
+
+        for failure in (httpx.ReadError("interrupted"), TimeoutError()):
+            calls = []
+
+            async def upstream(
+                payload, *, direct_completion=False, read_timeout=120, calls=calls, failure=failure
+            ):
+                if not direct_completion:
+                    calls.append(payload["meta_data"]["run_id"])
+                    raise failure
+                request = json.loads(payload["messages"][1]["content"])
+                key = "retry" if request["results"] else "first"
+                answer = self.decision("dispatch", self.assignment(self.worker.pk, key))
+                async for chunk in self.output(answer):
+                    yield chunk
+
+            with patch.object(conversations, "upstream", side_effect=upstream):
+                output = self.turn(type(failure).__name__)
+            self.assertEqual(len(calls), 1)
+            self.assertIn("outcome_unknown", output)
+            self.assertEqual(AgentRun.objects.get(pk=calls[0]).status, "failed")
 
     def test_router_cannot_retry_unknown_tool_under_new_task_id(self):
         calls = []
@@ -730,6 +756,45 @@ class SuperConversationTests(TransactionTestCase):
         self.assertEqual(self.session.agentrun_set.get().status, "cancelled")
         self.assertFalse(AgentSession.objects.filter(kind="dispatch", agent_id=writer.pk).exists())
 
+    def test_stop_and_delete_close_legacy_member_and_workflow_immediately(self):
+        from datetime import timedelta
+
+        from astron_console.workflows.runtime_models import WorkflowRun
+
+        for action in ("stop", "delete"):
+            parent = AgentRun.objects.create(session=self.session, question="run")
+            self.session.active_run_id = parent.pk
+            self.session.save()
+            member_session = AgentSession.objects.create(
+                agent_id=self.worker.pk, uid=self.user.pk, kind="dispatch"
+            )
+            child = AgentRun.objects.create(
+                session=member_session,
+                question="work",
+                definition={"superRunId": parent.pk, "superTaskId": "one"},
+            )
+            root = ExecutionContext.objects.create(
+                pk=child.pk,
+                agent_run_id=child.pk,
+                uid=self.user.pk,
+                deadline=timezone.now() + timedelta(minutes=3),
+            )
+            workflow = WorkflowRun.objects.create(
+                context_id=child.pk, workflow_id=1, uid=self.user.pk, status="running"
+            )
+            if action == "stop":
+                response = self.client.post(
+                    f"/super-agents/{self.manager.pk}/runs/{parent.pk}/stop"
+                )
+            else:
+                response = self.client.delete(
+                    f"/super-agents/{self.manager.pk}/sessions/{self.session.pk}"
+                )
+            self.assertEqual(response.status_code, 200)
+            for row in (parent, child, root, workflow):
+                row.refresh_from_db()
+                self.assertTrue(row.cancel_requested)
+
     def test_member_committed_before_router_crash_can_be_summarized_without_dispatch(self):
         from datetime import timedelta
 
@@ -742,7 +807,7 @@ class SuperConversationTests(TransactionTestCase):
             question="research",
             update_time=timezone.now() - timedelta(minutes=2),
         )
-        child = AgentRun.objects.create(
+        AgentRun.objects.create(
             session=child_session,
             status="completed",
             question="work",
@@ -752,7 +817,6 @@ class SuperConversationTests(TransactionTestCase):
         parent.definition = {
             "modelId": self.manager.model_id,
             "routingTasks": {"research": task},
-            "memberRuns": {"research": child.pk},
         }
         parent.save(update_fields=["definition"])
         self.session.active_run_id = parent.pk
@@ -775,6 +839,16 @@ class SuperConversationTests(TransactionTestCase):
             self.assertEqual(summary.await_args.args[4]["results"][0]["answer"], "receipt-1")
         self.assertEqual(AgentRun.objects.filter(session__kind="dispatch").count(), 1)
         self.assertEqual(self.session.agentrun_set.count(), 2)
+        summary_run = self.session.agentrun_set.last()
+        self.assertEqual(
+            set(summary_run.definition), {"modelId", "timeoutSeconds", "results", "note"}
+        )
+        summary_run.status = "cancelled"
+        summary_run.events = []
+        self.assertIsNotNone(super_conversations.saved_summary(summary_run))
+        self.assertEqual(list(super_conversations.finish_dispatches(summary_run, "cancelled")), [])
+        events, _ = super_conversations.history_projection(summary_run)
+        self.assertFalse(any(e["type"] in {"dispatch", "memberActivity"} for e in events))
 
     def test_wechat_execute_accepts_super_agent_frozen_publication(self):
         scope = ResourceScope(self.user.pk, None, None)

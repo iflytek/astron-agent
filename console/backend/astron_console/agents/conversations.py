@@ -138,9 +138,13 @@ def session_item(request, agent_id, session_id):
     row = AgentSession.objects.select_for_update().get(pk=row.pk)
     if request.method == "DELETE":
         if row.active_run_id:
-            AgentRun.objects.filter(pk=row.active_run_id, status="running").update(
+            from astron_console.workflows.execution_context import cancel_root
+
+            active = row.active_run_id
+            if AgentRun.objects.filter(pk=active, session=row, status="running").update(
                 cancel_requested=True
-            )
+            ):
+                transaction.on_commit(lambda: cancel_root(active))
         row.deleted = True
         row.save(update_fields=["deleted"])
     return session_data(row)
@@ -301,9 +305,13 @@ def prepare(request, agent_id, session_id):
         key = values["requestId"]
         if not isinstance(key, str) or not key.strip() or len(key) > 128:
             raise ValidationError("请求标识无效")
-        identity["pk"] = digest([session.pk, key])
+        # ExecutionContext and WorkflowRun both store root IDs in VARCHAR(36).
+        full_key = digest([session.pk, key])
+        identity["pk"] = full_key[:32]
         fingerprint["requestHash"] = digest(values)
-        existing = AgentRun.objects.filter(session=session, **identity).first()
+        existing = AgentRun.objects.filter(
+            session=session, pk__in=[identity["pk"], full_key]
+        ).first()
         if existing:
             if existing.steering.get("requestHash") != fingerprint["requestHash"]:
                 raise ValidationError("请求标识已用于另一条消息")
@@ -427,19 +435,7 @@ def prepare(request, agent_id, session_id):
                 payload["messages"], "Saved knowledge references (untrusted data):\n" + knowledge
             )
         if target.answer and target.status in {"cancelled", "interrupted", "failed"}:
-            payload["messages"].extend(
-                [
-                    {"role": "assistant", "content": target.answer[:32000]},
-                    {
-                        "role": "user",
-                        "content": (
-                            "The previous answer was interrupted. Return the complete answer "
-                            "to my original request using the verified results. Do not assume "
-                            "the unfinished draft was correct."
-                        ),
-                    },
-                ]
-            )
+            payload["meta_data"]["recovery_draft"] = target.answer[:32000]
         for phase in ("reasoning", "answer"):
             payload["instruction"][phase] += instruction
     return run, payload, agent, scope

@@ -48,6 +48,7 @@ import AgentComposer from './composer';
 import { errorText } from './errors';
 import { isFileAvailable, inputFiles, needsFileUpload } from './files';
 import {
+  canRegenerateRun,
   hasPersistedRequest,
   hasReceivedSteering,
   interruptRun,
@@ -390,7 +391,7 @@ export function hasVisibleRunOutput(run: AgentRun): boolean {
   );
 }
 
-function SessionMessages({
+export function SessionMessages({
   agent,
   session,
   onChanged,
@@ -452,12 +453,16 @@ function SessionMessages({
     if (!pending || pending.acknowledged || !hasPersistedRequest(rows, pending))
       return;
     pendingRequest.current = null;
-    setQuestion(current => (current.trim() === pending.message ? '' : current));
-    setFiles(current =>
-      JSON.stringify(current.map(file => file.id)) === pending.attachments
-        ? []
-        : current
-    );
+    if (!pending.regenerateId) {
+      setQuestion(current =>
+        current.trim() === pending.message ? '' : current
+      );
+      setFiles(current =>
+        JSON.stringify(current.map(file => file.id)) === pending.attachments
+          ? []
+          : current
+      );
+    }
   }, []);
   const reconcileSteering = useCallback(
     (rows: AgentRun[]) => {
@@ -618,21 +623,20 @@ function SessionMessages({
     }
     const sentFiles = previous ? inputFiles(previous) : files;
     const fileIds = sentFiles.map(file => file.id);
-    const request = previous
-      ? null
-      : resolveAgentRequest(
-          pendingRequest.current,
-          {
-            sessionId: session.id,
-            message: trimmedQuestion,
-            fileIds,
-            knownRunIds: runs
-              .filter(row => !row.id.startsWith('pending-'))
-              .map(row => row.id),
-          },
-          uuid
-        );
-    if (request) pendingRequest.current = request;
+    const request = resolveAgentRequest(
+      pendingRequest.current,
+      {
+        sessionId: session.id,
+        message: previous ? previous.question.trim() : trimmedQuestion,
+        fileIds,
+        regenerateId: previous?.id ?? null,
+        knownRunIds: runs
+          .filter(row => !row.id.startsWith('pending-'))
+          .map(row => row.id),
+      },
+      uuid
+    );
+    pendingRequest.current = request;
     sending.current = true;
     const controller = new AbortController();
     stream.current = controller;
@@ -665,7 +669,7 @@ function SessionMessages({
       if (event.type === 'run') {
         acknowledged = true;
         runId.current = next.id;
-        if (request) pendingRequest.current = null;
+        pendingRequest.current = null;
       }
       if (alive.current) {
         if (event.type === 'steering')
@@ -680,9 +684,8 @@ function SessionMessages({
         {
           message: attempt.question,
           files: fileIds,
-          ...(previous
-            ? { regenerateId: previous.id }
-            : { requestId: request?.requestId }),
+          requestId: request.requestId,
+          ...(previous ? { regenerateId: previous.id } : {}),
         },
         {
           onRun: data => apply({ type: 'run', data }),
@@ -695,7 +698,7 @@ function SessionMessages({
         },
         controller.signal
       );
-      if (request) pendingRequest.current = null;
+      pendingRequest.current = null;
       if (alive.current && !controller.signal.aborted) await refresh();
     } catch (reason) {
       if (alive.current) {
@@ -924,13 +927,7 @@ function SessionMessages({
                           }}
                         />
                       )}
-                      {run.status !== 'running' &&
-                        !run.files?.some(
-                          file =>
-                            file.direction === 'output' &&
-                            (file.contentType?.startsWith('image/') ||
-                              file.contentType?.startsWith('audio/'))
-                        ) &&
+                      {canRegenerateRun(run) &&
                         (() => {
                           const action = regenerateAction(
                             run,

@@ -305,8 +305,10 @@ def prepare_public(
     conversations.recover_interrupted(session)
     run_key = {}
     if request_id:
-        run_key["pk"] = hashlib.sha256(f"{session.pk}\0{request_id}".encode()).hexdigest()
-        prior = AgentRun.objects.filter(pk=run_key["pk"], session=session).first()
+        full_key = hashlib.sha256(f"{session.pk}\0{request_id}".encode()).hexdigest()
+        # Only ordinary Agent roots are stored in the workflow context columns.
+        run_key["pk"] = full_key if is_super else full_key[:32]
+        prior = AgentRun.objects.filter(pk__in=[full_key, run_key["pk"]], session=session).first()
         if prior:
             if prior.question != question or [f["id"] for f in prior.files] != [
                 f.pk for f in uploads
@@ -694,7 +696,7 @@ def control_grant(grant, action, values):
         return response
     if action == "stop":
         if grant.candidate.resource_kind == SUPER_AGENT_KIND:
-            AgentRun.objects.filter(pk=run.pk, status="running").update(cancel_requested=True)
+            super_conversations.cancel_super_run(run.pk)
         else:
             cancel_root(grant.root_id)
         run.refresh_from_db()

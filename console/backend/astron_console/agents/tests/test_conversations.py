@@ -238,6 +238,16 @@ class ConversationTests(TransactionTestCase):
         from django.core.exceptions import ValidationError
 
         run, payload = self.prepare_run(requestId="one", message="hello")
+        from astron_console.workflows.runtime_models import ExecutionContext, WorkflowRun
+
+        self.assertEqual(len(run.pk), 32)
+        for model, field in (
+            (ExecutionContext, "id"),
+            (ExecutionContext, "agent_run_id"),
+            (WorkflowRun, "context_id"),
+        ):
+            self.assertLessEqual(len(run.pk), model._meta.get_field(field).max_length)
+        self.assertEqual(ExecutionContext.objects.get(pk=run.pk).agent_run_id, run.pk)
         self.assertTrue(payload["meta_data"]["tool_checkpoint"])
         with self.assertRaises(ValidationError):
             self.prepare_run(requestId="one", message="hello")
@@ -294,9 +304,8 @@ class ConversationTests(TransactionTestCase):
         conversations.checkpoint(original, final="interrupted")
         _, payload = self.prepare_run(regenerateId=original.pk)
         self.assertEqual(payload["messages"][0]["content"], "original")
-        self.assertEqual(
-            payload["messages"][1], {"role": "assistant", "content": "unfinished draft"}
-        )
+        self.assertEqual(len(payload["messages"]), 1)
+        self.assertEqual(payload["meta_data"]["recovery_draft"], "unfinished draft")
         self.assertEqual(payload["messages"][-1]["role"], "user")
         self.assertNotIn("private reasoning", json.dumps(payload))
         self.assertEqual(payload["meta_data"]["tool_recovery"], [])
@@ -311,15 +320,52 @@ class ConversationTests(TransactionTestCase):
                 {
                     "type": "tool",
                     "data": {
-                        "function": {"name": "lookup", "arguments": "{}", "response": "saved value"}
+                        "function": {
+                            "name": "旧版 lookup",
+                            "arguments": "{}",
+                            "response": "saved value",
+                        }
                     },
                 },
             ],
         )
         _, payload = self.prepare_run(regenerateId=original.pk)
         self.assertIn("doc-8", payload["messages"][0]["content"])
+        self.assertRegex(
+            payload["meta_data"]["tool_recovery"][0]["name"], r"^astron_tool_[a-f0-9]{24}$"
+        )
         self.assertEqual(payload["meta_data"]["tool_recovery"][0]["content"], "saved value")
         self.assertEqual(payload["plugin"], {})
+
+    def test_delete_cancels_agent_execution_root(self):
+        from astron_console.workflows.runtime_models import ExecutionContext
+
+        run, _ = self.prepare_run(message="cancel")
+        result = self.client.delete(f"/agents/{self.agent.pk}/sessions/{self.session.pk}")
+        self.assertEqual(result.status_code, 200)
+        self.assertTrue(ExecutionContext.objects.get(pk=run.pk).cancel_requested)
+
+    def test_unknown_survives_context_budget_and_answer_only_does_not_stick(self):
+        from astron_console.agents.tool_checkpoints import UNKNOWN, recovery_calls, recovery_mode
+
+        calls = [
+            {
+                "id": str(i),
+                "name": "read",
+                "args": {},
+                "status": "completed",
+                "content": "x" * 32000,
+            }
+            for i in range(4)
+        ]
+        calls.append({"id": "last", "name": "write", "args": {}, "status": "unknown"})
+        run = AgentRun(steering={"toolCalls": calls})
+        self.assertEqual(recovery_calls(run)[-1]["content"], UNKNOWN)
+        run.status = "completed"
+        run.steering = {"toolCalls": [], "recovery": "answer_only"}
+        self.assertIsNone(recovery_mode(run))
+        run.steering["recovery"] = "uncertain"
+        self.assertEqual(recovery_mode(run), "uncertain")
 
     def test_stale_cancel_wins_and_late_writer_cannot_replace_terminal_result(self):
         from datetime import timedelta

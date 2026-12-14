@@ -108,7 +108,12 @@ class WorkflowAgentRunnerBuilder(BaseApiBuilder):
                     question_parts=content if isinstance(content, list) else None,
                     max_loop=self.inputs.max_loop_count,
                     checkpoint_run_id=meta.run_id if meta.tool_checkpoint else "",
-                    tool_recovery=meta.tool_recovery,
+                    tool_recovery=(
+                        [item.model_dump() for item in meta.tool_recovery]
+                        if meta.tool_recovery is not None
+                        else None
+                    ),
+                    recovery_draft=meta.recovery_draft,
                     steering_run_id=(
                         meta.run_id
                         if meta.steering

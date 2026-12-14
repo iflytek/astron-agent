@@ -113,9 +113,7 @@ def session_item(request, agent_id, session_id):
     row = AgentSession.objects.select_for_update().get(pk=session.pk)
     if request.method == "DELETE":
         if row.active_run_id:
-            AgentRun.objects.filter(pk=row.active_run_id, status="running").update(
-                cancel_requested=True
-            )
+            cancel_super_run(row.active_run_id)
         row.deleted = True
         row.save(update_fields=["deleted"])
     return chat.session_data(row)
@@ -194,10 +192,36 @@ def owned_run(request, agent_id, run_id):
     return run, agent, scope
 
 
+def locked_members(parent):
+    # Older parents only have the reverse link in each member's frozen definition.
+    children = AgentRun.objects.select_for_update().filter(
+        session__kind="dispatch", definition__superRunId=parent.pk
+    )
+    if mapping := parent.definition.get("memberRuns"):
+        children = children.filter(pk__in=mapping.values())
+    return children.order_by("pk")
+
+
+@transaction.atomic
+def cancel_super_run(run_id):
+    parent = AgentRun.objects.select_for_update().filter(pk=run_id, status="running").first()
+    if not parent:
+        return False
+    parent.cancel_requested = True
+    parent.save(update_fields=["cancel_requested"])
+    for child in locked_members(parent).filter(status="running"):
+        child.cancel_requested = True
+        child.save(update_fields=["cancel_requested"])
+        # cancel_root acquires the execution root first. Release the AgentRun locks first.
+        transaction.on_commit(lambda pk=child.pk: cancel_root(pk))
+    return True
+
+
 @api_endpoint(["POST"])
 def stop(request, agent_id, run_id):
     run, _, _ = owned_run(request, agent_id, run_id)
-    changed = AgentRun.objects.filter(pk=run.pk, status="running").update(cancel_requested=True)
+    changed = cancel_super_run(run.pk)
+    run.refresh_from_db(fields=["status"])
     return {"id": run.pk, "status": run.status, "cancelRequested": bool(changed)}
 
 
@@ -689,7 +713,7 @@ def needs_verification(definition, task_id, status):
     calls = child.steering.get("toolCalls")
     if any(call["status"] != "completed" for call in calls or []):
         return True
-    if calls is None and status in {"timeout", "interrupted"}:
+    if calls is None and status != "completed":
         return True
     used = calls or any(event.get("type") == "tool" for event in child.events)
     return bool(used and status != "completed")
@@ -712,7 +736,10 @@ RECOVERY_NOTE = "仅重新汇总已保存的结果，不会重派任务。请先
 
 
 def saved_summary(run):
-    if run.error_code == "summary_failed" and run.definition.get("results"):
+    if run.definition.get("results") and (
+        run.error_code == "summary_failed"
+        or (run.regenerate_id and run.status in {"cancelled", "failed", "interrupted"})
+    ):
         return run.definition["results"], run.definition.get("note", "")
     if (
         run.status not in {"interrupted", "cancelled", "failed"}
@@ -734,11 +761,8 @@ def settle_interrupted(row, session, events, final):
     """Parent locked by checkpoint. A child can commit before the router sees its result."""
     tasks = row.definition["routingTasks"]
     outcomes = row.definition.setdefault("taskResults", {})
-    children = row.definition.get("memberRuns", {})
-    for child in AgentRun.objects.select_for_update().filter(
-        pk__in=children.values(), session__kind="dispatch", definition__superRunId=row.pk
-    ):
-        key = child.definition["superTaskId"]
+    for child in locked_members(row):
+        key = child.definition.get("superTaskId")
         if child.status == "running":
             child.status = "cancelled" if final == "cancelled" else "interrupted"
             child.cancel_requested = True
@@ -1263,7 +1287,12 @@ def summarize(request, agent_id, run_id):
         run = AgentRun.objects.create(
             session=session,
             question=target.question,
-            definition={**target.definition, "results": saved[0], "note": saved[1]},
+            definition={
+                "modelId": target.definition["modelId"],
+                "timeoutSeconds": target.definition.get("timeoutSeconds"),
+                "results": saved[0],
+                "note": saved[1],
+            },
             files=target.files,
             version_id=target.version_id,
             regenerate_id=original_run_id,
@@ -1275,7 +1304,7 @@ def summarize(request, agent_id, run_id):
             run,
             scope,
             agent,
-            target.definition,
+            run.definition,
             [],
             saved_results=saved[0],
             saved_note=saved[1],

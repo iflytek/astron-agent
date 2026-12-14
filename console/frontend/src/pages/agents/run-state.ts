@@ -6,6 +6,7 @@ export interface PendingAgentRequest {
   sessionId: string;
   message: string;
   attachments: string;
+  regenerateId: string | null;
   requestId: string;
   knownRunIds: string[];
   acknowledged: boolean;
@@ -17,17 +18,20 @@ export function resolveAgentRequest(
     sessionId: string;
     message: string;
     fileIds: string[];
+    regenerateId?: string | null;
     knownRunIds: string[];
   },
   createId: () => string
 ): PendingAgentRequest {
   const attachments = JSON.stringify(next.fileIds);
+  const regenerateId = next.regenerateId ?? null;
   if (
     previous &&
     !previous.acknowledged &&
     previous.sessionId === next.sessionId &&
     previous.message === next.message &&
-    previous.attachments === attachments
+    previous.attachments === attachments &&
+    previous.regenerateId === regenerateId
   ) {
     return previous;
   }
@@ -35,6 +39,7 @@ export function resolveAgentRequest(
     sessionId: next.sessionId,
     message: next.message,
     attachments,
+    regenerateId,
     requestId: createId(),
     knownRunIds: [...next.knownRunIds],
     acknowledged: false,
@@ -48,6 +53,11 @@ export function hasPersistedRequest(
   const known = new Set(pending.knownRunIds);
   return rows.some(row => {
     if (known.has(row.id)) return false;
+    const rowRegenerateId = row.regenerateId ?? null;
+    if (pending.regenerateId !== null) {
+      return rowRegenerateId === pending.regenerateId;
+    }
+    if (rowRegenerateId !== null) return false;
     if (row.question.trim() !== pending.message) return false;
     const attachments = JSON.stringify(
       (row.files || [])
@@ -86,6 +96,18 @@ export function mergeStreamRun(
     return runs.map(row => (row.id === pendingId ? merged : row));
   }
   return [...runs, merged];
+}
+
+export function canRegenerateRun(run: AgentRun): boolean {
+  if (run.status === 'running') return false;
+  if (run.recovery === 'answer_only' || run.recovery === 'uncertain')
+    return true;
+  return !run.files?.some(
+    file =>
+      file.direction === 'output' &&
+      (file.contentType?.startsWith('image/') ||
+        file.contentType?.startsWith('audio/'))
+  );
 }
 
 export function recoveryNotice(run: AgentRun): string {

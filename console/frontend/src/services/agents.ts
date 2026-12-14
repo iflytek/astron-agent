@@ -105,6 +105,7 @@ export interface AgentRun {
   status: 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'running';
   createdAt: string;
   files?: AgentFile[];
+  regenerateId?: string | null;
   pendingSteering?: AgentSteering[];
   recovery?: AgentRunRecovery;
 }

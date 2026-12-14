@@ -221,6 +221,8 @@ class PublicExecutionTests(TestCase):
     def test_published_agent_retries_replay_without_executing_again(self):
         values = {"message": "hello", "requestId": "same-request"}
         first, _, _ = public_runtime.prepare_public(self.publication, self.viewer.pk, values)
+        self.assertEqual(len(first.pk), 32)
+        self.assertEqual(ExecutionContext.objects.get(pk=first.pk).agent_run_id, first.pk)
         first.answer = "saved answer"
         public_runtime.conversations.checkpoint(first, final="completed")
         prepared = public_runtime.prepare_public(self.publication, self.viewer.pk, values)

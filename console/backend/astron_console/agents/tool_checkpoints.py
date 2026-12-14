@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -118,6 +119,12 @@ def legacy_calls(events):
 
 
 def recovery_mode(row):
+    if (
+        row.status == "completed"
+        and row.steering.get("recovery") == "answer_only"
+        and row.steering.get("toolCalls") == []
+    ):
+        return None
     if row.steering.get("recovery"):
         return row.steering["recovery"]
     calls = row.steering.get("toolCalls")
@@ -146,13 +153,18 @@ def recovery_calls(row):
         else:
             budget -= size
         limit = min(MAX_RESULT, budget)
-        if len(content) > limit:
+        if item["status"] == "unknown":
+            content = UNKNOWN
+        elif len(content) > limit:
             content = content[:limit] + " [result truncated]"
         budget = max(0, budget - len(content))
+        name = item["name"]
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name):
+            name = "astron_tool_" + hashlib.sha256(name.encode()).hexdigest()[:24]
         result.append(
             {
                 "id": item["id"],
-                "name": item["name"],
+                "name": name,
                 "status": item["status"],
                 "args": args,
                 "content": content,
