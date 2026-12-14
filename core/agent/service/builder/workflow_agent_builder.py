@@ -80,6 +80,19 @@ class WorkflowAgentRunnerBuilder(BaseApiBuilder):
                     self.inputs.plugin.knowledge, sp
                 )
                 meta = self.inputs.meta_data
+                if meta.tool_checkpoint and not (
+                    meta.run_id
+                    and meta.run_id == meta.console_context.get("root_id")
+                    and meta.run_id == meta.console_context.get("run_id")
+                    and meta.caller
+                    in {
+                        "console-chat",
+                        "console-debug",
+                        "console-published",
+                        "super-agent-member",
+                    }
+                ):
+                    raise ValueError("Invalid Console tool checkpoint scope")
                 content = self.inputs.messages[-1].content
                 engine = DeepAgentsRunner(
                     model_handle=model,
@@ -94,6 +107,8 @@ class WorkflowAgentRunnerBuilder(BaseApiBuilder):
                     question=self.inputs.get_last_message_content(),
                     question_parts=content if isinstance(content, list) else None,
                     max_loop=self.inputs.max_loop_count,
+                    checkpoint_run_id=meta.run_id if meta.tool_checkpoint else "",
+                    tool_recovery=meta.tool_recovery,
                     steering_run_id=(
                         meta.run_id
                         if meta.steering

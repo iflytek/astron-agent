@@ -218,6 +218,27 @@ class PublicExecutionTests(TestCase):
         )
         self.assertEqual(response.status_code, 404)
 
+    def test_published_agent_retries_replay_without_executing_again(self):
+        values = {"message": "hello", "requestId": "same-request"}
+        first, _, _ = public_runtime.prepare_public(self.publication, self.viewer.pk, values)
+        first.answer = "saved answer"
+        public_runtime.conversations.checkpoint(first, final="completed")
+        prepared = public_runtime.prepare_public(self.publication, self.viewer.pk, values)
+
+        async def collect():
+            return "".join([event async for event in public_runtime.source_for(prepared)])
+
+        with patch.object(public_runtime.conversations, "stream_run") as execute:
+            self.assertIn("saved answer", async_to_sync(collect)())
+            execute.assert_not_called()
+        self.assertEqual(AgentRun.objects.count(), 1)
+        with self.assertRaises(ValidationError):
+            public_runtime.prepare_public(
+                self.publication, self.viewer.pk, {**values, "message": "other"}
+            )
+        other, _, _ = public_runtime.prepare_public(self.publication, self.stranger.pk, values)
+        self.assertNotEqual(other.pk, first.pk)
+
     def test_session_collision_does_not_share_history(self):
         _, grant, _ = self.prepared()
         with self.assertRaises(PermissionDenied):

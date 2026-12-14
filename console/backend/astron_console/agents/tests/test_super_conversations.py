@@ -470,6 +470,34 @@ class SuperConversationTests(TransactionTestCase):
         self.assertIn("Which source", output)
         self.assertFalse(AgentSession.objects.filter(kind="dispatch", agent_id=writer.pk).exists())
 
+    def test_router_cannot_retry_unknown_tool_under_new_task_id(self):
+        calls = []
+
+        async def upstream(payload, *, direct_completion=False, read_timeout=120):
+            if not direct_completion:
+                run_id = payload["meta_data"]["run_id"]
+                calls.append(run_id)
+                await AgentRun.objects.filter(pk=run_id).aupdate(
+                    steering={"toolCalls": [{"status": "unknown", "id": "external"}]}
+                )
+                yield json.dumps({"code": "failed"})
+                yield "[DONE]"
+                return
+            request = json.loads(payload["messages"][1]["content"])
+            answer = (
+                self.decision("dispatch", self.assignment(self.worker.pk, "retry"))
+                if request["results"]
+                else self.plan(self.worker.pk)
+            )
+            async for chunk in self.output(answer):
+                yield chunk
+
+        with patch.object(conversations, "upstream", side_effect=upstream):
+            output = self.turn("unknown-effect")
+        self.assertIn("outcome_unknown", output)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("retry", self.session.agentrun_set.get().definition["routingTasks"])
+
     def test_first_parallel_result_wakes_router_and_sends_progress_before_slow_result(self):
         slow = self.add_member("Slow")
 
@@ -701,6 +729,52 @@ class SuperConversationTests(TransactionTestCase):
         self.assertIn("cancelled", output)
         self.assertEqual(self.session.agentrun_set.get().status, "cancelled")
         self.assertFalse(AgentSession.objects.filter(kind="dispatch", agent_id=writer.pk).exists())
+
+    def test_member_committed_before_router_crash_can_be_summarized_without_dispatch(self):
+        from datetime import timedelta
+
+        task = {**self.assignment(self.worker.pk), "name": "Research"}
+        child_session = AgentSession.objects.create(
+            agent_id=self.worker.pk, uid=self.user.pk, kind="dispatch"
+        )
+        parent = AgentRun.objects.create(
+            session=self.session,
+            question="research",
+            update_time=timezone.now() - timedelta(minutes=2),
+        )
+        child = AgentRun.objects.create(
+            session=child_session,
+            status="completed",
+            question="work",
+            answer="receipt-1",
+            definition={"superRunId": parent.pk, "superTaskId": "research"},
+        )
+        parent.definition = {
+            "modelId": self.manager.model_id,
+            "routingTasks": {"research": task},
+            "memberRuns": {"research": child.pk},
+        }
+        parent.save(update_fields=["definition"])
+        self.session.active_run_id = parent.pk
+        self.session.save()
+        conversations.recover_interrupted(self.session)
+        parent.refresh_from_db()
+        history = super_conversations.history_item(parent)
+        self.assertIn("receipt-1", history["answer"])
+        self.assertIn("summary_failed", str(history["events"]))
+        self.assertEqual(parent.status, "interrupted")
+        url = f"/super-agents/{self.manager.pk}/runs/{parent.pk}/summarize"
+
+        async def collect(response):
+            return b"".join([part async for part in response.streaming_content]).decode()
+
+        with patch.object(super_conversations, "no_tools", return_value="final answer") as summary:
+            for _ in range(2):
+                self.assertIn("final answer", async_to_sync(collect)(self.client.post(url)))
+            summary.assert_awaited_once()
+            self.assertEqual(summary.await_args.args[4]["results"][0]["answer"], "receipt-1")
+        self.assertEqual(AgentRun.objects.filter(session__kind="dispatch").count(), 1)
+        self.assertEqual(self.session.agentrun_set.count(), 2)
 
     def test_wechat_execute_accepts_super_agent_frozen_publication(self):
         scope = ResourceScope(self.user.pk, None, None)

@@ -137,6 +137,8 @@ def history_item(run):
 def history_projection(run):
     events = list(run.events)
     answer = run.answer
+    if run.session.kind == "published":
+        return events, answer
     results = run.definition.get("taskResults", {})
     reported = {
         item["data"]["taskId"]
@@ -153,8 +155,14 @@ def history_projection(run):
             )
     if run.status not in {"interrupted", "cancelled", "failed"}:
         return events, answer
-    if not answer and results and run.session.kind != "published":
+    if not answer and results:
         answer = output_for(results.values(), "以下是本轮停止前取得的结果。")
+    if saved_summary(run) and not any(
+        item["type"] == "error" and item["data"].get("code") == "summary_failed" for item in events
+    ):
+        events.append(
+            {"type": "error", "data": {"code": "summary_failed", "message": RECOVERY_NOTE}}
+        )
     states = {item["data"]["taskId"]: item["data"] for item in events if item["type"] == "dispatch"}
     for task_id, task in run.definition.get("routingTasks", {}).items():
         states.setdefault(task_id, {**task, "status": "queued"})
@@ -374,10 +382,13 @@ async def no_tools(model, scope, run, prompt, user_data, *, max_length):
 
 @transaction.atomic
 def prepare_member(parent, scope, member, task, inputs, deadline):
+    owner = AgentRun.objects.select_for_update().get(pk=parent.pk)
+    children = owner.definition.setdefault("memberRuns", {})
     if (
-        not AgentRun.objects.select_for_update()
-        .filter(pk=parent.pk, status="running", cancel_requested=False)
-        .exists()
+        owner.status != "running"
+        or owner.cancel_requested
+        or owner.definition.get("requiresVerification")
+        or task["taskId"] in children
     ):
         raise TurnCancelled
     check_routing_access(parent, scope)
@@ -401,6 +412,8 @@ def prepare_member(parent, scope, member, task, inputs, deadline):
         definition={**config, "superRunId": parent.pk, "superTaskId": task["taskId"]},
     )
     dependencies = {**member["dependencies"], "superAgentParentId": parent.pk}
+    children[task["taskId"]] = run.pk
+    owner.save(update_fields=["definition"])
     caller = scope.uid
     if parent.session.kind == "published":
         check_public_turn(parent)
@@ -431,6 +444,7 @@ def prepare_member(parent, scope, member, task, inputs, deadline):
         "max_loop_count": config.get("maxLoopCount", 5),
         "meta_data": {
             "caller": "super-agent-member",
+            "tool_checkpoint": True,
             "source": "dispatch",
             "execution_uid": scope.uid,
             "agent_id": str(selected.pk),
@@ -659,16 +673,105 @@ def record_decision(run, scope, number, tasks):
     check_routing_access(run, scope)
     if number != row.definition.get("routingDecisionCount", 0) + 1:
         raise TurnCancelled
+    if tasks and row.definition.get("requiresVerification"):
+        raise ValidationError("上次操作结果未确认，停止自动派发")
     row.definition["routingDecisionCount"] = number
     row.definition.setdefault("routingTasks", {}).update({task["taskId"]: task for task in tasks})
     row.save(update_fields=["definition"])
 
 
+def needs_verification(definition, task_id, status):
+    child_id = definition.get("memberRuns", {}).get(task_id)
+    if not child_id:
+        task = definition.get("routingTasks", {}).get(task_id, {})
+        return bool(task.get("generation") and status != "completed")
+    child = AgentRun.objects.get(pk=child_id)
+    calls = child.steering.get("toolCalls")
+    if any(call["status"] != "completed" for call in calls or []):
+        return True
+    if calls is None and status in {"timeout", "interrupted"}:
+        return True
+    used = calls or any(event.get("type") == "tool" for event in child.events)
+    return bool(used and status != "completed")
+
+
 @transaction.atomic
 def save_outcome(run_id, task_id, result):
     row = AgentRun.objects.select_for_update().get(pk=run_id)
+    if row.status != "running":
+        return
+    if needs_verification(row.definition, task_id, result["status"]):
+        row.definition["requiresVerification"] = True
     row.definition.setdefault("taskResults", {}).setdefault(task_id, result)
     row.save(update_fields=["definition"])
+    return row.definition.get("requiresVerification", False)
+
+
+VERIFY_NOTE = "有操作的执行结果未确认，已停止自动派发。请先核对外部操作。"
+RECOVERY_NOTE = "仅重新汇总已保存的结果，不会重派任务。请先核对未确认的外部操作。"
+
+
+def saved_summary(run):
+    if run.error_code == "summary_failed" and run.definition.get("results"):
+        return run.definition["results"], run.definition.get("note", "")
+    if (
+        run.status not in {"interrupted", "cancelled", "failed"}
+        and run.error_code != "summary_failed"
+    ):
+        return None
+    outcomes = run.definition.get("taskResults", {})
+    tasks = run.definition.get("routingTasks", {})
+    results = [
+        outcomes.get(key, {"name": task["name"], "status": "interrupted", "answer": ""})
+        for key, task in tasks.items()
+    ] or list(outcomes.values())
+    if any(r["status"] in {"completed", "partial"} and r["answer"] for r in results):
+        return results, RECOVERY_NOTE
+    return None
+
+
+def settle_interrupted(row, session, events, final):
+    """Parent locked by checkpoint. A child can commit before the router sees its result."""
+    tasks = row.definition["routingTasks"]
+    outcomes = row.definition.setdefault("taskResults", {})
+    children = row.definition.get("memberRuns", {})
+    for child in AgentRun.objects.select_for_update().filter(
+        pk__in=children.values(), session__kind="dispatch", definition__superRunId=row.pk
+    ):
+        key = child.definition["superTaskId"]
+        if child.status == "running":
+            child.status = "cancelled" if final == "cancelled" else "interrupted"
+            child.cancel_requested = True
+            child.finished_at = timezone.now()
+            child.save(update_fields=["status", "cancel_requested", "finished_at"])
+            transaction.on_commit(lambda pk=child.pk, status=child.status: cancel_root(pk, status))
+        elif child.status == "completed" and key in tasks and key not in outcomes:
+            task = tasks[key]
+            outcomes[key] = {
+                "taskId": key,
+                "name": task["name"],
+                "task": task["task"],
+                "answer": child.answer[:MAX_RESULT],
+                "status": "completed",
+            }
+            events.append({"type": "dispatch", "data": {**task, "status": "completed"}})
+    if (
+        session.kind != "published"
+        and tasks
+        and not any(
+            r.get("answer") and r.get("status") in {"completed", "partial"}
+            for r in outcomes.values()
+        )
+    ):
+        events.append(
+            {
+                "type": "error",
+                "data": {
+                    "code": "outcome_unknown",
+                    "message": "未取得可汇总的成员结果，请先核对外部操作。",
+                },
+            }
+        )
 
 
 @transaction.atomic
@@ -719,11 +822,12 @@ def generate_artifact(run, scope, task):
     values = {**options, "input": task["task"]}
     values["requestId"] = generation.digest(values)
     with transaction.atomic():
-        if (
-            not AgentRun.objects.select_for_update()
+        owner = (
+            AgentRun.objects.select_for_update()
             .filter(pk=run.pk, status="running", cancel_requested=False, session__deleted=False)
-            .exists()
-        ):
+            .first()
+        )
+        if not owner or owner.definition.get("requiresVerification"):
             raise TurnCancelled
         job, fresh, data = generation.claim(scope, model, values, "super-tool", run.pk)
 
@@ -799,7 +903,8 @@ async def orchestrate(run, scope, model, members, history, events, *, deadline):
             "status": status,
             "answer": answer,
         }
-        await sync_to_async(save_outcome)(run.pk, task_id, result)
+        if await sync_to_async(save_outcome)(run.pk, task_id, result):
+            run.definition["requiresVerification"] = True
         run.definition.setdefault("taskResults", {})[task_id] = result
         if answer and run.session.kind != "published":
             events.put_nowait(
@@ -903,6 +1008,8 @@ async def orchestrate(run, scope, model, members, history, events, *, deadline):
                 decision = await decide(
                     model, scope, run, members, request, tasks, active, queued, results
                 )
+                if run.definition.get("requiresVerification") and (decision.tasks or pending):
+                    break
                 await sync_to_async(record_decision)(run, scope, number, decision.tasks)
             except (TurnCancelled, Http404, PermissionDenied):
                 for worker in workers.values():
@@ -937,6 +1044,12 @@ async def orchestrate(run, scope, model, members, history, events, *, deadline):
                     )
                 ):
                     status = "failed"
+                if run.definition.get("requiresVerification"):
+                    return (
+                        "partial" if status == "completed" else status,
+                        decision.message + "\n\n" + VERIFY_NOTE,
+                        "",
+                    )
                 return status, decision.message, ""
             if decision.message:
                 interim.append(decision.message)
@@ -968,8 +1081,15 @@ async def orchestrate(run, scope, model, members, history, events, *, deadline):
     # Existing members finish even if the router runs out of decisions.
     for task, _ in pending.values():
         await report(task, "cancelled", "")
-    note = "编排提前结束。以下是已取得的成员结果，本轮可能仍有未完成的工作。"
+    uncertain = run.definition.get("requiresVerification")
+    note = (
+        VERIFY_NOTE
+        if uncertain
+        else "编排提前结束。以下是已取得的成员结果，本轮可能仍有未完成的工作。"
+    )
     answer = await sync_to_async(preserve_partial_results)(run, scope, note)
+    if uncertain and not answer:
+        return "failed", VERIFY_NOTE, "outcome_unknown"
     return ("partial", answer, "summary_failed") if answer else ("failed", "", "routing_failed")
 
 
@@ -1031,6 +1151,8 @@ async def stream_turn(run, scope, agent, config, history, *, saved_results=None,
         if status == "cancelled":
             for frame in finish_dispatches(run, status):
                 yield frame
+        elif error_code == "outcome_unknown":
+            yield event(run, "error", {"code": error_code, "message": VERIFY_NOTE})
         elif error_code:
             message = (
                 "编排未能完成，已保留成员结果" if run.answer else "任务分配失败，请检查配置后重试"
@@ -1130,7 +1252,9 @@ def summarize(request, agent_id, run_id):
     with transaction.atomic():
         session = AgentSession.objects.select_for_update().get(pk=target.session_id)
         chat.recover_interrupted(session)
-        if session.active_run_id or target.error_code != "summary_failed":
+        target.refresh_from_db()
+        saved = saved_summary(target)
+        if session.deleted or session.active_run_id or not saved:
             raise ValidationError("该轮当前无法重新汇总")
         original_run_id = target.regenerate_id or target.pk
         previous = AgentRun.objects.filter(session=session, regenerate_id=original_run_id).last()
@@ -1139,8 +1263,9 @@ def summarize(request, agent_id, run_id):
         run = AgentRun.objects.create(
             session=session,
             question=target.question,
-            definition=target.definition,
+            definition={**target.definition, "results": saved[0], "note": saved[1]},
             files=target.files,
+            version_id=target.version_id,
             regenerate_id=original_run_id,
         )
         session.active_run_id = run.pk
@@ -1152,7 +1277,7 @@ def summarize(request, agent_id, run_id):
             agent,
             target.definition,
             [],
-            saved_results=target.definition["results"],
-            saved_note=target.definition.get("note", ""),
+            saved_results=saved[0],
+            saved_note=saved[1],
         )
     )

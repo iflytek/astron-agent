@@ -228,6 +228,120 @@ class ConversationTests(TransactionTestCase):
                 self.assertNotIn("Unreceived input", payload["messages"][0]["content"])
                 next_run.delete()
 
+    def prepare_run(self, **payload):
+        request = RequestFactory().post("/")
+        request.user = self.owner
+        request.payload = payload
+        return conversations.prepare(request, self.agent.pk, self.session.pk)[:2]
+
+    def test_network_retries_are_bound_to_one_run_and_payload(self):
+        from django.core.exceptions import ValidationError
+
+        run, payload = self.prepare_run(requestId="one", message="hello")
+        self.assertTrue(payload["meta_data"]["tool_checkpoint"])
+        with self.assertRaises(ValidationError):
+            self.prepare_run(requestId="one", message="hello")
+        run.answer = "receipt"
+        conversations.checkpoint(run, final="completed")
+        replay, payload = self.prepare_run(requestId="one", message="hello")
+        self.assertEqual(replay.pk, run.pk)
+        self.assertIsNone(payload)
+        with self.assertRaises(ValidationError):
+            self.prepare_run(requestId="one", message="changed")
+        self.assertEqual(self.session.agentrun_set.count(), 1)
+
+    @override_settings(WORKFLOW_INTERNAL_API_KEY="x" * 36)
+    def test_parallel_results_survive_lost_stream_and_repeated_recovery(self):
+        run, _ = self.prepare_run(message="do it")
+        url = f"/agents/internal/runs/{run.pk}/tools"
+
+        def save(**data):
+            return self.client.post(
+                url, data, "application/json", HTTP_X_WORKFLOW_INTERNAL_KEY="x" * 36
+            ).status_code
+
+        self.assertEqual(self.post(url, {"phase": "ready"}).status_code, 403)
+        self.assertEqual(save(phase="ready"), 200)
+        self.assertEqual(save(phase="ready"), 400)
+        call = {"phase": "begin", "id": "a", "name": "write", "args": {"order": 1}}
+        self.assertEqual(save(**call), 200)
+        self.assertEqual(save(**call), 400)
+        self.assertEqual(save(**{**call, "id": "other"}), 400)
+        self.assertEqual(save(**{**call, "id": "b", "args": {"order": 2}}), 200)
+        result = {"phase": "finish", "id": "b", "content": "receipt-2", "status": "completed"}
+        self.assertEqual(save(**result), 200)
+        self.assertEqual(save(**{**result, "content": "wrong"}), 400)
+        conversations.checkpoint(run, final="interrupted")
+        self.assertEqual(save(**{**result, "id": "a"}), 400)
+        run.refresh_from_db()
+        history = conversations.run_data(run)
+        self.assertEqual(history["recovery"], "uncertain")
+        self.assertNotIn("toolCalls", history)
+        for _ in range(2):
+            run, payload = self.prepare_run(regenerateId=run.pk)
+            saved = payload["meta_data"]["tool_recovery"]
+            self.assertEqual([c["id"] for c in saved], ["a", "b"])
+            self.assertEqual(saved[0]["status"], "unknown")
+            self.assertEqual(saved[1]["content"], "receipt-2")
+            self.assertEqual(payload["plugin"], {})
+            self.assertFalse(payload["sandbox"]["enabled"])
+            conversations.checkpoint(run, final="cancelled")
+
+    def test_recovery_keeps_draft_but_does_not_replay_reasoning(self):
+        original, _ = self.prepare_run(message="original")
+        original.answer = "unfinished draft"
+        original.reasoning = "private reasoning"
+        conversations.checkpoint(original, final="interrupted")
+        _, payload = self.prepare_run(regenerateId=original.pk)
+        self.assertEqual(payload["messages"][0]["content"], "original")
+        self.assertEqual(
+            payload["messages"][1], {"role": "assistant", "content": "unfinished draft"}
+        )
+        self.assertEqual(payload["messages"][-1]["role"], "user")
+        self.assertNotIn("private reasoning", json.dumps(payload))
+        self.assertEqual(payload["meta_data"]["tool_recovery"], [])
+
+    def test_legacy_recovery_keeps_knowledge_and_tool_results(self):
+        original = AgentRun.objects.create(
+            session=self.session,
+            question="cite source",
+            status="interrupted",
+            events=[
+                {"type": "knowledge", "data": {"references": [{"source_id": "doc-8"}]}},
+                {
+                    "type": "tool",
+                    "data": {
+                        "function": {"name": "lookup", "arguments": "{}", "response": "saved value"}
+                    },
+                },
+            ],
+        )
+        _, payload = self.prepare_run(regenerateId=original.pk)
+        self.assertIn("doc-8", payload["messages"][0]["content"])
+        self.assertEqual(payload["meta_data"]["tool_recovery"][0]["content"], "saved value")
+        self.assertEqual(payload["plugin"], {})
+
+    def test_stale_cancel_wins_and_late_writer_cannot_replace_terminal_result(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from astron_console.workflows.runtime_models import ExecutionContext
+
+        run, _ = self.prepare_run(message="cancel")
+        AgentRun.objects.filter(pk=run.pk).update(
+            cancel_requested=True, update_time=timezone.now() - timedelta(minutes=10)
+        )
+        self.session.refresh_from_db()
+        conversations.recover_interrupted(self.session)
+        self.assertIsNone(self.session.active_run_id)
+        self.assertTrue(ExecutionContext.objects.get(pk=run.pk).cancel_requested)
+        run.answer = "late"
+        self.assertEqual(conversations.checkpoint(run, final="completed"), "cancelled")
+        run.refresh_from_db()
+        self.assertEqual(run.answer, "")
+        self.assertTrue(async_to_sync(conversations.cancellation_requested)(run.pk))
+
     def test_retry_of_legacy_run_checks_original_mcp_target(self):
         from django.core.exceptions import ValidationError
 

@@ -22,6 +22,10 @@ class MetaDataInputs(BaseModel):
     source: str = Field(default="", max_length=64)
     session_id: str = Field(default="", max_length=128)
     steering: bool = False
+    tool_checkpoint: bool = False
+    tool_recovery: list[dict[str, Any]] | None = Field(
+        default=None, max_length=128, exclude=True, repr=False
+    )
 
 
 class BaseInputs(BaseModel):

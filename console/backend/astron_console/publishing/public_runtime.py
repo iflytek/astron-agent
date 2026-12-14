@@ -171,7 +171,11 @@ def prepare_public(
     candidate = publication.candidate
     scope = candidate_scope(candidate)
     is_super = candidate.resource_kind == SUPER_AGENT_KIND
-    request_id = text(values, "requestId", limit=128) if is_super else ""
+    request_id = (
+        text(values, "requestId", limit=128)
+        if is_super or candidate.resource_kind == "agent"
+        else ""
+    )
     session_id = values.get("sessionId") or uuid.uuid4().hex
     if request_id and not values.get("sessionId"):
         session_id = hashlib.sha256(
@@ -376,6 +380,7 @@ def prepare_public(
         "max_loop_count": config.get("maxLoopCount", 5),
         "meta_data": {
             "caller": "console-published",
+            "tool_checkpoint": True,
             "execution_uid": scope.uid,
             "source": kind,
             "agent_id": str(agent.pk),
@@ -415,6 +420,8 @@ def source_for(prepared):
     run, grant, agent_data = prepared
     if grant.candidate.resource_kind == SUPER_AGENT_KIND:
         return public_super_stream(run, agent_data)
+    if agent_data == ():
+        return conversations.replay(run)
     if agent_data is None:
         return stream_run(run)
     payload, agent, scope = agent_data
@@ -601,14 +608,12 @@ def agent_api(request):
 
 def grant_run(grant):
     check_grant(grant)
-    if grant.candidate.resource_kind == SUPER_AGENT_KIND:
+    if grant.candidate.resource_kind in (SUPER_AGENT_KIND, "agent"):
         run = AgentRun.objects.select_related("session").get(pk=grant.run_id)
         if run.status == "running":
             conversations.recover_interrupted(run.session)
             run.refresh_from_db()
         return run
-    if grant.candidate.resource_kind == "agent":
-        return AgentRun.objects.get(pk=grant.run_id)
     return reconcile(WorkflowRun.objects.get(pk=grant.run_id))
 
 

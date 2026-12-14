@@ -10,6 +10,7 @@ from . import (
     steering,
     super_conversations,
     super_definitions,
+    tool_checkpoints,
 )
 
 urlpatterns = [
@@ -40,6 +41,7 @@ urlpatterns = [
     path("super-agents/<int:agent_id>/runs/<str:run_id>/summarize", super_conversations.summarize),
     path("agents/internal/resolve", internal.resolve),
     path("agents/internal/runs/<str:run_id>/steering", steering.boundary),
+    path("agents/internal/runs/<str:run_id>/tools", tool_checkpoints.boundary),
     path("agents/artifacts/internal-upload", files.internal_upload),
     path("agents/<int:agent_id>/resources", resource_resolution.resources),
     path("agents/<int:agent_id>/sessions", conversations.sessions),
