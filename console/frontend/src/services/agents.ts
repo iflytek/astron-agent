@@ -94,6 +94,8 @@ export interface AgentFile {
   available?: boolean;
 }
 
+export type AgentRunRecovery = 'answer_only' | 'uncertain';
+
 export interface AgentRun {
   id: string;
   question: string;
@@ -104,6 +106,7 @@ export interface AgentRun {
   createdAt: string;
   files?: AgentFile[];
   pendingSteering?: AgentSteering[];
+  recovery?: AgentRunRecovery;
 }
 
 export interface AgentSteering {
@@ -267,10 +270,23 @@ export const uploadAgentFile = (
 export const streamAgentRun = async (
   id: number | string,
   sessionId: string,
-  payload: { message: string; files?: string[]; regenerateId?: string },
+  payload: {
+    message: string;
+    files?: string[];
+    regenerateId?: string;
+    requestId?: string;
+  },
   handlers: AgentStreamHandlers,
   signal: AbortSignal
 ): Promise<void> => {
+  if (
+    payload.requestId !== undefined &&
+    (typeof payload.requestId !== 'string' ||
+      !payload.requestId.trim() ||
+      payload.requestId.length > 128)
+  ) {
+    throw new Error('请求标识无效');
+  }
   let ended = false;
   const scope = useSpaceStore.getState();
   const context = {

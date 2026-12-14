@@ -34,6 +34,62 @@ const initial = () => ({
   events: [],
 });
 
+test('retry preserves request identity only for the same session and ordered files', () => {
+  const { resolveAgentRequest, hasPersistedRequest, mergeStreamRun } = load(
+    'pages/agents/run-state.ts'
+  );
+  const data = {
+    sessionId: 's',
+    message: 'hello',
+    fileIds: ['a', 'b'],
+    knownRunIds: ['old'],
+  };
+  const pending = resolveAgentRequest(null, data, () => 'first');
+  assert.equal(
+    resolveAgentRequest(pending, data, () => 'other').requestId,
+    'first'
+  );
+  for (const change of [
+    { sessionId: 's2' },
+    { message: 'next' },
+    { fileIds: ['b', 'a'] },
+  ]) {
+    assert.equal(
+      resolveAgentRequest(pending, { ...data, ...change }, () => 'other')
+        .requestId,
+      'other'
+    );
+  }
+  const saved = {
+    ...initial(),
+    id: 'server',
+    files: [{ id: 'a' }, { id: 'b' }],
+  };
+  assert.equal(hasPersistedRequest([{ ...saved, id: 'old' }], pending), false);
+  assert.equal(hasPersistedRequest([saved], pending), true);
+  assert.equal(mergeStreamRun([initial(), saved], 'pending', saved).length, 1);
+});
+
+test('recovery actions distinguish unresolved tools and summary only', () => {
+  const { recoveryNotice, regenerateAction } = load(
+    'pages/agents/run-state.ts'
+  );
+  const { canSummarizeSuperRun, upsertSuperRun } = load(
+    'pages/super-agents/run-state.ts'
+  );
+  const run = { ...initial(), recovery: 'uncertain', status: 'interrupted' };
+  assert.match(recoveryNotice(run), /核对/);
+  assert.equal(regenerateAction(run, false).label, '仅生成回答');
+  assert.equal(canSummarizeSuperRun(run), false);
+  const partial = {
+    ...run,
+    events: [{ type: 'error', data: { code: 'summary_failed' } }],
+  };
+  assert.equal(canSummarizeSuperRun(partial), true);
+  assert.equal(canSummarizeSuperRun({ ...partial, status: 'running' }), false);
+  assert.deepEqual(upsertSuperRun([run], partial), [partial]);
+});
+
 test('tool and retrieval failures preserve partial text and failed terminal status', () => {
   let run = reduceRun(initial(), {
     type: 'delta',
