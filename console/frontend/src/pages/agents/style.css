@@ -1173,6 +1173,16 @@
 .agents-answer-meta:has(.agents-status) {
   margin-bottom: 10px;
 }
+.agents-recovery-warning {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border: 1px solid #f0d7a8;
+  border-radius: 10px;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 13px;
+  line-height: 1.5;
+}
 .agents-answer .markdown-body {
   color: var(--agents-ink);
   background: transparent;

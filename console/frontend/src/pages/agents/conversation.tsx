@@ -48,10 +48,17 @@ import AgentComposer from './composer';
 import { errorText } from './errors';
 import { isFileAvailable, inputFiles, needsFileUpload } from './files';
 import {
+  canRegenerateRun,
+  hasPersistedRequest,
   hasReceivedSteering,
   interruptRun,
+  mergeStreamRun,
+  recoveryNotice,
   reduceRun,
+  regenerateAction,
+  resolveAgentRequest,
   statusText,
+  type PendingAgentRequest,
   type RunEvent,
 } from './run-state';
 
@@ -384,7 +391,7 @@ export function hasVisibleRunOutput(run: AgentRun): boolean {
   );
 }
 
-function SessionMessages({
+export function SessionMessages({
   agent,
   session,
   onChanged,
@@ -421,6 +428,7 @@ function SessionMessages({
   const runId = useRef('');
   const alive = useRef(true);
   const sending = useRef(false);
+  const pendingRequest = useRef<PendingAgentRequest | null>(null);
   const steeringInFlight = useRef<string | null>(null);
   const retrySteering = useRef<
     (AgentSteering & { runId: string; draft: string }) | null
@@ -439,6 +447,22 @@ function SessionMessages({
     }
     setQuestion(current => (current === pending.draft ? '' : current));
     setSteeringError('');
+  }, []);
+  const reconcilePendingRequest = useCallback((rows: AgentRun[]) => {
+    const pending = pendingRequest.current;
+    if (!pending || pending.acknowledged || !hasPersistedRequest(rows, pending))
+      return;
+    pendingRequest.current = null;
+    if (!pending.regenerateId) {
+      setQuestion(current =>
+        current.trim() === pending.message ? '' : current
+      );
+      setFiles(current =>
+        JSON.stringify(current.map(file => file.id)) === pending.attachments
+          ? []
+          : current
+      );
+    }
   }, []);
   const reconcileSteering = useCallback(
     (rows: AgentRun[]) => {
@@ -469,6 +493,7 @@ function SessionMessages({
     getAgentMessages(agent.id, session.id)
       .then(result => {
         if (active) {
+          reconcilePendingRequest(result);
           reconcileSteering(result);
           setRuns(result);
           setHistoryError('');
@@ -491,6 +516,7 @@ function SessionMessages({
     session.id,
     historyRevision,
     refreshRevision,
+    reconcilePendingRequest,
     reconcileSteering,
   ]);
 
@@ -510,6 +536,7 @@ function SessionMessages({
       try {
         const result = await getAgentMessages(agent.id, session.id);
         if (active) {
+          reconcilePendingRequest(result);
           reconcileSteering(result);
           setRuns(result);
         }
@@ -530,6 +557,7 @@ function SessionMessages({
     stopping,
     loading,
     steerableRunId,
+    reconcilePendingRequest,
     reconcileSteering,
   ]);
   useEffect(() => {
@@ -555,6 +583,7 @@ function SessionMessages({
   const refresh = async () => {
     const result = await getAgentMessages(agent.id, session.id);
     if (alive.current) {
+      reconcilePendingRequest(result);
       reconcileSteering(result);
       setRuns(result);
       setHistoryError('');
@@ -565,6 +594,7 @@ function SessionMessages({
   };
 
   const send = async (previous?: AgentRun) => {
+    const trimmedQuestion = question.trim();
     if (
       sending.current ||
       steeringInFlight.current ||
@@ -573,7 +603,7 @@ function SessionMessages({
       loading ||
       !historyLoaded ||
       running ||
-      (!previous && !question.trim())
+      (!previous && !trimmedQuestion)
     )
       return;
     const supported = previous
@@ -591,19 +621,36 @@ function SessionMessages({
       );
       return;
     }
+    const sentFiles = previous ? inputFiles(previous) : files;
+    const fileIds = sentFiles.map(file => file.id);
+    const request = resolveAgentRequest(
+      pendingRequest.current,
+      {
+        sessionId: session.id,
+        message: previous ? previous.question.trim() : trimmedQuestion,
+        fileIds,
+        regenerateId: previous?.id ?? null,
+        knownRunIds: runs
+          .filter(row => !row.id.startsWith('pending-'))
+          .map(row => row.id),
+      },
+      uuid
+    );
+    pendingRequest.current = request;
     sending.current = true;
     const controller = new AbortController();
     stream.current = controller;
     runId.current = '';
+    let acknowledged = false;
     let attempt: AgentRun = {
       id: `pending-${Date.now()}`,
-      question: previous?.question || question.trim(),
+      question: previous?.question || trimmedQuestion,
       answer: '',
       reasoning: '',
       events: [],
       status: 'running',
       createdAt: new Date().toISOString(),
-      files: previous ? inputFiles(previous) : files,
+      files: sentFiles,
     };
     const pendingId = attempt.id;
     setError('');
@@ -611,27 +658,23 @@ function SessionMessages({
     setBusy(true);
     setStopping(false);
     setRuns(current => [...current, attempt]);
-    setQuestion('');
-    setFiles([]);
+    if (!previous) {
+      setQuestion('');
+      setFiles([]);
+    }
     followsLatest.current = true;
     const apply = (event: RunEvent) => {
       attempt = reduceRun(attempt, event);
       const next = attempt;
-      if (event.type === 'run') runId.current = next.id;
+      if (event.type === 'run') {
+        acknowledged = true;
+        runId.current = next.id;
+        pendingRequest.current = null;
+      }
       if (alive.current) {
         if (event.type === 'steering')
           confirmSteering(next.id, String(event.data.id));
-        setRuns(current =>
-          current.map(row => {
-            if (row.id !== pendingId && row.id !== next.id) return row;
-            return {
-              ...next,
-              pendingSteering: row.pendingSteering?.filter(
-                item => !hasReceivedSteering(next, item.id)
-              ),
-            };
-          })
-        );
+        setRuns(current => mergeStreamRun(current, pendingId, next));
       }
     };
     try {
@@ -640,7 +683,8 @@ function SessionMessages({
         session.id,
         {
           message: attempt.question,
-          files: (attempt.files || []).map(file => file.id),
+          files: fileIds,
+          requestId: request.requestId,
           ...(previous ? { regenerateId: previous.id } : {}),
         },
         {
@@ -654,21 +698,32 @@ function SessionMessages({
         },
         controller.signal
       );
+      pendingRequest.current = null;
       if (alive.current && !controller.signal.aborted) await refresh();
     } catch (reason) {
       if (alive.current) {
         const message = errorText(reason);
-        attempt = interruptRun(attempt, message);
-        setRuns(current =>
-          current.map(row =>
-            row.id === pendingId || row.id === runId.current
-              ? { ...attempt, pendingSteering: row.pendingSteering }
-              : row
-          )
-        );
+        if (acknowledged) {
+          attempt = interruptRun(attempt, message);
+          setRuns(current => mergeStreamRun(current, pendingId, attempt));
+          // A disconnected stream after run acknowledgement must refresh history before sending again.
+          setHistoryLoaded(false);
+        } else {
+          setRuns(current => current.filter(row => row.id !== pendingId));
+          if (!previous) {
+            setQuestion(current => current || attempt.question);
+            setFiles(current => (current.length ? current : sentFiles));
+          }
+        }
         setError(message);
-        // A disconnected stream is not proof that the server has stopped.
-        setHistoryLoaded(false);
+        if (!controller.signal.aborted) {
+          try {
+            await refresh();
+            if (!acknowledged && pendingRequest.current) setError(message);
+          } catch (readError) {
+            if (alive.current) setHistoryError(errorText(readError));
+          }
+        }
       }
     } finally {
       sending.current = false;
@@ -748,10 +803,12 @@ function SessionMessages({
       for (let retry = 0; retry < 40 && alive.current; retry++) {
         const result = await getAgentMessages(agent.id, session.id);
         if (!alive.current) return;
+        reconcilePendingRequest(result);
         reconcileSteering(result);
         setRuns(result);
         const stopped = result.find(row => row.id === runId.current);
         if (stopped && stopped.status !== 'running') {
+          setHistoryLoaded(true);
           onChanged();
           return;
         }
@@ -870,37 +927,32 @@ function SessionMessages({
                           }}
                         />
                       )}
-                      {run.status !== 'running' &&
-                        !run.files?.some(
-                          file =>
-                            file.direction === 'output' &&
-                            (file.contentType?.startsWith('image/') ||
-                              file.contentType?.startsWith('audio/'))
-                        ) && (
-                          <Button
-                            type="text"
-                            size="small"
-                            icon={<ReloadOutlined />}
-                            aria-label={
-                              needsFileUpload(run)
-                                ? '重新上传文件后再回答'
-                                : '重新回答'
-                            }
-                            title={
-                              needsFileUpload(run)
-                                ? '重新上传文件后再回答'
-                                : '重新回答'
-                            }
-                            disabled={
-                              busy ||
-                              stopping ||
-                              loading ||
-                              running ||
-                              !historyLoaded
-                            }
-                            onClick={() => void send(run)}
-                          />
-                        )}
+                      {canRegenerateRun(run) &&
+                        (() => {
+                          const action = regenerateAction(
+                            run,
+                            needsFileUpload(run)
+                          );
+                          return (
+                            <Button
+                              type="text"
+                              size="small"
+                              icon={<ReloadOutlined />}
+                              aria-label={action.label}
+                              title={action.label}
+                              disabled={
+                                busy ||
+                                stopping ||
+                                loading ||
+                                running ||
+                                !historyLoaded
+                              }
+                              onClick={() => void send(run)}
+                            >
+                              {action.showText ? action.label : null}
+                            </Button>
+                          );
+                        })()}
                     </div>
                   )
                 }
@@ -916,6 +968,11 @@ function SessionMessages({
                           {statusText[run.status] || run.status}
                         </span>
                       </div>
+                    )}
+                    {recoveryNotice(run) && (
+                      <p role="alert" className="agents-recovery-warning">
+                        {recoveryNotice(run)}
+                      </p>
                     )}
                     {run.answer && (
                       <MarkdownRender
@@ -961,7 +1018,7 @@ function SessionMessages({
               void refresh().catch(reason => setError(errorText(reason)))
             }
           >
-            重试
+            刷新历史
           </button>
         </div>
       )}

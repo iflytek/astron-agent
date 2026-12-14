@@ -1,10 +1,21 @@
-from typing import Any
+import json
+from typing import Any, Literal
 
 from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agent.api.schemas.llm_message import MEDIA_LIMIT, LLMMessage
 from agent.exceptions.agent_exc import AgentInternalExc
+
+
+class SavedToolCall(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    id: str = Field(min_length=1, max_length=256)
+    name: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    args: dict[str, Any]
+    status: Literal["completed", "error", "unknown"]
+    content: str = Field(max_length=32100)
 
 
 class MetaDataInputs(BaseModel):
@@ -22,6 +33,36 @@ class MetaDataInputs(BaseModel):
     source: str = Field(default="", max_length=64)
     session_id: str = Field(default="", max_length=128)
     steering: bool = False
+    tool_checkpoint: bool = False
+    tool_recovery: list[SavedToolCall] | None = Field(
+        default=None, max_length=128, exclude=True, repr=False
+    )
+    recovery_draft: str = Field(default="", max_length=32000, exclude=True, repr=False)
+
+    @model_validator(mode="after")
+    def validate_recovery(self) -> "MetaDataInputs":
+        calls = self.tool_recovery
+        if calls is None:
+            if self.recovery_draft:
+                raise ValueError("Draft requires answer recovery")
+            return self
+        if not (
+            self.tool_checkpoint
+            and self.caller in {"console-chat", "console-debug"}
+            and self.run_id
+            and self.run_id == self.console_context.get("run_id")
+            and self.run_id == self.console_context.get("root_id")
+        ):
+            raise ValueError("Invalid answer recovery scope")
+        if len({item.id for item in calls}) != len(calls):
+            raise ValueError("Duplicate recovered call")
+        sizes = [len(json.dumps(item.args, ensure_ascii=False)) for item in calls]
+        if (
+            any(size > 8000 for size in sizes)
+            or sum(sizes) + sum(len(c.content) for c in calls) > 150000
+        ):
+            raise ValueError("Recovered tool data exceeds budget")
+        return self
 
 
 class BaseInputs(BaseModel):

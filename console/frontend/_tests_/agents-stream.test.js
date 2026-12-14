@@ -4,6 +4,7 @@ import test from 'node:test';
 import ts from 'typescript';
 import * as React from 'react';
 import * as jsxRuntime from 'react/jsx-runtime';
+import { act, create } from 'react-test-renderer';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 function load(path, deps = {}) {
@@ -32,6 +33,404 @@ const initial = () => ({
   reasoning: '',
   status: 'running',
   events: [],
+});
+
+test('retry preserves request identity only for the same session, ordered files, and regenerate target', () => {
+  const { resolveAgentRequest, hasPersistedRequest, mergeStreamRun } = load(
+    'pages/agents/run-state.ts'
+  );
+  const data = {
+    sessionId: 's',
+    message: 'hello',
+    fileIds: ['a', 'b'],
+    knownRunIds: ['old'],
+  };
+  const pending = resolveAgentRequest(null, data, () => 'first');
+  assert.equal(pending.regenerateId, null);
+  assert.equal(
+    resolveAgentRequest(pending, data, () => 'other').requestId,
+    'first'
+  );
+  for (const change of [
+    { sessionId: 's2' },
+    { message: 'next' },
+    { fileIds: ['b', 'a'] },
+    { regenerateId: 'run-1' },
+  ]) {
+    assert.equal(
+      resolveAgentRequest(pending, { ...data, ...change }, () => 'other')
+        .requestId,
+      'other'
+    );
+  }
+  const regen1 = resolveAgentRequest(
+    pending,
+    { ...data, regenerateId: 'run-1' },
+    () => 'regen-req-1'
+  );
+  assert.equal(regen1.regenerateId, 'run-1');
+  assert.equal(
+    resolveAgentRequest(
+      regen1,
+      { ...data, regenerateId: 'run-1' },
+      () => 'regen-req-dup'
+    ).requestId,
+    'regen-req-1'
+  );
+  assert.equal(
+    resolveAgentRequest(
+      regen1,
+      { ...data, regenerateId: 'run-2' },
+      () => 'regen-req-2'
+    ).requestId,
+    'regen-req-2'
+  );
+  assert.equal(
+    resolveAgentRequest(regen1, data, () => 'orig-req').requestId,
+    'orig-req'
+  );
+  const saved = {
+    ...initial(),
+    id: 'server',
+    files: [{ id: 'a' }, { id: 'b' }],
+  };
+  assert.equal(hasPersistedRequest([{ ...saved, id: 'old' }], pending), false);
+  assert.equal(
+    hasPersistedRequest([{ ...saved, regenerateId: 'run-1' }], pending),
+    false
+  );
+  assert.equal(hasPersistedRequest([saved], pending), true);
+  assert.equal(hasPersistedRequest([saved], regen1), false);
+  assert.equal(
+    hasPersistedRequest(
+      [{ ...saved, question: 'hello\n\nsteered', regenerateId: 'run-1' }],
+      regen1
+    ),
+    true
+  );
+  assert.equal(
+    hasPersistedRequest(
+      [{ ...saved, id: 'old', regenerateId: 'run-1' }],
+      regen1
+    ),
+    false
+  );
+  assert.equal(mergeStreamRun([initial(), saved], 'pending', saved).length, 1);
+});
+
+test('recovery actions allow safe answer recovery even with image or audio output files', () => {
+  const { canRegenerateRun, recoveryNotice, regenerateAction } = load(
+    'pages/agents/run-state.ts'
+  );
+  const { canSummarizeSuperRun, upsertSuperRun } = load(
+    'pages/super-agents/run-state.ts'
+  );
+  const imageOutput = {
+    id: 'img-1',
+    name: 'out.png',
+    direction: 'output',
+    contentType: 'image/png',
+  };
+  const audioOutput = {
+    id: 'aud-1',
+    name: 'out.mp3',
+    direction: 'output',
+    contentType: 'audio/mpeg',
+  };
+  const normalImageRun = {
+    ...initial(),
+    status: 'completed',
+    files: [imageOutput],
+  };
+  assert.equal(canRegenerateRun(normalImageRun), false);
+  assert.equal(canRegenerateRun({ ...normalImageRun, files: [] }), true);
+  assert.equal(
+    canRegenerateRun({
+      ...normalImageRun,
+      status: 'interrupted',
+      recovery: 'answer_only',
+    }),
+    true
+  );
+  assert.equal(
+    canRegenerateRun({
+      ...normalImageRun,
+      status: 'interrupted',
+      recovery: 'uncertain',
+      files: [audioOutput],
+    }),
+    true
+  );
+  assert.equal(
+    canRegenerateRun({
+      ...normalImageRun,
+      status: 'running',
+      recovery: 'answer_only',
+    }),
+    false
+  );
+  const run = { ...initial(), recovery: 'uncertain', status: 'interrupted' };
+  assert.match(recoveryNotice(run), /核对/);
+  assert.equal(regenerateAction(run, false).label, '仅生成回答');
+  assert.equal(
+    regenerateAction({ ...run, recovery: 'answer_only' }, false).label,
+    '基于已有结果重答'
+  );
+  assert.equal(canSummarizeSuperRun(run), false);
+  const partial = {
+    ...run,
+    events: [{ type: 'error', data: { code: 'summary_failed' } }],
+  };
+  assert.equal(canSummarizeSuperRun(partial), true);
+  assert.equal(canSummarizeSuperRun({ ...partial, status: 'running' }), false);
+  assert.deepEqual(upsertSuperRun([run], partial), [partial]);
+});
+
+test('SessionMessages allows recovery regenerate with media outputs, sends scoped requestId, and never auto-resends', async () => {
+  const runState = load('pages/agents/run-state.ts');
+  const filesMod = load('pages/agents/files.ts');
+  let history = [
+    {
+      id: 'run-media-normal',
+      question: '画一张图',
+      answer: '已生成图片',
+      status: 'completed',
+      createdAt: '2026-12-14T00:00:00Z',
+      files: [
+        {
+          id: 'out-img-0',
+          name: 'done.png',
+          direction: 'output',
+          contentType: 'image/png',
+        },
+      ],
+    },
+    {
+      id: 'run-recovery-img',
+      question: '生成并总结',
+      answer: '',
+      status: 'interrupted',
+      recovery: 'answer_only',
+      createdAt: '2026-12-14T00:01:00Z',
+      files: [
+        {
+          id: 'in-1',
+          name: 'doc.txt',
+          direction: 'input',
+          contentType: 'text/plain',
+        },
+        {
+          id: 'out-img-1',
+          name: 'chart.png',
+          direction: 'output',
+          contentType: 'image/png',
+        },
+      ],
+    },
+    {
+      id: 'run-recovery-audio',
+      question: '生成并总结',
+      answer: '',
+      status: 'interrupted',
+      recovery: 'uncertain',
+      createdAt: '2026-12-14T00:02:00Z',
+      files: [
+        {
+          id: 'in-1',
+          name: 'doc.txt',
+          direction: 'input',
+          contentType: 'text/plain',
+        },
+        {
+          id: 'out-aud-1',
+          name: 'voice.mp3',
+          direction: 'output',
+          contentType: 'audio/mpeg',
+        },
+      ],
+    },
+  ];
+  let seq = 0;
+  const streamCalls = [];
+  let streamImpl = async () => {
+    throw new Error('network lost');
+  };
+  const icon = name => () => React.createElement('i', { 'data-icon': name });
+  const { SessionMessages } = load('pages/agents/conversation.tsx', {
+    react: React,
+    'react/jsx-runtime': jsxRuntime,
+    'copy-to-clipboard': () => true,
+    uuid: { v4: () => `uuid-${++seq}` },
+    antd: {
+      Alert: 'div',
+      Button: ({ children, ...props }) =>
+        React.createElement('button', props, children),
+      Drawer: 'div',
+      Modal: 'div',
+      Skeleton: 'div',
+    },
+    '@ant-design/icons': {
+      PaperClipOutlined: icon('clip'),
+      DeleteOutlined: icon('del'),
+      HistoryOutlined: icon('hist'),
+      PlusOutlined: icon('plus'),
+      UserOutlined: icon('user'),
+      ReloadOutlined: icon('reload'),
+      CopyOutlined: icon('copy'),
+      CheckOutlined: icon('check'),
+      LoadingOutlined: icon('load'),
+    },
+    '@/components/agent-media': {
+      AgentMedia: () => React.createElement('span', null, 'media'),
+      validateAttachments: () => undefined,
+      attachmentSupport: () => ({ blocked: false, message: '' }),
+    },
+    '@/components/markdown-render': ({ content }) =>
+      React.createElement('p', null, content),
+    '@/assets/imgs/avatars/agent-chat-avatar.svg': 'avatar.svg',
+    '@/assets/imgs/avatars/agent-debug-robot-icon.svg': 'debug.svg',
+    '@/services/agents': {
+      getAgentMessages: async () => history,
+      streamAgentRun: async (_id, _sid, payload, handlers, signal) => {
+        streamCalls.push(payload);
+        return streamImpl(payload, handlers, signal);
+      },
+      stopAgentRun: async () => undefined,
+      steerAgentRun: async () => undefined,
+      uploadAgentFile: async () => undefined,
+      createAgentSession: async () => undefined,
+      deleteAgentSession: async () => undefined,
+      listAgentSessions: async () => [],
+    },
+    './composer': props =>
+      React.createElement('div', { 'data-composer': 'true', ...props }),
+    './errors': { errorText: err => String(err?.message || err) },
+    './files': filesMod,
+    './run-state': runState,
+  });
+
+  let renderer;
+  await act(async () => {
+    renderer = create(
+      React.createElement(SessionMessages, {
+        agent: { id: 1, botName: 'Agent', botDesc: '' },
+        session: {
+          id: 'sess-1',
+          agentId: 1,
+          kind: 'chat',
+          title: 't',
+          updatedAt: '',
+        },
+        onChanged: () => undefined,
+        onGuardChange: () => undefined,
+        refreshRevision: 0,
+        onRefreshStateChange: () => undefined,
+      })
+    );
+  });
+
+  const buttons = () => renderer.root.findAllByType('button');
+  const findAction = label =>
+    buttons().find(btn => btn.props['aria-label'] === label);
+
+  // Normal image-output run without recovery keeps regenerate hidden; recovery runs with image/audio stay actionable.
+  assert.equal(findAction('重新回答'), undefined);
+  assert.ok(findAction('基于已有结果重答'));
+  assert.ok(findAction('仅生成回答'));
+
+  // 1) Unacknowledged regenerate failure: no auto-resend, manual retry reuses requestId.
+  await act(async () => {
+    await findAction('基于已有结果重答').props.onClick();
+  });
+  assert.equal(streamCalls.length, 1);
+  assert.deepEqual(streamCalls[0], {
+    message: '生成并总结',
+    files: ['in-1'],
+    requestId: 'uuid-1',
+    regenerateId: 'run-recovery-img',
+  });
+
+  await act(async () => {
+    await findAction('基于已有结果重答').props.onClick();
+  });
+  assert.equal(streamCalls.length, 2);
+  assert.equal(streamCalls[1].requestId, 'uuid-1');
+  assert.equal(streamCalls[1].regenerateId, 'run-recovery-img');
+
+  // 2) Switching to a different regenerateId with identical message/files uses a new requestId.
+  await act(async () => {
+    await findAction('仅生成回答').props.onClick();
+  });
+  assert.equal(streamCalls.length, 3);
+  assert.equal(streamCalls[2].requestId, 'uuid-2');
+  assert.equal(streamCalls[2].regenerateId, 'run-recovery-audio');
+
+  // 3) Sending an original message with the same text gets its own new requestId without regenerateId.
+  const composer = () =>
+    renderer.root.find(node => node.props['data-composer'] === 'true');
+  await act(async () => {
+    composer().props.onChange('生成并总结');
+  });
+  await act(async () => {
+    await composer().props.onSend();
+  });
+  assert.equal(streamCalls.length, 4);
+  assert.equal(streamCalls[3].requestId, 'uuid-3');
+  assert.equal(streamCalls[3].regenerateId, undefined);
+
+  // 4) Unacknowledged regenerate that server actually persisted: history reconcile clears retry without wiping draft.
+  await act(async () => {
+    composer().props.onChange('未发送草稿');
+  });
+  streamImpl = async () => {
+    history = [
+      ...history,
+      {
+        id: 'run-regen-persisted',
+        question: '生成并总结',
+        answer: '服务端已落盘恢复',
+        status: 'completed',
+        regenerateId: 'run-recovery-img',
+        createdAt: '2026-12-14T00:02:30Z',
+      },
+    ];
+    throw new Error('connection reset before run event');
+  };
+  await act(async () => {
+    await findAction('基于已有结果重答').props.onClick();
+  });
+  assert.equal(streamCalls.length, 5);
+  assert.equal(streamCalls[4].requestId, 'uuid-4');
+  assert.equal(streamCalls[4].regenerateId, 'run-recovery-img');
+  assert.equal(composer().props.value, '未发送草稿');
+
+  // 5) Disconnect after run acknowledgement on regenerate: never auto-resends, next manual attempt gets fresh requestId.
+  streamImpl = async (_payload, handlers) => {
+    handlers.onRun({ id: 'run-regen-live', sessionId: 'sess-1' });
+    throw new Error('stream dropped');
+  };
+  await act(async () => {
+    await findAction('基于已有结果重答').props.onClick();
+  });
+  assert.equal(streamCalls.length, 6);
+  assert.equal(streamCalls[5].requestId, 'uuid-5');
+  assert.equal(streamCalls[5].regenerateId, 'run-recovery-img');
+
+  // 6) Next manual regenerate after acknowledged disconnect gets a brand-new requestId.
+  streamImpl = async (_payload, handlers) => {
+    handlers.onRun({ id: 'run-regen-next', sessionId: 'sess-1' });
+    handlers.onEnd({ id: 'run-regen-next', status: 'completed' });
+  };
+  await act(async () => {
+    await findAction('基于已有结果重答').props.onClick();
+  });
+  assert.equal(streamCalls.length, 7);
+  assert.equal(streamCalls[6].requestId, 'uuid-6');
+  assert.equal(streamCalls[6].regenerateId, 'run-recovery-img');
+
+  await act(async () => {
+    renderer.unmount();
+  });
 });
 
 test('tool and retrieval failures preserve partial text and failed terminal status', () => {

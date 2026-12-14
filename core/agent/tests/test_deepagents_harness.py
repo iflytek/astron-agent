@@ -27,6 +27,7 @@ from agent.api.v1.base_api import CompletionBase
 from agent.domain.models.providers import ModelHandle, create_provider_model
 from agent.engine.deepagents_runner import DeepAgentsRunner
 from agent.engine.plugin_tools import build_plugin_tools
+from agent.exceptions.agent_exc import AgentExc
 from agent.exceptions.plugin_exc import PluginExc
 from agent.service.plugin.base import BasePlugin, PluginResponse
 from agent.service.runner.workflow_agent_runner import WorkflowAgentRunner
@@ -133,6 +134,106 @@ async def test_plain_answer_uses_real_graph_and_records_usage_once(
     assert len(model.prompts) == 1
     assert "Answer in Chinese" in str(model.prompts[0][0].content)
     assert runner.model_handle._closed
+
+
+@pytest.mark.asyncio
+async def test_durable_tool_result_reaches_recovered_model_once(
+    context: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    span, trace, _ = context
+    entries: list[dict[str, Any]] = []
+
+    async def checkpoint(run_id: str, **data: Any) -> None:
+        assert run_id == "root"
+        entries.append(data)
+
+    async def execute(action_input: dict[str, str], span: Any) -> PluginResponse:
+        assert entries[-1]["phase"] == "begin"
+        entries.append({"phase": "external"})
+        return PluginResponse(code=0, result={"receipt": "saved-42"})
+
+    monkeypatch.setattr("agent.engine.deepagents_runner.checkpoint_tool", checkpoint)
+    runner, _ = engine(
+        [call(), answer()], [plugin(run=execute)], max_loop=1, checkpoint_run_id="root"
+    )
+    _ = [chunk async for chunk in runner.run(span, trace)]
+    assert [row["phase"] for row in entries] == ["ready", "begin", "external", "finish"]
+    assert entries[1]["id"] == entries[3]["id"] == "call-1"
+    assert entries[3]["status"] == "completed"
+    saved = {**entries[1], **entries[3]}
+    recovered, model = engine(
+        [answer()],
+        [plugin(run=execute)],
+        tool_recovery=[saved],
+        recovery_draft="partial answer",
+    )
+    _ = [chunk async for chunk in recovered.run(span, trace)]
+    messages = model.prompts[0]
+    assert not any(
+        isinstance(m, ToolMessage) or getattr(m, "tool_calls", []) for m in messages
+    )
+    assert messages[-3].content.startswith(recovered.question)
+    assert "call-1" in messages[-3].content and "saved-42" in messages[-3].content
+    assert messages[-2].content == "partial answer"
+    assert isinstance(messages[-1], HumanMessage)
+    assert not any(model.bindings)
+    assert len(entries) == 4
+
+
+def test_recovery_rejects_invalid_calls_and_scope() -> None:
+    from agent.api.schemas.base_inputs import MetaDataInputs
+
+    call_data = {
+        "id": "c",
+        "name": "search",
+        "args": {},
+        "content": "value",
+        "status": "completed",
+    }
+    data = {
+        "run_id": "r",
+        "caller": "console-chat",
+        "console_context": {"root_id": "r", "run_id": "r"},
+        "tool_checkpoint": True,
+        "tool_recovery": [call_data],
+    }
+    assert "tool_recovery" not in MetaDataInputs.model_validate(data).model_dump()
+    change: dict[str, Any]
+    for change in (
+        {"caller": "workflow-agent-node"},
+        {"tool_checkpoint": False},
+        {"run_id": "other"},
+        {"tool_recovery": [{}]},
+        {"tool_recovery": [call_data, call_data]},
+        {"tool_recovery": [{**call_data, "name": "bad name"}]},
+        {"tool_recovery": [{**call_data, "status": "running"}]},
+    ):
+        with pytest.raises(ValueError):
+            MetaDataInputs.model_validate({**data, **change})
+
+
+@pytest.mark.asyncio
+async def test_failed_checkpoint_cannot_start_tool(
+    context: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    span, trace, _ = context
+    invoked: list[bool] = []
+
+    async def reject(run_id: str, **data: Any) -> None:
+        if data["phase"] == "begin":
+            raise ValueError("cancelled")
+
+    async def execute(action_input: dict[str, str], span: Any) -> PluginResponse:
+        invoked.append(True)
+        return PluginResponse(code=0, result={})
+
+    monkeypatch.setattr("agent.engine.deepagents_runner.checkpoint_tool", reject)
+    runner, _ = engine(
+        [call(), answer()], [plugin(run=execute)], max_loop=1, checkpoint_run_id="root"
+    )
+    with pytest.raises(AgentExc):
+        _ = [r async for r in runner.run(span, trace)]
+    assert invoked == []
 
 
 @pytest.mark.asyncio

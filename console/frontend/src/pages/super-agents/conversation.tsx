@@ -48,6 +48,14 @@ import MemberExecutionPanel, {
   isPendingTaskStatus,
   RUN_STATUS_LABELS,
 } from './components/member-execution-panel';
+import {
+  applySuperRunEvent,
+  canSummarizeSuperRun,
+  hasPersistedSuperRequest,
+  resolveSuperRequest,
+  upsertSuperRun,
+  type PendingSuperRequest,
+} from './run-state';
 import styles from './workspace.module.scss';
 
 interface TurnProps {
@@ -56,6 +64,7 @@ interface TurnProps {
   readonly openFiles: (task: Dispatch) => void;
   readonly onSummarize: (id: string) => void;
   readonly summarizing: boolean;
+  readonly summarizeDisabled?: boolean;
 }
 
 function Turn({
@@ -64,12 +73,12 @@ function Turn({
   openFiles,
   onSummarize,
   summarizing,
+  summarizeDisabled = false,
 }: TurnProps): ReactElement {
   const members = new Map<string, Dispatch>();
   const activity = new Map<string, MemberActivity[]>();
   const routingMessages = new Map<string, RoutingMessage>();
   let stage = '';
-  let possiblySummarize = false;
   const errors = new Set<string>();
   for (const item of run.events || []) {
     if (item.type === 'dispatch') {
@@ -87,9 +96,9 @@ function Turn({
       routingMessages.set(item.data.id, item.data);
     } else if (item.type === 'error') {
       if (item.data.message) errors.add(item.data.message);
-      possiblySummarize ||= item.data.code === 'summary_failed';
     }
   }
+  const possiblySummarize = canSummarizeSuperRun(run);
 
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
@@ -213,6 +222,7 @@ function Turn({
               <Button
                 size="small"
                 loading={summarizing}
+                disabled={summarizeDisabled && !summarizing}
                 onClick={() => onSummarize(run.id)}
               >
                 重新汇总
@@ -274,12 +284,7 @@ export default function SuperConversation({
   const mounted = useRef(false);
   const action = useRef(false);
   const stream = useRef<AbortController | null>(null);
-  const retry = useRef<{
-    message: string;
-    requestId: string;
-    attachments: string;
-    session: string;
-  } | null>(null);
+  const retry = useRef<PendingSuperRequest | null>(null);
   const readSequence = useRef(0);
   const scroll = useRef<HTMLDivElement>(null);
   const followOutput = useRef(true);
@@ -288,7 +293,22 @@ export default function SuperConversation({
   const activeRun = runs.find(run => run.status === 'running');
   const busy = sending || Boolean(activeRun);
 
-  const readMessages = async (sid: string) => {
+  const reconcileRetry = (found: Run[]) => {
+    const pending = retry.current;
+    if (!pending || !hasPersistedSuperRequest(found, pending)) return;
+    retry.current = null;
+    setDraft(current => (current.trim() === pending.message ? '' : current));
+    setFiles(current =>
+      JSON.stringify(current.map(file => file.id)) === pending.attachments
+        ? []
+        : current
+    );
+  };
+
+  const readMessages = async (
+    sid: string,
+    { clearActionError = false }: { clearActionError?: boolean } = {}
+  ) => {
     const sequence = ++readSequence.current;
     setReading(true);
     setReadError('');
@@ -298,8 +318,11 @@ export default function SuperConversation({
         mounted.current &&
         sequence === readSequence.current &&
         sessionRef.current === sid
-      )
+      ) {
+        reconcileRetry(found);
         setRuns(found);
+        if (clearActionError) setActionError('');
+      }
     } catch (cause) {
       if (mounted.current && sequence === readSequence.current)
         setReadError(errorText(cause));
@@ -311,6 +334,7 @@ export default function SuperConversation({
 
   const selectSession = (sid: string | null) => {
     followOutput.current = true;
+    retry.current = null;
     sessionRef.current = sid;
     setSession(sid);
     setFiles([]);
@@ -359,6 +383,7 @@ export default function SuperConversation({
   const createSession = async () => {
     const created = await createSuperAgentSession(id, kind);
     if (mounted.current) {
+      retry.current = null;
       setSessionFilter('');
       setSessions(previous => [created, ...previous]);
       sessionRef.current = created.id;
@@ -390,6 +415,7 @@ export default function SuperConversation({
       if (event.type === 'run') {
         runId = event.data.id;
         const receivedId = runId;
+        if (!summary) retry.current = null;
         const question = event.data.question || message;
         const sessionId = event.data.sessionId;
         setSessions(current => {
@@ -405,40 +431,23 @@ export default function SuperConversation({
           ];
         });
         setRuns(current =>
-          current.some(item => item.id === receivedId)
-            ? current
-            : [
-                ...current,
-                {
-                  id: receivedId,
-                  question,
-                  files: summary ? [] : files,
-                  answer: '',
-                  status: 'running',
-                  events: summary
-                    ? [{ type: 'stage', data: { stage: 'summarizing' } }]
-                    : [],
-                  createdAt: new Date().toISOString(),
-                },
-              ]
+          upsertSuperRun(current, {
+            id: receivedId,
+            question,
+            files: summary ? [] : files,
+            answer: '',
+            status: 'running',
+            events: summary
+              ? [{ type: 'stage', data: { stage: 'summarizing' } }]
+              : [],
+            createdAt: new Date().toISOString(),
+          })
         );
         return;
       }
       if (!runId) return;
       const receivedId = runId;
-      setRuns(current =>
-        current.map(item => {
-          if (item.id !== receivedId) return item;
-          if (event.type === 'delta')
-            return {
-              ...item,
-              answer: item.answer + (event.data.content || ''),
-            };
-          if (event.type === 'end')
-            return { ...item, status: event.data.status };
-          return { ...item, events: [...item.events, event] };
-        })
-      );
+      setRuns(current => applySuperRunEvent(current, receivedId, event));
     };
     return { onEvent, acknowledged: () => runId !== null };
   };
@@ -466,23 +475,27 @@ export default function SuperConversation({
     const consumer = consumeTurn(message);
     let selected: string | null = null;
     try {
-      selected = sessionRef.current || (await createSession());
+      const existingSession = sessionRef.current;
+      selected = existingSession || (await createSession());
       if (controller.signal.aborted) return;
-      const earlier = retry.current;
-      const attachments = JSON.stringify(files.map(file => file.id));
-      const request =
-        earlier?.message === message &&
-        earlier.session === selected &&
-        earlier.attachments === attachments
-          ? earlier
-          : { message, attachments, session: selected, requestId: uuid() };
+      const fileIds = files.map(file => file.id);
+      const request = resolveSuperRequest(
+        retry.current,
+        {
+          session: selected,
+          message,
+          fileIds,
+          knownRunIds: existingSession ? runs.map(item => item.id) : [],
+        },
+        uuid
+      );
       retry.current = request;
       await streamSuperAgent(
         id,
         selected,
         {
           message,
-          files: files.map(file => file.id),
+          files: fileIds,
           requestId: request.requestId,
         },
         consumer.onEvent,
@@ -497,10 +510,11 @@ export default function SuperConversation({
         setActionError(errorText(cause));
       }
     } finally {
-      stream.current = null;
+      if (stream.current === controller) stream.current = null;
       if (
         mounted.current &&
         selected &&
+        !controller.signal.aborted &&
         (consumer.acknowledged() || retry.current)
       )
         await readMessages(selected);
@@ -511,12 +525,31 @@ export default function SuperConversation({
 
   const stop = async () => {
     if (!activeRun || stopping) return;
+    const targetId = activeRun.id;
+    const sid = sessionRef.current;
     setStopping(true);
     setActionError('');
     try {
-      await stopSuperAgentRun(id, activeRun.id);
-      if (mounted.current && !sending && sessionRef.current)
-        await readMessages(sessionRef.current);
+      await stopSuperAgentRun(id, targetId);
+      stream.current?.abort();
+      if (!sid) return;
+      for (let attempt = 0; attempt < 40 && mounted.current; attempt++) {
+        const sequence = ++readSequence.current;
+        const found = await getSuperAgentMessages(id, sid);
+        if (
+          !mounted.current ||
+          sequence !== readSequence.current ||
+          sessionRef.current !== sid
+        )
+          return;
+        reconcileRetry(found);
+        setRuns(found);
+        const stopped = found.find(row => row.id === targetId);
+        if (stopped && stopped.status !== 'running') return;
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      if (mounted.current)
+        setActionError('停止请求已提交，终态尚未确认，请刷新历史查看。');
     } catch (cause) {
       if (mounted.current) setActionError(errorText(cause));
     } finally {
@@ -549,7 +582,11 @@ export default function SuperConversation({
     } finally {
       if (stream.current === controller) stream.current = null;
       if (mounted.current) {
-        if (sessionRef.current && consumer.acknowledged())
+        if (
+          sessionRef.current &&
+          !controller.signal.aborted &&
+          consumer.acknowledged()
+        )
           await readMessages(sessionRef.current);
         setSummarizing(null);
         setSending(false);
@@ -735,6 +772,20 @@ export default function SuperConversation({
             )}
           </div>
           <div className={styles.paneToolbarActions}>
+            {session && (
+              <Button
+                type="text"
+                size="small"
+                className={styles.toolbarBtn}
+                icon={<ReloadOutlined />}
+                disabled={sending || reading || stopping}
+                onClick={() =>
+                  void readMessages(session, { clearActionError: true })
+                }
+              >
+                刷新历史
+              </Button>
+            )}
             <Button
               ref={historyButton}
               type="text"
@@ -816,6 +867,7 @@ export default function SuperConversation({
               openFiles={setFileMember}
               onSummarize={rid => void summarize(rid)}
               summarizing={summarizing === run.id}
+              summarizeDisabled={busy || stopping || reading}
             />
           ))}
         </div>
@@ -828,6 +880,19 @@ export default function SuperConversation({
                 type="error"
                 showIcon
                 message={actionError}
+                action={
+                  session ? (
+                    <Button
+                      size="small"
+                      disabled={sending || reading || stopping}
+                      onClick={() =>
+                        void readMessages(session, { clearActionError: true })
+                      }
+                    >
+                      刷新历史
+                    </Button>
+                  ) : undefined
+                }
               />
             )}
             {!ready && (
@@ -924,7 +989,11 @@ export default function SuperConversation({
                           size="small"
                           className={styles.roundButton}
                           icon={<ReloadOutlined />}
-                          onClick={() => void readMessages(session)}
+                          onClick={() =>
+                            void readMessages(session, {
+                              clearActionError: true,
+                            })
+                          }
                         >
                           刷新进度
                         </Button>
