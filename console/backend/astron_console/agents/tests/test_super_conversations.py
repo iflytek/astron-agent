@@ -756,6 +756,27 @@ class SuperConversationTests(TransactionTestCase):
         self.assertEqual(self.session.agentrun_set.get().status, "cancelled")
         self.assertFalse(AgentSession.objects.filter(kind="dispatch", agent_id=writer.pk).exists())
 
+    def test_member_lock_does_not_join_sessions_or_include_unrelated_runs(self):
+        from django.db import transaction
+
+        parent = AgentRun.objects.create(session=self.session, question="router")
+        member_session = AgentSession.objects.create(
+            agent_id=self.worker.pk, uid=self.user.pk, kind="dispatch"
+        )
+        member = AgentRun.objects.create(
+            session=member_session, question="work", definition={"superRunId": parent.pk}
+        )
+        unrelated = AgentRun.objects.create(
+            session=member_session, question="other", definition={"superRunId": "other"}
+        )
+        with transaction.atomic():
+            parent = AgentRun.objects.select_for_update().get(pk=parent.pk)
+            for mapping in ({}, {"one": member.pk, "two": unrelated.pk}):
+                parent.definition["memberRuns"] = mapping
+                locked = super_conversations.locked_members(parent)
+                self.assertNotIn(" JOIN ", str(locked.query))
+                self.assertEqual(list(locked), [member])
+
     def test_stop_and_delete_close_legacy_member_and_workflow_immediately(self):
         from datetime import timedelta
 

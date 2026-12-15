@@ -252,6 +252,8 @@ test('SessionMessages allows recovery regenerate with media outputs, sends scope
   ];
   let seq = 0;
   const streamCalls = [];
+  let readHistory = async () => history;
+  let stopRun = async () => undefined;
   let streamImpl = async () => {
     throw new Error('network lost');
   };
@@ -290,12 +292,12 @@ test('SessionMessages allows recovery regenerate with media outputs, sends scope
     '@/assets/imgs/avatars/agent-chat-avatar.svg': 'avatar.svg',
     '@/assets/imgs/avatars/agent-debug-robot-icon.svg': 'debug.svg',
     '@/services/agents': {
-      getAgentMessages: async () => history,
+      getAgentMessages: () => readHistory(),
       streamAgentRun: async (_id, _sid, payload, handlers, signal) => {
         streamCalls.push(payload);
         return streamImpl(payload, handlers, signal);
       },
-      stopAgentRun: async () => undefined,
+      stopAgentRun: () => stopRun(),
       steerAgentRun: async () => undefined,
       uploadAgentFile: async () => undefined,
       createAgentSession: async () => undefined,
@@ -427,6 +429,48 @@ test('SessionMessages allows recovery regenerate with media outputs, sends scope
   assert.equal(streamCalls.length, 7);
   assert.equal(streamCalls[6].requestId, 'uuid-6');
   assert.equal(streamCalls[6].regenerateId, 'run-recovery-img');
+
+  // The stream can end before the stop response. Its final GET then loses
+  // to the stop poll, which cancels duplicate requests in the HTTP client.
+  let finishStream;
+  let finishStop;
+  let cancelRead;
+  let reads = 0;
+  const stopped = {
+    ...initial(),
+    id: 'stop-race',
+    status: 'cancelled',
+    answer: '已保留的回答',
+    createdAt: '2026-12-14T00:03:00Z',
+  };
+  streamImpl = async (_payload, handlers) => {
+    handlers.onRun({ id: stopped.id, sessionId: 'sess-1' });
+    await new Promise(resolve => {
+      finishStream = resolve;
+    });
+    handlers.onEnd({ id: stopped.id, status: 'cancelled' });
+  };
+  stopRun = () => new Promise(resolve => (finishStop = resolve));
+  readHistory = async () => {
+    if (++reads === 1)
+      return new Promise((_, reject) => {
+        cancelRead = reject;
+      });
+    cancelRead(new Error('get&/agents/1/sessions/sess-1/messages&&&&'));
+    return [...history, stopped];
+  };
+  await act(async () => composer().props.onSend());
+  await act(async () => composer().props.onStop());
+  await act(async () => finishStream());
+  await act(async () => finishStop());
+  assert.equal(reads, 2);
+  assert.equal(composer().props.active, false);
+  const rendered = renderer.root
+    .findAll(node => typeof node.props.children === 'string')
+    .map(node => node.props.children)
+    .join(' ');
+  assert.match(rendered, /已保留的回答/);
+  assert.doesNotMatch(rendered, /get&\/agents/);
 
   await act(async () => {
     renderer.unmount();

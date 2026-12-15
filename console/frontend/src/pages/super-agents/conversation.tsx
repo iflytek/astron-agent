@@ -291,7 +291,7 @@ export default function SuperConversation({
   const historyButton = useRef<HTMLButtonElement>(null);
 
   const activeRun = runs.find(run => run.status === 'running');
-  const busy = sending || Boolean(activeRun);
+  const busy = sending || stopping || Boolean(activeRun);
 
   const reconcileRetry = (found: Run[]) => {
     const pending = retry.current;
@@ -531,8 +531,12 @@ export default function SuperConversation({
     setActionError('');
     try {
       await stopSuperAgentRun(id, targetId);
+      if (!mounted.current || !sid || sessionRef.current !== sid) return;
       stream.current?.abort();
-      if (!sid) return;
+      // Superseded reads skip their finally handler. Release the loading
+      // state here while the stop poll owns the session.
+      setReading(false);
+      setReadError('');
       for (let attempt = 0; attempt < 40 && mounted.current; attempt++) {
         const sequence = ++readSequence.current;
         const found = await getSuperAgentMessages(id, sid);
@@ -545,7 +549,10 @@ export default function SuperConversation({
         reconcileRetry(found);
         setRuns(found);
         const stopped = found.find(row => row.id === targetId);
-        if (stopped && stopped.status !== 'running') return;
+        if (stopped && stopped.status !== 'running') {
+          setActionError('');
+          return;
+        }
         await new Promise(resolve => setTimeout(resolve, 250));
       }
       if (mounted.current)
@@ -984,7 +991,7 @@ export default function SuperConversation({
                 <div className={styles.composerActions}>
                   {busy ? (
                     <>
-                      {!sending && session && (
+                      {!sending && !stopping && session && (
                         <Button
                           size="small"
                           className={styles.roundButton}

@@ -425,6 +425,7 @@ export function SessionMessages({
       : agent.chatMediaCapabilities;
   const attachmentState = attachmentSupport(files, capabilities);
   const stream = useRef<AbortController | null>(null);
+  const readSequence = useRef(0);
   const runId = useRef('');
   const alive = useRef(true);
   const sending = useRef(false);
@@ -509,6 +510,7 @@ export function SessionMessages({
     return () => {
       active = false;
       alive.current = false;
+      readSequence.current++;
       stream.current?.abort();
     };
   }, [
@@ -581,8 +583,10 @@ export function SessionMessages({
   ]);
 
   const refresh = async () => {
-    const result = await getAgentMessages(agent.id, session.id);
-    if (alive.current) {
+    const sequence = ++readSequence.current;
+    try {
+      const result = await getAgentMessages(agent.id, session.id);
+      if (!alive.current || sequence !== readSequence.current) return;
       reconcilePendingRequest(result);
       reconcileSteering(result);
       setRuns(result);
@@ -590,6 +594,8 @@ export function SessionMessages({
       setHistoryLoaded(true);
       setError('');
       onChanged();
+    } catch (reason) {
+      if (alive.current && sequence === readSequence.current) throw reason;
     }
   };
 
@@ -664,6 +670,7 @@ export function SessionMessages({
     }
     followsLatest.current = true;
     const apply = (event: RunEvent) => {
+      if (controller.signal.aborted) return;
       attempt = reduceRun(attempt, event);
       const next = attempt;
       if (event.type === 'run') {
@@ -699,9 +706,12 @@ export function SessionMessages({
         controller.signal
       );
       pendingRequest.current = null;
-      if (alive.current && !controller.signal.aborted) await refresh();
+      // A history read failure after SSE end is not a stream interruption.
+      if (alive.current && !controller.signal.aborted) {
+        await refresh().catch(reason => setHistoryError(errorText(reason)));
+      }
     } catch (reason) {
-      if (alive.current) {
+      if (alive.current && !controller.signal.aborted) {
         const message = errorText(reason);
         if (acknowledged) {
           attempt = interruptRun(attempt, message);
@@ -716,13 +726,11 @@ export function SessionMessages({
           }
         }
         setError(message);
-        if (!controller.signal.aborted) {
-          try {
-            await refresh();
-            if (!acknowledged && pendingRequest.current) setError(message);
-          } catch (readError) {
-            if (alive.current) setHistoryError(errorText(readError));
-          }
+        try {
+          await refresh();
+          if (!acknowledged && pendingRequest.current) setError(message);
+        } catch (readError) {
+          if (alive.current) setHistoryError(errorText(readError));
         }
       }
     } finally {
@@ -797,7 +805,10 @@ export function SessionMessages({
     setStopping(true);
     setError('');
     try {
-      await stopAgentRun(agent.id, runId.current);
+      await stopAgentRun(agent.id, targetId);
+      if (!alive.current) return;
+      // The stop poll supersedes any in-flight end-of-stream refresh.
+      readSequence.current++;
       stream.current?.abort();
       // Wait for the server checkpoint after upstream cancellation; do not label a pending stop as cancelled.
       for (let retry = 0; retry < 40 && alive.current; retry++) {
@@ -806,9 +817,11 @@ export function SessionMessages({
         reconcilePendingRequest(result);
         reconcileSteering(result);
         setRuns(result);
-        const stopped = result.find(row => row.id === runId.current);
+        const stopped = result.find(row => row.id === targetId);
         if (stopped && stopped.status !== 'running') {
           setHistoryLoaded(true);
+          setHistoryError('');
+          setError('');
           onChanged();
           return;
         }

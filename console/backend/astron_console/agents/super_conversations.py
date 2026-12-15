@@ -193,13 +193,13 @@ def owned_run(request, agent_id, run_id):
 
 
 def locked_members(parent):
-    # Older parents only have the reverse link in each member's frozen definition.
-    children = AgentRun.objects.select_for_update().filter(
-        session__kind="dispatch", definition__superRunId=parent.pk
-    )
+    # prepare_member also locks the parent, so membership is stable here.
+    # Do not lock the joined session: child finalization locks session before run.
+    children = AgentRun.objects.filter(session__kind="dispatch", definition__superRunId=parent.pk)
     if mapping := parent.definition.get("memberRuns"):
         children = children.filter(pk__in=mapping.values())
-    return children.order_by("pk")
+    member_ids = list(children.values_list("pk", flat=True))
+    return AgentRun.objects.select_for_update().filter(pk__in=member_ids).order_by("pk")
 
 
 @transaction.atomic
