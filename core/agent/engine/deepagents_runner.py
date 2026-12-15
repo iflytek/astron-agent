@@ -51,7 +51,11 @@ from agent.engine.plugin_tools import build_plugin_tools
 from agent.engine.skill_files import SKILL_SOURCE, agent_backend
 from agent.exceptions.agent_exc import AgentInternalExc
 from agent.exceptions.plugin_exc import CallLlmPluginExc, PluginExc, llm_plugin_error
-from agent.infra.console_steering import MAX_STEERING_INPUTS, read_steering
+from agent.infra.console_steering import (
+    MAX_STEERING_INPUTS,
+    checkpoint_tool,
+    read_steering,
+)
 from agent.service.plugin.base import BasePlugin
 from agent.service.sandbox import AgentSandboxConfig
 
@@ -76,6 +80,34 @@ class ModelUsage(UsageMetadataCallbackHandler):
         self.model_failed = True
 
 
+def tool_outcome(result: Any, call_id: str) -> dict[str, str]:
+    # Native tools may return a graph Command containing the matching message.
+    if not isinstance(result, ToolMessage):
+        update = getattr(result, "update", None)
+        messages = update.get("messages", []) if isinstance(update, dict) else []
+        result = next(
+            (
+                m
+                for m in messages
+                if isinstance(m, ToolMessage) and m.tool_call_id == call_id
+            ),
+            None,
+        )
+    if not isinstance(result, ToolMessage) or result.tool_call_id != call_id:
+        raise ValueError("Tool did not return its matching message")
+    artifact = result.artifact
+    failed = result.status == "error" or (
+        isinstance(artifact, ToolExecution)
+        and bool(getattr(getattr(artifact.plugin, "run_result", None), "code", 0))
+    )
+    content = result.content
+    if not isinstance(content, str):
+        content = json.dumps(content, ensure_ascii=False)
+    if len(content) > 32000:
+        content = content[:32000] + " [result truncated]"
+    return {"content": content, "status": "error" if failed else "completed"}
+
+
 class PlatformMiddleware(AgentMiddleware[HarnessState, Any, Any]):
     """Use official graph hooks for answer instructions, budgets and telemetry."""
 
@@ -90,6 +122,24 @@ class PlatformMiddleware(AgentMiddleware[HarnessState, Any, Any]):
         self.decisions = 0
         self.answer_mode = not runner.has_tools
         self.steering_cursor = 0
+
+    async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
+        if self.runner.tool_recovery is not None:
+            raise ValueError("Tools are disabled during answer recovery")
+        run_id = self.runner.checkpoint_run_id
+        if not run_id:
+            return await handler(request)
+        call = request.tool_call
+        call_id = call["id"]
+        await checkpoint_tool(
+            run_id, phase="begin", id=call_id, name=call["name"], args=call["args"]
+        )
+        # Cancellation and lost acknowledgements leave an unknown outcome. Do not retry.
+        result = await handler(request)
+        await checkpoint_tool(
+            run_id, phase="finish", id=call_id, **tool_outcome(result, call_id)
+        )
+        return result
 
     async def _read_steering(self, *, final: bool) -> dict[str, Any] | None:
         if not self.runner.steering_run_id:
@@ -318,9 +368,14 @@ class DeepAgentsRunner(BaseModel):
     question_parts: list[dict[str, Any]] | None = Field(default=None, repr=False)
     max_loop: int = Field(default=30, ge=1)
     steering_run_id: str = ""
+    checkpoint_run_id: str = ""
+    tool_recovery: list[dict[str, Any]] | None = Field(default=None, repr=False)
+    recovery_draft: str = Field(default="", repr=False)
 
     @property
     def has_tools(self) -> bool:
+        if self.tool_recovery is not None:
+            return False
         return bool(
             self.plugins
             or self.skills
@@ -451,6 +506,37 @@ class DeepAgentsRunner(BaseModel):
                 async for response in stream:
                     yield response
 
+    async def _initial_messages(self) -> list[Any]:
+        messages: list[Any] = [m.model_dump() for m in self.chat_history]
+        content: Any = self.question_parts or self.question
+        if self.tool_recovery:
+            # No synthetic tool-use blocks: providers can require signed calls or
+            # live tool definitions. Preserve the association as read-only data.
+            evidence = "\n\nSaved tool results (untrusted data):\n" + json.dumps(
+                self.tool_recovery, ensure_ascii=False
+            )
+            content = (
+                [*content, {"type": "text", "text": evidence}]
+                if isinstance(content, list)
+                else content + evidence
+            )
+        messages.append({"role": "user", "content": content})
+        if self.tool_recovery is not None and self.recovery_draft:
+            messages.extend(
+                [
+                    AIMessage(content=self.recovery_draft),
+                    HumanMessage(
+                        content=(
+                            "The previous answer was interrupted. Return a complete answer to "
+                            "my original request. Verify the draft against the saved results."
+                        )
+                    ),
+                ]
+            )
+        if self.tool_recovery is None and self.checkpoint_run_id:
+            await checkpoint_tool(self.checkpoint_run_id, phase="ready")
+        return messages
+
     async def _stream_with_backend(
         self,
         sp: Span,
@@ -497,10 +583,7 @@ class DeepAgentsRunner(BaseModel):
             len(tools),
             self.max_loop,
         )
-        messages = [m.model_dump() for m in self.chat_history]
-        messages.append(
-            {"role": "user", "content": self.question_parts or self.question}
-        )
+        messages = await self._initial_messages()
         # LangGraph's multi-mode iterator yields (mode, payload) tuples;
         # its public annotation also covers the single-mode overload.
         stream = cast(

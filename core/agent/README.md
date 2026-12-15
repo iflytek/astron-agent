@@ -4,6 +4,14 @@ Agent 服务的智能体执行使用 **Deep Agents 0.7.29**。普通模型推理
 
 独立 Agent 和发布 Agent 由 Console 直接调用 `/agent/v1/custom/chat/completions`。工作流 Agent 节点先向 Console 解析已授权的版本和运行配置，再把它转发至同一接口。后续由 `WorkflowAgentRunnerBuilder` 构建 `DeepAgentsRunner`，调用官方 LangChain provider 和平台插件。外部请求、鉴权、SSE chunk、stop / `[DONE]` 和节点追踪由平台 API 层处理。
 
+## 停止与恢复
+
+Console 发起的独立 Agent、发布 Agent 和 Super Agent 成员执行使用 `meta_data.tool_checkpoint`。启用前请确保 Console 的内部接口 `POST /agents/internal/runs/{run_id}/tools` 可从 Agent 访问，沿用追加指令的内部身份。先升级 Core，再更新 Console。工具开始前必须收到登记成功的确认，结果按调用 ID 保存。工作流节点沿用原调用协议。
+
+控制台普通会话的 `stream` 可传 `requestId`（不超过 128 字符）。网络重试使用相同标识和相同请求体。运行中请刷新历史，终态会回放。重答传 `regenerateId`，如果已有工具调用，系统用已保存的工具消息重新生成答案，禁用本次工具执行。已登记但未确认返回、未记录检查点的旧中断均需核对外部操作。过大的参数和结果会标注省略或截断。发送新问题会开始独立执行。
+
+在 Super Agent 历史中选择「重新汇总」可使用已保存的成员结果，不会再次派发。停止会取消流和本地协程，已经送到外部的请求可能仍然完成。恢复前请核对未确认的消息发送、写入或文件生成。
+
 ## 纯模型推理
 
 `POST /agent/v1/llm/chat/completions` 接收 `model_config`（`provider / domain / api / api_key`）、`messages`、`parameters`、`timeout`、`meta_data`、`uid` 和 `stream: true`。协议选择为 `openai`、`anthropic` 或 `google`；品牌不决定协议。地址使用 HTTP(S)，凭据由调用方从授权模型配置提供，不自动查询 MaaS。请求需要 `X-Workflow-Internal-Key` 和应用身份 `x-consumer-username`。
