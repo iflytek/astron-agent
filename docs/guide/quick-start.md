@@ -2,13 +2,7 @@
 
 > The default Compose stack starts without copying or editing `.env`. New users register at `/register`; existing users retain their UID and receive an operator-issued password-reset link. Preserve business data and persistent credentials during upgrades.
 
-This page keeps the shortest path for first-time evaluation. Start with a local environment, then move to the full deployment and configuration references when needed.
-
-## Who Should Start Here
-
-- Developers who want to verify internal accounts locally first
-- Teams that need a sign-in capable demo environment quickly
-- Users who plan to move from Docker Compose to Helm or production settings later
+You need Git and Docker with Compose. After starting the stack with the two steps below, open the [local registration page](http://localhost/register) and create an account. Sign in to the Astron Agent console to configure your model provider.
 
 ## Two Steps To Get Running
 
