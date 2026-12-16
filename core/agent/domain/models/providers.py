@@ -56,6 +56,18 @@ def _create_anthropic_model(options: dict[str, Any], endpoint: str) -> BaseChatM
     return ChatAnthropic(**options)
 
 
+def _google_model_endpoint(endpoint: str) -> tuple[str, str | None]:
+    endpoint_path = endpoint.partition("?")[0]
+    version_match = re.search(r"/(v1(?:beta)?)(?:/|$)", endpoint_path)
+    api_suffix = re.search(
+        r"/v1(?:beta)?(?:/models/[^/]+)?(?::(?:stream)?[Gg]enerateContent)?$",
+        endpoint_path,
+    )
+    if api_suffix:
+        endpoint = endpoint_path[: api_suffix.start()]
+    return endpoint, version_match.group(1) if version_match else None
+
+
 async def create_provider_model(
     *,
     model_name: str,
@@ -95,18 +107,13 @@ async def create_provider_model(
         elif normalized == "google":
             stop = options.get("stop")
             options["stop"] = [stop] if isinstance(stop, str) else stop
-            version_match = re.search(r"/(v1(?:beta)?)(?:/|$)", endpoint)
-            endpoint = re.sub(
-                r"/v1(?:beta)?(?:/models/[^/?]+)?(?::(?:stream)?[Gg]enerateContent)?(?:\?.*)?$",
-                "",
-                endpoint,
-            )
+            endpoint, api_version = _google_model_endpoint(endpoint)
             options.pop("timeout")
             google_model = ChatGoogleGenerativeAI(
                 **options,
                 vertexai=False,
                 base_url=endpoint or None,
-                api_version=version_match.group(1) if version_match else None,
+                api_version=api_version,
                 timeout=timeout,
             )
             await http_client.aclose()

@@ -747,13 +747,18 @@ def turns(request, workflow_id):
             else clarification
         )
         status = "plan" if candidate is not None else "clarification" if question else "failed"
-    except (UpstreamError, ValidationError, PermissionDenied, Http404) as exc:
+    except UpstreamError as exc:
+        message = exc.public_message
+        WorkflowAuthoringTurn.objects.filter(pk=key, status="generating").update(
+            status="failed", validation={"issues": [message]}, candidate=graph
+        )
+        logger.warning("Authoring upstream failed workflow=%s turn=%s", workflow.pk, key)
+        return response(message=message, status=502)
+    except (ValidationError, PermissionDenied, Http404) as exc:
         issues = (
             exc.messages
             if isinstance(exc, ValidationError)
-            else [
-                str(exc) if isinstance(exc, UpstreamError) else "资源不可用或无权访问，请重新选择。"
-            ]
+            else ["资源不可用或无权访问，请重新选择。"]
         )
         WorkflowAuthoringTurn.objects.filter(pk=key, status="generating").update(
             status="failed", validation={"issues": issues}, candidate=graph
@@ -761,8 +766,6 @@ def turns(request, workflow_id):
         logger.warning(
             "Authoring failed workflow=%s turn=%s error=%s", workflow.pk, key, type(exc).__name__
         )
-        if isinstance(exc, UpstreamError):
-            return response(message=issues[0], status=502)
         raise
     # Recheck membership after the slow call; cancellation and later writes win.
     workflow = get_by_id(scope_for(request, WRITE), workflow_id, WRITE)
