@@ -29,6 +29,18 @@ from astron_console.spaces.models import GroupVisibility
 from astron_console.workflows.models import Workflow, WorkflowVersion
 
 
+def xlsx_upload(headers, values):
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    workbook.active.append(headers)
+    workbook.active.append(values)
+    data = io.BytesIO()
+    workbook.save(data)
+    workbook.close()
+    return SimpleUploadedFile("data.xlsx", data.getvalue())
+
+
 class ResourceTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(
@@ -507,6 +519,36 @@ class ResourceTests(TestCase):
         self.assertEqual(result.status_code, 400)
         database.assert_not_called()
         rag.assert_not_called()
+
+    @patch("astron_console.knowledge.clients.database")
+    def test_duplicate_xlsx_headers_rejected_before_insert(self, database):
+        db = Database.objects.create(name="db", uid=self.user.pk, db_id=733)
+        table = DatabaseTable.objects.create(db_id=db.pk, name="notes")
+        DatabaseField.objects.create(tb_id=table.pk, name="title", type="String")
+        database.return_value = {"exec_success": []}
+        response = self.client.post(
+            "/db/import-table-data",
+            {
+                "tbId": table.pk,
+                "execDev": 1,
+                "file": xlsx_upload(["title", "title"], ["first", "second"]),
+            },
+        )
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertIn("表头重复", response.json()["message"])
+        database.assert_not_called()
+
+    def test_field_import_checks_string_keys_and_preserves_column_positions(self):
+        response = self.client.post(
+            "/db/import-field-list", {"file": xlsx_upload([1, "1"], ["first", "second"])}
+        )
+        self.assertEqual(response.status_code, 400, response.content)
+        response = self.client.post(
+            "/db/import-field-list",
+            {"file": xlsx_upload(["name", None, None, "type"], ["title", None, None, "String"])},
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["data"], [{"name": "title", "type": "String"}])
 
     @patch("astron_console.knowledge.databases.dml")
     def test_database_export_all_pages_and_selection(self, dml):
