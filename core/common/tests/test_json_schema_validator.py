@@ -715,3 +715,39 @@ class TestJsonSchemaValidator:
             assert is_valid is True
             assert fixed_data["age"] == 25
             assert isinstance(fixed_data["age"], int)
+
+
+class TestExtraObjectProperties:
+    """Regression tests for object keys not declared in properties."""
+
+    def _schema(self, additional_properties=None):
+        user_schema = {
+            "type": "object",
+            "properties": {"age": {"type": "integer"}},
+            "required": ["age"],
+        }
+        if additional_properties is not None:
+            user_schema["additionalProperties"] = additional_properties
+        return {
+            "type": "object",
+            "properties": {"user": user_schema},
+            "required": ["user"],
+        }
+
+    def test_allowed_extra_property_is_preserved(self) -> None:
+        validator = JsonSchemaValidator(self._schema())
+        is_valid, fixed_data = validator.validate_and_fix(
+            {"user": {"age": "25", "extra": "keep", "nested": {"a": 1}}}
+        )
+        assert is_valid is True
+        assert fixed_data["user"]["age"] == 25
+        assert fixed_data["user"]["extra"] == "keep"
+        assert fixed_data["user"]["nested"] == {"a": 1}
+
+    def test_additional_properties_false_still_fails_validation(self) -> None:
+        validator = JsonSchemaValidator(self._schema(additional_properties=False))
+        is_valid, fixed_data = validator.validate_and_fix(
+            {"user": {"age": "25", "extra": "keep"}}
+        )
+        assert is_valid is False
+        assert fixed_data["user"]["age"] == 25

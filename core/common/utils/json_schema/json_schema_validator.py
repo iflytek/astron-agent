@@ -110,8 +110,12 @@ class JsonSchemaValidator:
             case "object":
                 if isinstance(value, dict):
                     for key, val in value.items():
+                        # Keys not declared in properties have no sub-schema;
+                        # pass an empty one so the value is kept unchanged.
+                        # Whether extra keys are allowed at all is left to
+                        # validation, which still honours additionalProperties.
                         value[key] = self._fix_type(
-                            val, props.get("properties", {}).get(key, "")
+                            val, props.get("properties", {}).get(key, {})
                         )
                     return value
                 return {}  # Return empty dict for non-dict values
