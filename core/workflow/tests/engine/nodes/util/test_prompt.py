@@ -1,6 +1,6 @@
 import pytest
 
-from workflow.engine.nodes.util.prompt import PromptUtils
+from workflow.engine.nodes.util.prompt import PromptUtils, parse_nested_array
 
 
 @pytest.mark.parametrize(
@@ -86,3 +86,24 @@ def test_complex_valid_expressions(template: str, expected: list[str]) -> None:
     More complex but valid expressions should be accepted.
     """
     assert PromptUtils.get_placeholders(template) == expected
+
+
+def test_parse_nested_array_negative_index() -> None:
+    arr = [["a", "b"], ["c", "d"], ["e", "f"]]
+    # negative index alone reads from the end, like normal Python indexing
+    assert parse_nested_array(arr, "arr[-1]") == ["e", "f"]
+    # negative index followed by a positive index
+    assert parse_nested_array(arr, "arr[-2][0]") == "c"
+    assert parse_nested_array(arr, "arr[-1][-1]") == "f"
+
+
+def test_parse_nested_array_out_of_range_negative_index() -> None:
+    arr = [1, 2, 3]
+    assert parse_nested_array(arr, "arr[-4]") == ""
+    assert parse_nested_array(arr, "arr[3]") == ""
+
+
+def test_parse_nested_array_positive_index_unchanged() -> None:
+    arr = [["a", "b"], ["c", "d"]]
+    assert parse_nested_array(arr, "arr[0]") == ["a", "b"]
+    assert parse_nested_array(arr, "arr[1][0]") == "c"
