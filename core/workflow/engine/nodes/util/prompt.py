@@ -37,7 +37,9 @@ def parse_nested_array(arr: list, index_str: str) -> Union[Any, None]:
     import re
 
     # Extract indices from array expression, e.g., 'arr_arr_input[0][0]' -> ['0', '0']
-    index_list = re.findall(r"\[(\d+)\]", index_str)
+    # Negative indices are accepted by the placeholder parser, so keep them here
+    # and apply normal Python indexing below.
+    index_list = re.findall(r"\[(-?\d+)\]", index_str)
     if not index_list:
         return arr
 
@@ -46,7 +48,9 @@ def parse_nested_array(arr: list, index_str: str) -> Union[Any, None]:
     # Iteratively parse array values using extracted indices
     result = arr
     for idx in indices:
-        if not isinstance(result, (list, tuple)) or idx < 0 or idx >= len(result):
+        if not isinstance(result, (list, tuple)) or not -len(result) <= idx < len(
+            result
+        ):
             return ""
         result = result[idx]
     return result
