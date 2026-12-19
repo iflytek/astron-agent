@@ -568,6 +568,18 @@ class IFElseNode(BaseNode):
         """
         return not self._assert_empty(actual_value, input_condition)
 
+    @staticmethod
+    def _numeric_operand(value: Any) -> int | float:
+        """Keep fractional thresholds and parse integer strings without rounding."""
+        if isinstance(value, int):
+            return value
+        if not isinstance(value, str):
+            return float(value)
+        try:
+            return int(value)
+        except ValueError:
+            return float(value)
+
     def _assert_equal(self, actual_value: Any, expected_value: Any) -> bool:
         """
         Check if the actual numeric value equals the expected value.
@@ -591,10 +603,8 @@ class IFElseNode(BaseNode):
 
         if isinstance(actual_value, bool):
             expected_value = bool(expected_value)
-        elif isinstance(actual_value, int):
-            expected_value = int(expected_value)
         else:
-            expected_value = float(expected_value)
+            expected_value = self._numeric_operand(expected_value)
         return actual_value == expected_value
 
     def _assert_not_equal(self, actual_value: Any, expected_value: Any) -> bool:
@@ -629,10 +639,7 @@ class IFElseNode(BaseNode):
                 err_msg="Invalid actual value type for greater than comparison: expected number",
             )
 
-        if isinstance(actual_value, int):
-            expected_value = int(expected_value)
-        else:
-            expected_value = float(expected_value)
+        expected_value = self._numeric_operand(expected_value)
         return actual_value > expected_value
 
     def _assert_less_than(self, actual_value: Any, expected_value: Any) -> bool:
@@ -653,10 +660,7 @@ class IFElseNode(BaseNode):
                 err_msg="Invalid actual value type for less than comparison: expected number",
             )
 
-        if isinstance(actual_value, int):
-            expected_value = int(expected_value)
-        else:
-            expected_value = float(expected_value)
+        expected_value = self._numeric_operand(expected_value)
         return actual_value < expected_value
 
     def _assert_greater_than_or_equal(
@@ -678,10 +682,7 @@ class IFElseNode(BaseNode):
                 err_code=CodeEnum.IF_ELSE_NODE_EXECUTION_ERROR,
                 err_msg="Invalid actual value type for greater than or equal comparison: expected number",
             )
-        if isinstance(actual_value, int):
-            expected_value = int(expected_value)
-        else:
-            expected_value = float(expected_value)
+        expected_value = self._numeric_operand(expected_value)
         return actual_value >= expected_value
 
     def _assert_less_than_or_equal(
@@ -703,10 +704,7 @@ class IFElseNode(BaseNode):
                 err_msg="Invalid actual value type for less than or equal comparison: expected number",
             )
 
-        if isinstance(actual_value, int):
-            expected_value = int(expected_value)
-        else:
-            expected_value = float(expected_value)
+        expected_value = self._numeric_operand(expected_value)
         return actual_value <= expected_value
 
     def _assert_null(self, actual_value: Any) -> bool:
