@@ -35,6 +35,12 @@ jobs:
           uv run coverage run --source=astron_console manage.py test --settings=astron_console.settings_test
           uv run coverage report
 
+  workflow-integration:
+    name: Cross-service integration
+    permissions:
+      contents: read
+    uses: ./.github/workflows/integration.yml
+
   # ============================================================================
   # Stage 1: Project Detection & Setup
   # ============================================================================
@@ -350,7 +356,7 @@ jobs:
   summary:
     name: 📊 Summary
     runs-on: ubuntu-latest
-    needs: [console-backend, detect-projects, check, test, comment-check]
+    needs: [console-backend, workflow-integration, detect-projects, check, test, comment-check]
     if: always() && needs.detect-projects.outputs.has-projects == 'true'
     timeout-minutes: 2
     steps:
@@ -359,6 +365,7 @@ jobs:
           echo "=== 🚀 CI Pipeline Summary ==="
           echo ""
           echo "🔐 Python Console: ${{ needs.console-backend.result }}"
+          echo "Cross-service integration: ${{ needs.workflow-integration.result }}"
           echo "🔍 Project Detection: ${{ needs.detect-projects.result }}"
           echo "🔍 Quality Checks: ${{ needs.check.result }}"
           echo "🧪 Tests: ${{ needs.test.result }}"
@@ -367,6 +374,7 @@ jobs:
 
           # Check overall success (comment-check is temporarily disabled, so we accept 'skipped')
           if [[ "${{ needs.console-backend.result }}" == "success" && \
+                "${{ needs.workflow-integration.result }}" == "success" && \
                 "${{ needs.detect-projects.result }}" == "success" && \
                 "${{ needs.check.result }}" == "success" && \
                 "${{ needs.test.result }}" == "success" && \
