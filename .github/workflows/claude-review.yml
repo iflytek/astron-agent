@@ -27,16 +27,21 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" > "$RUNNER_TEMP/pr.json"
-          if jq -e --arg sha "$HEAD_SHA" '
+          if ! jq -e --arg sha "$HEAD_SHA" '
             .state == "open" and .draft == false and .head.sha == $sha and
-            .head.repo.id == .base.repo.id and
-            (.author_association == "MEMBER" or .author_association == "OWNER" or .author_association == "COLLABORATOR")
+            .head.repo.id == .base.repo.id
           ' "$RUNNER_TEMP/pr.json" > /dev/null; then
-            echo "eligible=true" >> "$GITHUB_OUTPUT"
-          else
-            jq '{state, draft, author_association, head: .head.sha}' "$RUNNER_TEMP/pr.json"
             echo "Review skipped for a stale or ineligible PR."
+            exit 0
           fi
+
+          # Organization membership can be hidden from the workflow token.
+          author=$(jq -er '.user.login' "$RUNNER_TEMP/pr.json")
+          permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$author/permission" --jq .permission)
+          case "$permission" in
+            admin|maintain|write) echo "eligible=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Review skipped for an author without write access." ;;
+          esac
 
       # Read changes via gh pr diff. Keep PR-provided scripts and settings out of the workspace.
       - uses: actions/checkout@v4
