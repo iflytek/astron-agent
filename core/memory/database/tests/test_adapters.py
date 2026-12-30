@@ -122,6 +122,9 @@ class TestPostgreSQLAdapter:
         for kw in ("select", "ilike", "freeze"):
             assert kw in keywords
 
+    def test_denies_sql_executing_text_search_functions(self) -> None:
+        assert 'ts_stat' in self.adapter.get_dangerous_functions()
+
     def test_get_dangerous_functions_contains_expected(self) -> None:
         """Dangerous functions include 'current_user', 'pg_cancel_backend', 'version'."""
         funcs = self.adapter.get_dangerous_functions()

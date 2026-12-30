@@ -364,7 +364,7 @@ def _rebuild_ddl_from_ast(ddl: str, span_context: Span) -> str:
 
         # Rebuild SQL using the configured dialect
         # This ensures the SQL is reconstructed from the AST, preventing SQL injection
-        safe_sql = parsed.sql(dialect=dialect, pretty=False)
+        safe_sql = parsed.sql(dialect=dialect, pretty=False, comments=False)
 
         if not safe_sql or not safe_sql.strip():
             span_context.add_error_event("Failed to reconstruct DDL statement")
