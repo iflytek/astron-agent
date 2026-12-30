@@ -1,6 +1,12 @@
 import React, { useState, useMemo, memo, useEffect } from 'react';
 import { Panel, MiniMap } from 'reactflow';
-import { Tooltip, Popover } from 'antd';
+import type { ReactFlowInstance } from 'reactflow';
+import { Button, Dropdown, Tooltip, Popover } from 'antd';
+import {
+  EllipsisOutlined,
+  FullscreenOutlined,
+  PictureOutlined,
+} from '@ant-design/icons';
 import { cloneDeep } from 'lodash';
 import useFlowsManager from '@/components/workflow/store/use-flows-manager';
 import dagre from 'dagre';
@@ -8,9 +14,45 @@ import { copyFlowAPI } from '@/services/flow';
 import { useMemoizedFn } from 'ahooks';
 import { useTranslation } from 'react-i18next';
 import { Icons } from '@/components/workflow/icons';
+import type {
+  WorkflowNode,
+  WorkflowNodeData,
+  WorkflowEdge,
+  WorkflowSnapshot,
+} from '@/components/workflow/types/domain';
+
+interface FlowPanelProps {
+  reactFlowInstance: ReactFlowInstance<WorkflowNodeData> | null;
+  zoom: number;
+  setZoom: (zoom: number) => void;
+}
+
+type EdgeLineType = 'curve' | 'polyline';
+
+interface FlowControlsProps {
+  positionStartNode: () => void;
+  handleFlowReduction: () => void;
+  handleCopyFlow: () => void;
+  viewAbbreviation: () => void;
+  viewAdaptive: () => void;
+  optimizeLayout: () => void;
+  changeEdgeLine: (edgeType: EdgeLineType) => void;
+  historys: WorkflowSnapshot[];
+  historyVersion: boolean;
+  autonomousMode: boolean;
+  handleSwitchMode: () => void;
+  showNodeRemarks: boolean;
+  handleRemarkNodeVisible: () => void;
+}
+
+interface FlowToolbarProps extends FlowPanelProps, FlowControlsProps {
+  needGuide: boolean;
+  showBeginnerGuide: boolean;
+  setShowBeginnerGuide: (show: boolean) => void;
+}
 
 // 计算布局
-function useFlowLayout(zoom): { optimizeLayout: () => void } {
+function useFlowLayout(zoom: number): { optimizeLayout: () => void } {
   const showIterativeModal = useFlowsManager(state => state.showIterativeModal);
   const currentStore = useFlowsManager(state => state.getCurrentStore());
   const nodes = currentStore(state => state.nodes);
@@ -18,7 +60,7 @@ function useFlowLayout(zoom): { optimizeLayout: () => void } {
   const setNodes = currentStore(state => state.setNodes);
   const setEdges = currentStore(state => state.setEdges);
 
-  const getNodeDimensions = useMemoizedFn(id => {
+  const getNodeDimensions = useMemoizedFn((id: string) => {
     const nodeElement = showIterativeModal
       ? document
           .getElementById('iterator-flow-container')
@@ -31,44 +73,46 @@ function useFlowLayout(zoom): { optimizeLayout: () => void } {
     return { width: 172, height: 36 };
   });
 
-  const getLayoutedElements = useMemoizedFn((nodes, edges) => {
-    const dagreGraph = new dagre.graphlib.Graph();
-    dagreGraph.setDefaultEdgeLabel(() => ({}));
-    dagreGraph.setGraph({ rankdir: 'LR', nodesep: 50, ranksep: 100 });
+  const getLayoutedElements = useMemoizedFn(
+    (nodes: WorkflowNode[], edges: WorkflowEdge[]) => {
+      const dagreGraph = new dagre.graphlib.Graph();
+      dagreGraph.setDefaultEdgeLabel(() => ({}));
+      dagreGraph.setGraph({ rankdir: 'LR', nodesep: 50, ranksep: 100 });
 
-    nodes
-      .filter(node => showIterativeModal || !node?.data?.parentId)
-      .forEach(node => {
-        const { width, height } = getNodeDimensions(node.id);
-        dagreGraph.setNode(node.id, {
-          width: width || 172,
-          height: height || 36,
+      nodes
+        .filter(node => showIterativeModal || !node?.data?.parentId)
+        .forEach(node => {
+          const { width, height } = getNodeDimensions(node.id);
+          dagreGraph.setNode(node.id, {
+            width: width || 172,
+            height: height || 36,
+          });
         });
+
+      edges.forEach(edge => {
+        dagreGraph.setEdge(edge.source, edge.target);
       });
 
-    edges.forEach(edge => {
-      dagreGraph.setEdge(edge.source, edge.target);
-    });
+      dagre.layout(dagreGraph);
 
-    dagre.layout(dagreGraph);
+      nodes
+        .filter(node => showIterativeModal || !node?.data?.parentId)
+        .forEach(node => {
+          const nodeWithPosition = dagreGraph.node(node.id);
+          const scaleZoom = zoom / 100;
+          node.position = {
+            x:
+              nodeWithPosition.x / scaleZoom -
+              nodeWithPosition.width / scaleZoom / 2,
+            y:
+              nodeWithPosition.y / scaleZoom -
+              nodeWithPosition.height / scaleZoom / 2,
+          };
+        });
 
-    nodes
-      .filter(node => showIterativeModal || !node?.data?.parentId)
-      .forEach(node => {
-        const nodeWithPosition = dagreGraph.node(node.id);
-        const scaleZoom = zoom / 100;
-        node.position = {
-          x:
-            nodeWithPosition.x / scaleZoom -
-            nodeWithPosition.width / scaleZoom / 2,
-          y:
-            nodeWithPosition.y / scaleZoom -
-            nodeWithPosition.height / scaleZoom / 2,
-        };
-      });
-
-    return { newNodes: nodes, newEdges: edges };
-  });
+      return { newNodes: nodes, newEdges: edges };
+    }
+  );
 
   const optimizeLayout = useMemoizedFn(() => {
     const { newNodes, newEdges } = getLayoutedElements(nodes, edges);
@@ -88,9 +132,9 @@ function ModeControls(): React.ReactElement {
   const [hoverControlMode, setHoverControlMode] = useState(false);
 
   useEffect((): void | (() => void) => {
-    function clickOutside(event): void {
+    function clickOutside(event: MouseEvent): void {
       const dom = document.querySelector('.flow-mouser-mode-popover');
-      if (dom && !dom.contains(event.target)) {
+      if (dom && event.target instanceof Node && !dom.contains(event.target)) {
         setShowControlMode(false);
       }
     }
@@ -212,12 +256,13 @@ function ZoomControls({
   zoom,
   setZoom,
   reactFlowInstance,
-}): React.ReactElement {
+}: FlowPanelProps): React.ReactElement {
   return (
     <div className="flex items-center gap-3.5 bg-[#F6F6F7] px-3 py-2 rounded-md">
       <div
         className="flex items-center justify-between w-[15px] h-[15px] cursor-pointer"
         onClick={() => {
+          if (!reactFlowInstance) return;
           let newZoom = zoom / 100 - 0.1;
           newZoom = newZoom <= 0 ? 0.1 : newZoom;
           reactFlowInstance.zoomTo(newZoom);
@@ -232,6 +277,7 @@ function ZoomControls({
         className="w-[15px] h-[16px] cursor-pointer"
         alt=""
         onClick={() => {
+          if (!reactFlowInstance) return;
           let newZoom = zoom / 100 + 0.1;
           newZoom = newZoom >= 2 ? 2 : newZoom;
           reactFlowInstance.zoomTo(newZoom);
@@ -256,7 +302,7 @@ function FlowControls({
   handleSwitchMode,
   showNodeRemarks,
   handleRemarkNodeVisible,
-}): React.ReactElement {
+}: FlowControlsProps): React.ReactElement {
   const { t } = useTranslation();
   const canvasesDisabled = useFlowsManager(state => state.canvasesDisabled);
   const currentFlow = useFlowsManager(state => state.currentFlow);
@@ -267,132 +313,105 @@ function FlowControls({
   );
   const undo = currentStore(state => state.undo);
   return (
-    <div className="flex items-center gap-4">
-      <Tooltip title={t('workflow.promptDebugger.locateInitialNode')}>
-        <img
-          src={Icons.panel.flowPosition}
-          className="w-4 h-4 cursor-pointer"
-          alt=""
-          onClick={() => positionStartNode()}
-        />
-      </Tooltip>
-      {!canvasesDisabled && (
-        <Tooltip title={t('workflow.promptDebugger.clearCanvas')}>
-          <img
-            src={Icons.panel.flowClear}
-            className="w-4 h-4 cursor-pointer"
-            alt=""
-            onClick={() => setClearFlowCanvasModalInfo({ open: true })}
-          />
-        </Tooltip>
-      )}
-      {!canvasesDisabled && currentFlow?.publishedData && (
-        <Tooltip title={t('workflow.promptDebugger.restoreToOnlineVersion')}>
-          <img
-            src={Icons.panel.flowReduction}
-            className="w-4 h-4 cursor-pointer"
-            alt=""
-            onClick={() => handleFlowReduction()}
-          />
-        </Tooltip>
-      )}
-      {!canvasesDisabled && (
-        <Tooltip title={t('workflow.promptDebugger.createCopy')}>
-          <img
-            src={Icons.panel.flowCopy}
-            className="w-4 h-4 cursor-pointer"
-            alt=""
-            onClick={() => handleCopyFlow()}
-          />
-        </Tooltip>
-      )}
-      <Tooltip title={t('workflow.promptDebugger.viewThumbnail')}>
-        <img
-          src={Icons.panel.flowAbbreviation}
-          className="w-4 h-4 cursor-pointer"
-          alt=""
-          onClick={() => viewAbbreviation()}
-        />
-      </Tooltip>
-      <Tooltip title={t('workflow.promptDebugger.adaptiveView')}>
-        <img
-          src={Icons.panel.flowAdaptive}
-          className="w-4 h-4 cursor-pointer"
-          alt=""
-          onClick={() => viewAdaptive()}
-        />
-      </Tooltip>
-      <Tooltip title={t('workflow.promptDebugger.optimizeLayout')}>
-        <img
-          src={Icons.panel.flowOptimizeLayout}
-          className="w-4 h-4 cursor-pointer"
-          alt=""
-          onClick={() => optimizeLayout()}
-        />
-      </Tooltip>
-      <Tooltip
-        title={
-          edgeType === 'curve'
-            ? t('workflow.promptDebugger.switchToPolyline')
-            : t('workflow.promptDebugger.switchToCurve')
-        }
+    <div className="workflow-canvas-controls flex items-center gap-1">
+      <Button
+        type="text"
+        aria-label={t('workflow.promptDebugger.viewThumbnail')}
+        title={t('workflow.promptDebugger.viewThumbnail')}
+        icon={<PictureOutlined />}
+        onClick={viewAbbreviation}
+      />
+      <Button
+        type="text"
+        aria-label={t('workflow.promptDebugger.adaptiveView')}
+        title={t('workflow.promptDebugger.adaptiveView')}
+        icon={<FullscreenOutlined />}
+        onClick={viewAdaptive}
+      />
+      <Dropdown
+        trigger={['click']}
+        placement="topRight"
+        menu={{
+          items: [
+            {
+              key: 'locate',
+              label: t('workflow.promptDebugger.locateInitialNode'),
+              onClick: positionStartNode,
+            },
+            {
+              key: 'layout',
+              label: t('workflow.promptDebugger.optimizeLayout'),
+              onClick: optimizeLayout,
+            },
+            {
+              key: 'edge',
+              label:
+                edgeType === 'curve'
+                  ? t('workflow.promptDebugger.switchToPolyline')
+                  : t('workflow.promptDebugger.switchToCurve'),
+              onClick: () =>
+                changeEdgeLine(edgeType === 'curve' ? 'polyline' : 'curve'),
+            },
+            {
+              key: 'mode',
+              label: autonomousMode
+                ? t('workflow.promptDebugger.switchToFollowMode')
+                : t('workflow.promptDebugger.switchToAutonomousMode'),
+              onClick: handleSwitchMode,
+            },
+            {
+              key: 'remarks',
+              label: showNodeRemarks
+                ? t('workflow.promptDebugger.hideNodeRemarks')
+                : t('workflow.promptDebugger.showNodeRemarks'),
+              onClick: handleRemarkNodeVisible,
+            },
+            ...(!historyVersion && historys?.length > 0
+              ? [
+                  {
+                    key: 'undo',
+                    label: t('workflow.promptDebugger.undo'),
+                    onClick: undo,
+                  },
+                ]
+              : []),
+            ...(!canvasesDisabled
+              ? [
+                  { type: 'divider' as const },
+                  {
+                    key: 'copy',
+                    label: t('workflow.promptDebugger.createCopy'),
+                    onClick: handleCopyFlow,
+                  },
+                  ...(currentFlow?.publishedData
+                    ? [
+                        {
+                          key: 'restore',
+                          label: t(
+                            'workflow.promptDebugger.restoreToOnlineVersion'
+                          ),
+                          onClick: handleFlowReduction,
+                        },
+                      ]
+                    : []),
+                  {
+                    key: 'clear',
+                    danger: true,
+                    label: t('workflow.promptDebugger.clearCanvas'),
+                    onClick: () => setClearFlowCanvasModalInfo({ open: true }),
+                  },
+                ]
+              : []),
+          ],
+        }}
       >
-        <img
-          src={
-            edgeType === 'curve'
-              ? Icons.panel.flowCurve
-              : Icons.panel.flowPolyline
-          }
-          className="w-4 h-4 cursor-pointer"
-          alt=""
-          onClick={() =>
-            changeEdgeLine(edgeType === 'curve' ? 'polyline' : 'curve')
-          }
+        <Button
+          type="text"
+          aria-label="更多画布操作"
+          title="更多画布操作"
+          icon={<EllipsisOutlined />}
         />
-      </Tooltip>
-      {!historyVersion && historys?.length > 0 && (
-        <Tooltip title={t('workflow.promptDebugger.undo')}>
-          <img
-            src={Icons.panel.revocation}
-            className="w-4 h-4 cursor-pointer"
-            alt=""
-            onClick={e => {
-              e.stopPropagation();
-              undo();
-            }}
-          />
-        </Tooltip>
-      )}
-      <Tooltip
-        title={
-          autonomousMode
-            ? t('workflow.promptDebugger.switchToFollowMode')
-            : t('workflow.promptDebugger.switchToAutonomousMode')
-        }
-      >
-        <img
-          src={
-            autonomousMode ? Icons.panel.autonomousMode : Icons.panel.followMode
-          }
-          className="w-4 h-4 cursor-pointer"
-          alt=""
-          onClick={() => handleSwitchMode()}
-        />
-      </Tooltip>
-      <Tooltip
-        title={
-          showNodeRemarks
-            ? t('workflow.promptDebugger.hideNodeRemarks')
-            : t('workflow.promptDebugger.showNodeRemarks')
-        }
-      >
-        <img
-          src={Icons.panel.remark}
-          className="w-4 h-4 cursor-pointer"
-          alt=""
-          onClick={handleRemarkNodeVisible}
-        />
-      </Tooltip>
+      </Dropdown>
     </div>
   );
 }
@@ -418,72 +437,74 @@ function FlowToolbar({
   handleSwitchMode,
   showNodeRemarks,
   handleRemarkNodeVisible,
-}): React.ReactElement {
+}: FlowToolbarProps): React.ReactElement {
   const { t } = useTranslation();
   return (
-    <Panel position="bottom-center">
-      <Panel position="bottom-center">
-        <div className="flex items-center gap-3 flex-shrink-0">
-          <div className="flex-shrink-0 p-1.5 bg-[#fff] rounded-lg flex items-center gap-2 pr-5">
-            <ModeControls />
-            <ZoomControls
-              zoom={zoom}
-              setZoom={setZoom}
-              reactFlowInstance={reactFlowInstance}
-            />
-            <FlowControls
-              positionStartNode={positionStartNode}
-              handleFlowReduction={handleFlowReduction}
-              handleCopyFlow={handleCopyFlow}
-              viewAbbreviation={viewAbbreviation}
-              viewAdaptive={viewAdaptive}
-              optimizeLayout={optimizeLayout}
-              changeEdgeLine={changeEdgeLine}
-              historys={historys}
-              historyVersion={historyVersion}
-              autonomousMode={autonomousMode}
-              handleSwitchMode={handleSwitchMode}
-              showNodeRemarks={showNodeRemarks}
-              handleRemarkNodeVisible={handleRemarkNodeVisible}
-            />
-          </div>
-          <a
-            href="https://www.xfyun.cn/doc/spark/Agent01-%E5%B9%B3%E5%8F%B0%E4%BB%8B%E7%BB%8D.html"
-            target="_blank"
-          >
-            <Tooltip
-              open={needGuide && showBeginnerGuide ? true : false}
-              overlayClassName="blue-tooltip"
-              title={
-                <div className="relative text-xs">
-                  {t('workflow.promptDebugger.beginnerGuide')}
-                  <img
-                    src={Icons.panel.beginnerGuideClose}
-                    className="absolute w-2.5 h-2.5 cursor-pointer top-[-5px] right-[-20px]"
-                    alt=""
-                    onClick={() => setShowBeginnerGuide(false)}
-                  />
-                </div>
-              }
-            >
-              <Tooltip title={t('workflow.promptDebugger.helpDocument')}>
-                <div className="p-4 bg-[#fff] rounded-lg flex items-center gap-2 h-[52px] flex-shrink-0">
-                  <img
-                    src={Icons.panel.flowHelpDoc}
-                    className="w-4 h-4 flex-shrink-0"
-                    alt=""
-                  />
-                </div>
-              </Tooltip>
-            </Tooltip>
-          </a>
+    <Panel position="bottom-left" className="workflow-canvas-toolbar">
+      <div className="flex items-center gap-3 flex-shrink-0">
+        <div className="workflow-canvas-toolbar-main flex-shrink-0 bg-[#fff] flex items-center gap-2">
+          <ModeControls />
+          <ZoomControls
+            zoom={zoom}
+            setZoom={setZoom}
+            reactFlowInstance={reactFlowInstance}
+          />
+          <FlowControls
+            positionStartNode={positionStartNode}
+            handleFlowReduction={handleFlowReduction}
+            handleCopyFlow={handleCopyFlow}
+            viewAbbreviation={viewAbbreviation}
+            viewAdaptive={viewAdaptive}
+            optimizeLayout={optimizeLayout}
+            changeEdgeLine={changeEdgeLine}
+            historys={historys}
+            historyVersion={historyVersion}
+            autonomousMode={autonomousMode}
+            handleSwitchMode={handleSwitchMode}
+            showNodeRemarks={showNodeRemarks}
+            handleRemarkNodeVisible={handleRemarkNodeVisible}
+          />
         </div>
-      </Panel>
+        <a
+          href="https://www.xfyun.cn/doc/spark/Agent01-%E5%B9%B3%E5%8F%B0%E4%BB%8B%E7%BB%8D.html"
+          target="_blank"
+        >
+          <Tooltip
+            open={needGuide && showBeginnerGuide ? true : false}
+            overlayClassName="blue-tooltip"
+            title={
+              <div className="relative text-xs">
+                {t('workflow.promptDebugger.beginnerGuide')}
+                <img
+                  src={Icons.panel.beginnerGuideClose}
+                  className="absolute w-2.5 h-2.5 cursor-pointer top-[-5px] right-[-20px]"
+                  alt=""
+                  onClick={() => setShowBeginnerGuide(false)}
+                />
+              </div>
+            }
+          >
+            <Tooltip title={t('workflow.promptDebugger.helpDocument')}>
+              <div className="workflow-canvas-help bg-[#fff] rounded-lg flex items-center justify-center flex-shrink-0">
+                <img
+                  src={Icons.panel.flowHelpDoc}
+                  className="w-4 h-4 flex-shrink-0"
+                  alt=""
+                />
+              </div>
+            </Tooltip>
+          </Tooltip>
+        </a>
+      </div>
     </Panel>
   );
 }
 
-function index({ reactFlowInstance, zoom, setZoom }): React.ReactElement {
+function index({
+  reactFlowInstance,
+  zoom,
+  setZoom,
+}: FlowPanelProps): React.ReactElement {
   const getCurrentStore = useFlowsManager(state => state.getCurrentStore);
   const historyVersion = useFlowsManager(state => state.historyVersion);
   const currentStore = getCurrentStore();
@@ -510,9 +531,10 @@ function index({ reactFlowInstance, zoom, setZoom }): React.ReactElement {
         node.id?.startsWith('iteration-node-start') ||
         node.id?.startsWith('loop-node-start')
     );
+    if (!currentNode) return;
     const zoom = 0.8;
-    const xPos = currentNode?.position.x;
-    const yPos = currentNode?.position.y;
+    const xPos = currentNode.position.x;
+    const yPos = currentNode.position.y;
     moveToPosition({ x: -xPos * zoom + 200, y: -yPos * zoom + 200, zoom });
   });
 
@@ -528,7 +550,7 @@ function index({ reactFlowInstance, zoom, setZoom }): React.ReactElement {
     setZoom(zoom);
   });
 
-  const changeEdgeLine = useMemoizedFn(edgeType => {
+  const changeEdgeLine = useMemoizedFn((edgeType: EdgeLineType) => {
     setEdges(edges =>
       edges?.map(edge => ({
         ...edge,
@@ -541,8 +563,9 @@ function index({ reactFlowInstance, zoom, setZoom }): React.ReactElement {
   });
 
   const handleFlowReduction = useMemoizedFn(() => {
+    if (!currentFlow?.publishedData) return;
     takeSnapshot();
-    const data = JSON.parse(currentFlow?.publishedData);
+    const data: WorkflowSnapshot = JSON.parse(currentFlow.publishedData);
     setNodes(
       data.nodes?.map(node => ({
         ...node,
@@ -558,7 +581,9 @@ function index({ reactFlowInstance, zoom, setZoom }): React.ReactElement {
   });
 
   const handleCopyFlow = useMemoizedFn(() => {
-    copyFlowAPI(currentFlow?.id).then(flow => {
+    if (currentFlow?.id == null) return;
+    copyFlowAPI(currentFlow.id).then(flow => {
+      if (flow.id == null) return;
       window.open(
         `${window?.location.origin}/work_flow/${flow.id}/arrange`,
         '_blank'
@@ -575,7 +600,7 @@ function index({ reactFlowInstance, zoom, setZoom }): React.ReactElement {
     setNodes(nodes =>
       nodes?.map(node => {
         const data = cloneDeep(node.data);
-        if (Object.hasOwn(data.nodeParam, 'remark')) {
+        if (Object.prototype.hasOwnProperty.call(data.nodeParam, 'remark')) {
           data.nodeParam.remarkVisible = !showNodeRemarks;
         }
         return {

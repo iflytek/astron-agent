@@ -253,7 +253,8 @@ class MySQLAdapter(DatabaseAdapter):
                 logger.debug(
                     f"Restored active database to {safe_name} after cache clearing"
                 )
-            except Exception as restore_error:
+            # Best effort: the retry continues even if the database is not restored.
+            except Exception as restore_error:  # pylint: disable=broad-exception-caught
                 logger.warning(
                     f"Failed to restore active database to {current_schema} "
                     f"after cache clearing: {restore_error}"
@@ -285,7 +286,8 @@ class MySQLAdapter(DatabaseAdapter):
     def _validate_mysql_identifier(self, identifier: str) -> str:
         if not identifier:
             raise ValueError("MySQL identifier must not be empty")
+        # All callers backtick-quote these names, including Console UUIDs.
         for char in identifier:
-            if not (char.isascii() and (char.isalnum() or char == "_")):
+            if not (char.isascii() and (char.isalnum() or char in "_-")):
                 raise ValueError(f"Invalid MySQL identifier: {identifier}")
         return identifier

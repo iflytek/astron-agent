@@ -1,6 +1,6 @@
 # 🚀 多语言CI/CD工具链
 
-> **统一开发工作流，支持Go、Java、Python、TypeScript**
+> **统一开发工作流，支持Python、TypeScript**
 
 ## 快速开始
 
@@ -12,7 +12,6 @@ make setup
 
 ### 日常命令
 ```bash
-make format    # 格式化所有代码
 make check     # 质量检查
 make test      # 运行测试
 make build     # 构建项目
@@ -67,37 +66,26 @@ enabled = false   # 禁用其他模块以提高执行速度
 ### `make setup`
 一次性环境搭建。安装工具，配置Git钩子，设置分支策略。
 
-### `make format`
-格式化所有语言的代码：
-- Go: `gofmt` + `goimports` + `gofumpt` + `golines`
-- Java: Maven `spotless:apply`
-- Python: `black` + `isort`
-- TypeScript: `prettier`
-
 ### `make check` (别名: `make lint`)
-所有语言的质量检查：
-- Go: `gocyclo` + `staticcheck` + `golangci-lint`
-- Java: `checkstyle` + `pmd` + `spotbugs`
-- Python: `flake8` + `mypy` + `pylint`
-- TypeScript: `eslint` + `tsc`
+检查已启用模块的格式和代码质量。如需自动格式化，请在对应模块目录下运行：
+- `console/backend`：`uv run ruff format astron_console manage.py`
+- `console/frontend`：`npm run format`
+- Python 核心服务：`isort --profile black .` 和 `black .`
 
 ### `make test`
-运行所有项目的测试：
-- Go: `go test` with coverage
-- Java: `mvn test`
-- Python: `pytest` with coverage
-- TypeScript: `npm test`
+运行已启用模块的测试：
+- `console/backend`：运行 Django 测试并输出覆盖率报告
+- Python 核心服务：`pytest`
+- `console/frontend`：`npm run test:unit`
 
 ### `make build`
 构建所有项目：
-- Go: 构建二进制文件
-- Java: Maven `package`
 - Python: 安装依赖
 - TypeScript: Vite `build`
 
 ### `make push`
 安全推送（带预检查）：
-- 自动运行 `format` 和 `check`
+- 自动运行 `check`
 - 验证分支命名
 - 推送到远程仓库
 
@@ -107,11 +95,11 @@ enabled = false   # 禁用其他模块以提高执行速度
 ## 运行服务
 
 ```bash
-# Go服务
-cd core/tenant && go run cmd/main.go
+# Tenant (see core/tenant/README.md for credentials and MySQL settings)
+cd core/tenant && uv run --locked python -m tenant
 
-# Java服务
-cd console/backend && mvn spring-boot:run
+# Python Console
+cd console/backend && uv run python manage.py runserver 127.0.0.1:8080
 
 # Python服务
 cd core/memory/database && python main.py
@@ -129,51 +117,24 @@ cd console/frontend && npm run dev
 ### `make info`
 显示工具版本和安装状态。
 
-### `make fix`
-自动修复代码问题（格式化 + 部分lint修复）。
-
 ### `make ci`
-完整CI流程：`format` + `check` + `test` + `build`。
+完整CI流程：`check` + `test` + `build`。
 
 ### `make hooks`
 Git钩子管理：
 - `make hooks-install` - 安装完整钩子
-- `make hooks-install-basic` - 安装轻量级钩子
 - `make hooks-uninstall` - 卸载钩子
-
-### `make enable-legacy`
-启用专用语言命令，实现向后兼容。
 
 ## 专用命令
 
-运行 `make enable-legacy` 后，可以使用语言专用命令：
-
-### Go命令
-```bash
-make fmt-go              # 格式化Go代码
-make check-go            # Go质量检查
-make test-go             # 运行Go测试
-make build-go            # 构建Go项目
-```
-
-### Java命令
-```bash
-make fmt-java            # 格式化Java代码
-make check-java          # Java质量检查
-make test-java           # 运行Java测试
-make build-java          # 构建Java项目
-```
-
 ### Python命令
 ```bash
-make fmt-python          # 格式化Python代码
 make check-python        # Python质量检查
 make test-python         # 运行Python测试
 ```
 
 ### TypeScript命令
 ```bash
-make fmt-typescript      # 格式化TypeScript代码
 make check-typescript    # TypeScript质量检查
 make test-typescript     # 运行TypeScript测试
 make build-typescript    # 构建TypeScript项目
@@ -183,8 +144,7 @@ make build-typescript    # 构建TypeScript项目
 
 ### 安装钩子
 ```bash
-make hooks-install       # 完整钩子（格式化+检查）
-make hooks-install-basic # 轻量级钩子（仅格式化）
+make hooks-install       # 安装 pre-commit、commit-msg 和 pre-push 检查钩子
 ```
 
 ### 分支命名

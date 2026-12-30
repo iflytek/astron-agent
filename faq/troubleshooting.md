@@ -1,5 +1,17 @@
 # 故障排查 FAQ
 
+## 工作流运行异常时，怎样对照代码节点、Trace 和服务日志？
+
+在画布打开「运行追踪」，从同一次执行的 Trace 日志中找到首个异常节点，核对输入、输出和执行时间。代码节点遇到多行文本时，先用包含换行和引号的固定样例调试，直接读取输入变量，避免把文本拼进 Python 源码。再检查下游节点绑定的输出字段名和类型。
+
+若运行已经结束但页面缺少记录，在 `docker/astronAgent` 目录按相同时间段排查：
+
+```bash
+docker compose logs --since 15m nginx console-hub core-workflow
+```
+
+先看网关是否收到请求，再核对 Console 执行记录和 Workflow 节点日志。Kafka 执行日志默认关闭。仅在启用了 Kafka 且出现 `MSG_SIZE_TOO_LARGE` 时，才需要进一步核对消息大小限制和上报内容。对外反馈时请提供版本、时间和脱敏的节点错误。
+
 ## 数据库报错 "PostgreSQL node request error", "SQLSyntaxErrorException" 或 SQL 语法错误？
 
 1. 检查 SQL: 确认生成的 SQL 语句是否合法，字段是否匹配。
@@ -9,16 +21,14 @@ compose up -d atlas  或手动执行 SQL 补全字段。
 的 SQL 错误，手动在数据库执行缺少的字段添加操作。
 4. 字段名限制: 数据库节点的表字段名只能使用字母和下划线；传入的需是完整合法的 SQL 语句。若 SQL 由大模型生成，常因语句不合法（如表单/表处理模式下生成了不完整语句）而报错（如 err code 25030），可在提示词中加强约束或检查生成结果。
 
-## 数据库迁移失败 "Validate failed: Migrations have failed validation"？
+## Console 数据库迁移失败？
 
-这是 Flyway 版本控制冲突。
-- 测试环境: docker compose down -v  清空数据重置。
-- 生产环境: 手动修复 flyway_schema_history  表。
+检查 Console 日志、数据库连接和迁移错误，确认镜像与当前分支一致。已有数据库使用 Django 迁移接管业务表；保留原 UID、配置、凭据和数据卷，不重放旧初始化 SQL。不要通过清空数据解决迁移冲突。详见 [Python Console](../console/backend/README.md)。
 
 ## 接口报错 "auth name: Authorization, auth value: None"？
 
 1. Token 丢失: 请求头未携带有效的 Authorization Token。
-2. 配置错误: 检查 Casdoor Client ID/Secret 是否与 .env  一致。
+2. 区分调用路径：Console 浏览器登录使用同源会话 Cookie 和 CSRF，不使用 Bearer Token；第三方/服务接口按其各自鉴权契约配置。
 
 ## 调用第三方工具报错 SSL 错误？
 

@@ -43,7 +43,7 @@ async def task_monitoring(
         f"exec_position: {exec_position}, params: {params}"
     )
     req = (
-        f"sid:{sid}, access_token:{access_token}, project_id:{project_id}, "
+        f"sid:{sid}, project_id:{project_id}, "
         f"version: {version}, phone_number: {phone_number}, "
         f"exec_position:{exec_position}, params:{params}"
     )
@@ -215,6 +215,10 @@ def setup_logging_and_metrics(span_context: Span, req: str, product_id: str) -> 
 def otlp_handle(
     meter: Meter, node_trace: NodeTraceLog, code: int, message: str
 ) -> None:
+    """Record the task result in metrics and publish the node trace to Kafka.
+
+    Does nothing unless OTLP reporting is enabled.
+    """
     if os.getenv(const.OTLP_ENABLE_KEY, "0").lower() == "0":
         return
 

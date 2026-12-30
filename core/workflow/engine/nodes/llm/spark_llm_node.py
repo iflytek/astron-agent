@@ -1,24 +1,23 @@
 import json
-import os
 import re
 from typing import Any, cast
 
 from workflow.engine.callbacks.callback_handler import ChatCallBacks
 from workflow.engine.callbacks.openai_types_sse import GenerateUsage
 from workflow.engine.entities.history import History
-from workflow.engine.entities.variable_pool import VariablePool
+from workflow.engine.entities.variable_pool import ParamKey, VariablePool
 from workflow.engine.nodes.base_node import BaseLLMNode
 from workflow.engine.nodes.entities.node_run_result import (
     NodeRunResult,
     WorkflowNodeExecutionStatus,
 )
-from workflow.engine.nodes.llm.prompt_ai_personal import system_template
 from workflow.engine.nodes.util.prompt import PromptUtils, process_prompt
 from workflow.exception.e import CustomException
 from workflow.exception.errors.err_code import CodeEnum
 from workflow.extensions.otlp.log_trace.node_log import NodeLog
 from workflow.extensions.otlp.trace.span import Span
-from workflow.infra.providers.llm.iflytek_spark.const import RespFormatEnum
+from workflow.infra.providers.llm.agent_chat_llm import AgentChatAI, media_references
+from workflow.infra.providers.llm.const import RespFormatEnum
 
 
 def _replace_new_line(match: re.Match[str]) -> str:
@@ -63,12 +62,24 @@ def _custom_parser(multiline_string: str) -> str:
 
 
 class SparkLLMNode(BaseLLMNode):
-    """
-    Spark LLM node implementation for workflow execution.
+    """Model node: Workflow owns prompts/output; Agent owns inference."""
 
-    This class handles the execution of Spark LLM (Xinghuo) model nodes,
-    including prompt processing, history management, and response formatting.
-    """
+    def _get_chat_ai(self, uid: str = "") -> AgentChatAI:
+        return AgentChatAI(
+            provider=self.source,
+            model_url=self.url,
+            model_name=self.domain,
+            temperature=self.temperature,
+            app_id=self.appId,
+            api_key=self.apiKey,
+            auth_mode=self.authMode,
+            api_secret="",
+            max_tokens=self.maxTokens,
+            top_k=self.topK,
+            uid=uid or self.uid,
+            node_id=self.node_id,
+            stream_node_first_token=self.stream_node_first_token,
+        )
 
     def resp_format_text_parser(self, res: Any, think_contents: str) -> dict:
         """
@@ -164,23 +175,6 @@ class SparkLLMNode(BaseLLMNode):
                 system_prompt_template = self.get_full_prompt(
                     system_prompt_template, span, variable_pool
                 )
-            else:
-                if self.domain == "xaipersonality":
-                    system_prompt_template = system_template
-                    if self.enableChatHistory:
-                        history_chat = variable_pool.get_aipensonal_history(
-                            self.node_id
-                        )
-
-            image_url = ""
-            # Image understanding models configuration
-            image_models = os.getenv("SPARK_IMAGE_MODEL_DOMAIN", "image,imagev3").split(
-                ","
-            )
-            if self.domain in image_models:
-                history_chat = None
-                image_url = inputs.get("SYSTEM_IMAGE", "")
-
             # End-to-end history management
             if self.enableChatHistoryV2.is_enabled:
                 # Disable old history mechanism
@@ -198,34 +192,12 @@ class SparkLLMNode(BaseLLMNode):
                     else None
                 )
             flow_id = callbacks.flow_id if callbacks else ""
-            # Extract multimodal inputs based on the DSL protocol fileType mapping
-            # Use a mapping from input names to their fileType as defined in the DSL protocol
-
             multimodal_inputs = []
-
-            # Create a mapping from input identifiers to their DSL-defined fileTypes
-            # This maps the input names to their fileType as defined in the DSL protocol
-            input_to_filetype_map = self.input_to_filetype_map
-
-            # Iterate through the runtime inputs
-            for input_name, input_value in inputs.items():
-                # Get the fileType for this input from the DSL protocol mapping
-                filetype = input_to_filetype_map.get(input_name, "")
-
-                # Check if this input is defined as multimodal in the DSL protocol
-                if filetype in ["image", "audio", "video"]:
-                    # Process this input as a multimodal input
-                    if isinstance(input_value, str):
-                        # If the value is a string, treat it as a URL
-                        multimodal_inputs.append({"type": filetype, "url": input_value})
-                    elif isinstance(input_value, dict):
-                        # If the value is a dictionary, extract the URL or content
-                        url = (
-                            input_value.get("url")
-                            or input_value.get("link")
-                            or str(input_value)
-                        )
-                        multimodal_inputs.append({"type": filetype, "url": url})
+            context = variable_pool.system_params.get(ParamKey.ConsoleContext)
+            for key, value in inputs.items():
+                kind = self.input_to_filetype_map.get(key, "")
+                if kind in {"image", "audio", "video"}:
+                    multimodal_inputs.extend(media_references(value, kind, context))
 
             token_usage, res, think_contents, processed_history = (
                 await self._chat_with_llm(
@@ -237,7 +209,6 @@ class SparkLLMNode(BaseLLMNode):
                     prompt_template=prompt_template,
                     system_prompt_template=system_prompt_template,
                     event_log_node_trace=event_log_node_trace,
-                    image_url=image_url,
                     stream=True,
                     msg_or_end_node_deps=msg_or_end_node_deps,
                     multimodal_inputs=multimodal_inputs,  # Pass multimodal inputs

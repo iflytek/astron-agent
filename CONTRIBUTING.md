@@ -30,11 +30,8 @@ Please read our [Code of Conduct](.github/code_of_conduct.md) for details on our
 
 Before contributing, ensure you have the following installed:
 
-- **Java 21+** (for backend services)
-- **Maven 3.8+** (for Java project management)
-- **Node.js 18+** (for frontend development)
-- **Python 3.9+** (for core services)
-- **Go 1.21+** (for tenant service)
+- **Node.js 20** (for frontend development and CI)
+- **Python 3.11+** and **uv** (for the Django Console; core services use their module requirements)
 - **Docker & Docker Compose** (for containerized services)
 - **Git** (for version control)
 
@@ -96,8 +93,8 @@ pre-commit install --hook-type commit-msg
 ```
 
 Pre-commit will automatically run on every commit to:
-- Check code formatting (Black, Prettier, gofmt, Spotless)
-- Run linters (flake8, ESLint, golangci-lint, Checkstyle)
+- Check code formatting (Black, Ruff, Prettier)
+- Run linters (Ruff, flake8, ESLint)
 - Perform type checking (mypy, TypeScript)
 - Scan for secrets (gitleaks)
 - Validate commit message format
@@ -111,12 +108,8 @@ Astron Agent is a microservices-based platform with the following structure:
 ```
 astron-agent/
 ├── console/                    # Console subsystem
-│   ├── backend/               # Java Spring Boot services
-│   │   ├── auth/              # Authentication service
-│   │   ├── commons/           # Shared utilities
-│   │   ├── hub/               # Main business logic
-│   │   ├── toolkit/           # Toolkit services
-│   │   └── config/            # Quality configuration
+│   ├── backend/               # Django Console API and workers
+│   │   └── astron_console/    # Authentication, resources, agents, workflows and publishing
 │   └── frontend/              # React TypeScript SPA
 ├── core/                      # Core platform services
 │   ├── agent/                 # Agent execution engine (Python)
@@ -124,7 +117,7 @@ astron-agent/
 │   ├── knowledge/             # Knowledge base service (Python)
 │   ├── memory/                # Memory management
 │   ├── plugin/                # Plugin system
-│   ├── tenant/                # Multi-tenant service (Go)
+│   ├── tenant/                # Multi-tenant service (Python)
 │   └── workflow/              # Workflow orchestration (Python)
 ├── docs/                      # Documentation
 ├── makefiles/                 # Build system components
@@ -163,8 +156,8 @@ make new-hotfix name=security-vulnerability
 ### Daily Development Commands
 
 ```bash
-# Format all code
-make format
+# Check formatting and code quality for enabled modules
+make check
 
 # Run code quality checks with pre-commit (recommended)
 pre-commit run --all-files
@@ -184,9 +177,7 @@ Astron Agent supports multiple programming languages with unified quality standa
 
 | Language | Formatting | Quality Tools | Standards |
 |----------|------------|---------------|-----------|
-| **Go** | gofmt + goimports + gofumpt | golangci-lint + staticcheck | Go standard format, complexity ≤10 |
-| **Java** | Spotless (Google Java Format) | Checkstyle + PMD + SpotBugs | Google Java Style, complexity ≤10 |
-| **Python** | black + isort | flake8 + mypy + pylint | PEP 8, complexity ≤10 |
+| **Python** | Ruff (Console), black + isort (core) | Ruff (Console), flake8 + mypy + pylint (core) | PEP 8, complexity ≤10 |
 | **TypeScript** | prettier | eslint + tsc | ESLint rules, strict typing |
 
 ### Code Quality Requirements
@@ -214,7 +205,6 @@ pre-commit run --all-files
 # Run a specific hook
 pre-commit run black --all-files
 pre-commit run eslint-check --all-files
-pre-commit run golangci-lint --all-files
 ```
 
 For more details, see the [Pre-commit Usage Guide](docs/PRE-COMMIT.md).
@@ -233,15 +223,46 @@ For more details, see the [Pre-commit Usage Guide](docs/PRE-COMMIT.md).
 # Run all tests
 make test
 
-# Run specific language tests
-make test-go
-make test-java
+# Run language-specific tests. When console/backend is enabled,
+# test-python also reports coverage for the Django Console.
 make test-python
 make test-typescript
-
-# Run with coverage
-make test-coverage
 ```
+
+### Frontend verification
+
+Use Node.js 20, matching the CI runner, from `console/frontend`:
+
+```bash
+npm ci --legacy-peer-deps
+npm run format:check
+npm run type-check
+npm run lint
+npm run test:unit
+npm run build
+```
+
+TypeScript diagnostics and ESLint errors fail CI. ESLint warnings are printed
+without `--quiet`; the existing warning severities remain visible debt, not proof
+that every warning has been resolved. The no-warning quality requirement above
+remains the target. Review new warnings in changed code and report any remaining
+warnings in the pull request:
+
+| Warning category | Required follow-up |
+| --- | --- |
+| Explicit `any` and non-null assertions | Check the actual API or state contract; use concrete types and runtime narrowing where inputs are untrusted. |
+| Missing return annotations | Add useful public contracts; review inferred generic hook signatures before annotating them. |
+| Unused declarations | Remove obsolete code/imports after checking side effects. |
+| Console output | Review whether production diagnostics are needed and whether the values are appropriate to log. |
+| Complexity, function length and parameter count | Add behavior tests before splitting functions; do not suppress the warning merely to pass a check. |
+| Formatting | Run Prettier. The repository uses LF; a Windows CRLF checkout can produce line-ending warnings. |
+
+`npm run test:unit` discovers JavaScript `*.test.js` regressions in `_tests_` and
+under `src`, including workflow editor state, schema handling, debugger request
+conversion, and API payload normalization. These isolated tests do not replace
+browser interaction or live backend integration testing. When changing workflow
+inputs, keep editable literal values separate from parsed debugger request
+values and test both the editor state and the generated request.
 
 ### Test Requirements
 
