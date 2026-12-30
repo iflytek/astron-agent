@@ -1,0 +1,61 @@
+name: Cross-service integration
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 2 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      suites: ${{ steps.select.outputs.suites }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: select
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          suites=$(python3 tests/integration/select_suites.py "$PR_BASE")
+          echo "Selected suites: $suites"
+          echo "suites=$suites" >> "$GITHUB_OUTPUT"
+
+  integration:
+    needs: select
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.select.outputs.suites) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: matrix.suite != 'unaffected'
+        uses: astral-sh/setup-uv@v6
+      - if: matrix.suite == 'database'
+        name: Check runner's MySQL binaries (no system service needed)
+        run: |
+          mysql --version
+          mysqld --version
+      - if: matrix.suite != 'unaffected'
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: bash tests/integration/run.sh "$SUITE"
+      - if: matrix.suite == 'quick'
+        name: Check integration tests
+        run: |
+          ruff=tests/integration/.venv/console/bin/ruff
+          "$ruff" check --config console/backend/pyproject.toml tests/integration/*.py
+          "$ruff" format --check --config console/backend/pyproject.toml tests/integration/*.py
+      - if: matrix.suite == 'unaffected'
+        run: echo 'No integration paths changed; no services started.'

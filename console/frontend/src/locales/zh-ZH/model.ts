@@ -66,7 +66,6 @@ const translation = {
   pleaseSelect: '请选择',
   all: '全部',
   thirdPartyModel: '第三方模型',
-  localModel: '本地模型',
   // 分类侧边栏
   modelStatus: '模型状态',
   offShelf: '已下架',
@@ -90,19 +89,6 @@ const translation = {
   other: '其他',
   // 删除确认
   deleteConfirmMessage: '删除后将无法恢复，请确认是否继续？',
-  addThirdPartyModel: '添加第三方模型',
-  selectLocalModel: '选择本地模型',
-  selectModel: '选择模型',
-  selectModelTips: '若下方无可选模型，请先完成模型下载。',
-  referenceDocument: '参考文档',
-  selectModelPlaceholder: '请选择文件',
-  performanceConfiguration: '性能配置',
-  acceleratorNumber: '（加速器数量）',
-  acceleratorCount: '加速器数量',
-  localModelPath: '本地模型路径',
-  noLocalModelsAvailable: '暂无可用的本地模型',
-  localModelLoadFailed: '本地模型加载失败',
-  pleaseSelectAcceleratorCount: '请选择加速器数量',
   // 操作状态
   enable: '启用',
   disable: '禁用',
@@ -111,32 +97,69 @@ const translation = {
   // 成功消息
   modelEnableSuccess: '模型启用成功',
   modelDisableSuccess: '模型禁用成功',
-  modelCreateSuccess: '模型创建成功',
-  modelUpdateSuccess: '模型更新成功',
+  modelCreateSuccess: '模型配置已保存',
+  modelUpdateSuccess: '模型配置已保存',
   modelDeleteSuccess: '模型删除成功',
-  localModelCreateSuccess: '本地模型创建成功',
-  localModelUpdateSuccess: '本地模型更新成功',
   // 错误消息
   modelEnableFailed: '模型启用失败',
   modelDisableFailed: '模型禁用失败',
   modelCreateFailed: '模型创建失败',
   modelUpdateFailed: '模型更新失败',
   modelDeleteFailed: '模型删除失败',
-  localModelCreateFailed: '本地模型创建失败',
-  localModelUpdateFailed: '本地模型更新失败',
   getCategoryTreeFailed: '获取分类树失败',
   getModelDetailFailed: '获取模型详情失败',
   getModelInfoFailed: '获取模型信息失败',
   getModelUsageFailed: '获取模型使用量失败',
-  // 发布状态
-  publishRunning: '发布成功',
-  publishPending: '发布中',
-  publishFailed: '发布失败',
-  republish: '重新发布',
-  republishSuccess: '重新发布成功',
-  republishFailed: '重新发布失败',
-  localUploadModel: '本地上传模型',
   noDocument: '暂无文档，待后续更新',
+  authMode: '鉴权方式',
+  authNone: '无需鉴权',
+  openAICompatible: 'OpenAI 兼容',
+  modelId: '模型 ID',
+  displayNameOptional: '显示名称（选填）',
+  defaultsToId: '默认使用模型 ID',
+  endpointHint: '输入云端或自部署服务的接口地址',
+  moreSettings: '更多设置',
+  addModel: '添加模型',
+  editModel: '编辑模型',
+  protocol: '接口协议',
+  purpose: '模型用途',
+  chat: '聊天',
+  image: '图像生成',
+  speech: '文字转语音',
+  saveModel: '保存模型',
+  statusEnabled: '已启用',
+  statusDisabled: '未启用',
+  trialTitle: '模型试用',
+  trialClearHistory: '清空记录',
+  trialDisabledNotice: '该模型当前未启用，请在模型列表启用后再进行在线试用。',
+  trialCatalogNotice: '添加自己的模型连接后即可在线试用。',
+  trialAddConnection: '添加模型连接',
+  trialMessagePlaceholder: '输入试用消息…',
+  trialAddAttachment: '添加图片或音频',
+  trialAttachmentLimitHint: 'JPEG / PNG / WAV / MP3，最多 10 个，合计 ≤ 19 MiB',
+  trialSendMessage: '发送试用消息',
+  trialInvalidFileType: '请选择 JPEG、PNG、WAV 或 MP3 文件',
+  trialTooManyFiles: '每条消息最多添加 10 个文件',
+  trialTotalSizeExceeded:
+    '当前对话附件合计超过 19 MiB，请移除附件或清空试用记录。',
+  trialUnsupportedAttachment:
+    '当前模型不支持{{kinds}}输入，请移除对应附件后再发送。',
+  trialUnsupportedHistoryAttachment:
+    '历史试用记录包含当前模型不支持的{{kinds}}附件，请清空记录后再发送（当前输入内容会保留）。',
+  trialUnsupportedDraftAndHistoryAttachment:
+    '当前草稿与历史试用记录包含当前模型不支持的{{kinds}}附件，请移除对应附件并清空记录后再发送。',
+  trialRejectedDraftAttachment:
+    '模型拒绝了当前附件输入，请移除对应附件或更换模型后重试。',
+  trialRejectedHistoryAttachment:
+    '模型拒绝了历史记录中的附件输入，请清空记录或更换模型后重试（当前输入内容会保留）。',
+  trialRejectedDraftAndHistoryAttachment:
+    '模型拒绝了当前或历史记录中的附件输入，请移除附件、清空记录或更换模型后重试。',
+  trialKindImage: '图片',
+  trialKindAudio: '音频',
+  trialKindSeparator: '、',
+  trialRemoveAttachment: '移除 {{name}}',
+  trialFailed: '试用失败',
+  enterServiceKey: '填写当前服务的 API Key',
   providerLabel: '模型供应商',
   providerFilter: '供应商筛选',
   allProviders: '全部供应商',
@@ -150,25 +173,6 @@ const translation = {
   providerMoonshot: '月之暗面',
   providerChatGPT: 'ChatGPT',
   providerDoubao: '豆包',
-  providerHintOpenAI: '使用 OpenAI 接口地址，例如 /v1/chat/completions。',
-  providerHintMiniMax:
-    '使用 MiniMax 官方接口地址，并填写 MiniMax-M3 等模型名称。',
-  providerHintZhipu:
-    '使用智谱官方接口地址，并填写 glm-4.5、glm-4-flash 等模型名称。',
-  providerHintQwen:
-    '使用千问官方兼容接口地址，并填写 qwen-max、qwen-plus 等模型名称。',
-  providerHintMoonshot:
-    '使用月之暗面官方接口地址，并填写 moonshot-v1-8k 等模型名称。',
-  providerHintChatGPT:
-    '使用 OpenAI 官方接口地址，并填写 gpt-4o、gpt-4.1-mini 等模型名称。',
-  providerHintDoubao:
-    '使用豆包官方接口地址，并填写 doubao-pro-32k 等推理接入点模型名称。',
-  providerHintDeepSeek:
-    '使用 DeepSeek 官方兼容 OpenAI 的地址，并填写 deepseek-chat 或 deepseek-reasoner 等模型名。',
-  providerHintAnthropic:
-    '使用 Anthropic Messages API 地址，并填写 Claude Sonnet / Opus 等模型名。',
-  providerHintGoogle:
-    '使用 Gemini API 地址，并填写 gemini-2.5-flash 等模型名。',
   minimaxModelPlaceholder: '例如 MiniMax-M3 或 MiniMax-M2.7',
   minimaxEndpointPlaceholder: '请输入 MiniMax API 地址',
   zhipuModelPlaceholder: '例如 glm-4.5 或 glm-4-flash',
@@ -187,7 +191,6 @@ const translation = {
   anthropicEndpointPlaceholder: '请输入 Anthropic API 地址',
   googleModelPlaceholder: '例如 gemini-2.5-flash',
   googleEndpointPlaceholder: '请输入 Gemini API 地址',
-  addProviderModel: '添加{{provider}}模型',
   officialProviderIntro: '官方供应商',
   configureProvider: '去配置',
   providerCardChatGPTDesc:
@@ -207,10 +210,6 @@ const translation = {
     '接入豆包官方模型，适合企业助手、对话生成与工具编排场景。',
   providerCardDeepSeekDesc:
     '接入 DeepSeek-V3、DeepSeek-R1 等模型，适合通用生成、推理与工作流问答。',
-  thinkingCapability: '思维能力',
-  enableThinkingCapability: '启用思考内容输出',
-  multimodalCapability: '多模态能力',
-  enableMultimodalCapability: '启用多媒体内容输入',
 };
 
 export default translation;

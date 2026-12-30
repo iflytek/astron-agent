@@ -430,9 +430,7 @@ def rewrite_dml_with_uid_and_limit(
     params_dict = _parameterize_literals(parsed, literal_column_map, column_types)
 
     return (
-        _normalize_bind_placeholders(
-            parsed.sql(dialect=get_adapter().get_sqlglot_dialect())
-        ),
+        _normalize_bind_placeholders(parsed.sql(dialect=dialect, comments=False)),
         insert_ids,
         params_dict,
     )
@@ -755,6 +753,16 @@ async def _validate_dml_legality(dml: str, span_context: Any) -> Any:
     try:
         dialect = get_adapter().get_sqlglot_dialect()
         parsed = sqlglot.parse_one(dml, dialect=dialect)
+
+        # The rewriter enforces ownership and row limits on one statement.
+        if not isinstance(parsed, (exp.Select, exp.Update, exp.Delete, exp.Insert)) or (
+            parsed.find(exp.SetOperation) is not None
+        ):
+            return format_response(
+                code=CodeEnum.DMLNotAllowed.code,
+                message="Unsupported DML statement shape",
+                sid=span_context.sid,
+            )
 
         # Validate comparison operation nodes
         error_result = _validate_comparison_nodes(parsed, span_context)

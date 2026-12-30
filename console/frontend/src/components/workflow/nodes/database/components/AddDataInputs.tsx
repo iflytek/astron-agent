@@ -26,6 +26,7 @@ import {
 } from '@/components/workflow/ui';
 import useFlowsManager from '@/components/workflow/store/use-flows-manager';
 import { useNodeCommon } from '@/components/workflow/hooks/use-node-common';
+import { ValidationField } from '@/components/workflow/nodes/components/validation-indicator';
 
 import inputAddIcon from '@/assets/imgs/workflow/input-add-icon.png';
 import remove from '@/assets/imgs/workflow/input-remove-icon.png';
@@ -39,7 +40,7 @@ const RenderNameCell = ({
   item,
 }: AddDataPropsFor<'item'>): React.ReactElement => {
   return (
-    <div className="flex flex-col flex-shrink-0 w-1/3">
+    <div className="flex flex-col w-full min-w-0">
       <div className="flex items-center w-[204px] relative gap-2.5 overflow-hidden">
         <span className="relative flex items-center gap-1.5 max-w-[100px]">
           <span className="flex-1 text-overflow" title={item?.name}>
@@ -188,18 +189,29 @@ const InputRow = ({
   return (
     <div key={item.id} className="flex flex-col gap-1">
       <div className="flex items-start gap-3 overflow-hidden">
-        <RenderNameCell item={item} />
+        <div className="w-1/3 flex-shrink-0 min-w-0">
+          <ValidationField error={item?.nameErrMsg}>
+            <RenderNameCell item={item} />
+          </ValidationField>
+        </div>
         <RenderTypeCell
           item={item}
           handleChangeInputParam={handleChangeInputParam}
         />
-        <RenderValueCell
-          item={item}
-          handleChangeInputParam={handleChangeInputParam}
-          id={id}
-          references={references}
-          checkNode={checkNode}
-        />
+        <div className="flex-1 min-w-0">
+          <ValidationField
+            error={item?.schema?.value?.contentErrMsg}
+            hasArrow={item?.schema?.value?.type !== 'literal'}
+          >
+            <RenderValueCell
+              item={item}
+              handleChangeInputParam={handleChangeInputParam}
+              id={id}
+              references={references}
+              checkNode={checkNode}
+            />
+          </ValidationField>
+        </div>
         {(mode == 2 || (mode == 1 && !item.required)) && (
           <img
             src={remove}
@@ -229,13 +241,6 @@ const InputRow = ({
             alt=""
           />
         )}
-      </div>
-      <div className="flex items-center gap-3 text-xs text-[#F74E43]">
-        <div className="flex flex-col w-1/3">{item?.nameErrMsg}</div>
-        <div className="flex flex-col w-1/4"></div>
-        <div className="flex flex-col flex-1">
-          {item?.schema?.value?.contentErrMsg}
-        </div>
       </div>
     </div>
   );

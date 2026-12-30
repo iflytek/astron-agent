@@ -28,6 +28,7 @@ import {
   FlowCascader,
 } from '@/components/workflow/ui';
 import useFlowsManager from '@/components/workflow/store/use-flows-manager';
+import { ValidationField } from '@/components/workflow/nodes/components/validation-indicator';
 import { useNodeCommon } from '@/components/workflow/hooks/use-node-common';
 import { useVariableMemoryHandlers } from '@/components/workflow/hooks/use-variable-memory-handlers';
 
@@ -224,12 +225,14 @@ export const InputItem = ({
       <div className="flex items-center gap-3 overflow-hidden">
         {/* 名称输入 */}
         <div className="flex flex-col w-1/4 flex-shrink-0">
-          <NameInput
-            id={id}
-            item={item}
-            handleChangeParam={handleChangeParam}
-            updateVariableMemoryNodeRef={updateVariableMemoryNodeRef}
-          />
+          <ValidationField error={item?.nameErrMsg}>
+            <NameInput
+              id={id}
+              item={item}
+              handleChangeParam={handleChangeParam}
+              updateVariableMemoryNodeRef={updateVariableMemoryNodeRef}
+            />
+          </ValidationField>
         </div>
 
         {/* 类型选择 */}
@@ -239,13 +242,18 @@ export const InputItem = ({
 
         {/* 值输入 */}
         <div className="flex flex-col flex-1 overflow-hidden">
-          <ValueInput
-            id={id}
-            item={item}
-            references={references}
-            handleChangeParam={handleChangeParam}
-            updateVariableMemoryNodeRef={updateVariableMemoryNodeRef}
-          />
+          <ValidationField
+            error={item?.schema?.value?.contentErrMsg}
+            hasArrow={item?.schema?.value?.type !== 'literal'}
+          >
+            <ValueInput
+              id={id}
+              item={item}
+              references={references}
+              handleChangeParam={handleChangeParam}
+              updateVariableMemoryNodeRef={updateVariableMemoryNodeRef}
+            />
+          </ValidationField>
         </div>
 
         {/* 删除按钮 */}
@@ -257,15 +265,6 @@ export const InputItem = ({
             alt=""
           />
         )}
-      </div>
-
-      {/* 错误信息 */}
-      <div className="flex items-center gap-3 text-xs text-[#F74E43]">
-        <div className="flex flex-col w-1/4">{item?.nameErrMsg}</div>
-        <div className="flex flex-col w-1/4"></div>
-        <div className="flex flex-col flex-1">
-          {item?.schema?.value?.contentErrMsg}
-        </div>
       </div>
     </div>
   );

@@ -1,6 +1,7 @@
+import type { FlowType } from '@/components/workflow/types';
+import { normalizeWorkflowResponse } from './workflow-response';
 import type {
   VersionItem,
-  PublicResultItem,
   FeedbackItem,
 } from '@/components/workflow/types/drawer/chat-debugger';
 import type { ConfigResponse } from '@/types/resource';
@@ -48,34 +49,30 @@ export async function getVersionList(params: {
   total: number;
   current: number;
   size: number;
+  currentVersionId?: number | null;
 }> {
-  return await http.get<
-    { records: VersionItem[]; total: number; current: number; size: number },
-    { records: VersionItem[]; total: number; current: number; size: number }
-  >('/workflow/version/list', { params });
+  return await http.get('/workflow/version/list', { params });
 }
+
+export const selectWorkflowVersion = (flowId: string, versionId: number) =>
+  http.put<
+    unknown,
+    { currentVersionId?: number | null; approvalRequired?: boolean }
+  >('/workflow/version', { flowId, versionId });
 //还原版本
 export async function restoreVersion(params: {
   flowId: string;
+  expectedRevision?: number;
   id: string;
-}): Promise<unknown> {
-  return await http.post('/workflow/version/restore', params);
+}): Promise<FlowType> {
+  return normalizeWorkflowResponse(
+    await http.post<FlowType, FlowType>('/workflow/version/restore', params)
+  );
 }
 // 删除版本
 export async function delVersion(id: string): Promise<unknown> {
   return await http.delete(`/workflow/version?id=${id}`);
 }
-//发布结果
-export async function getPublicResult(params: {
-  flowId: string;
-  name: string;
-}): Promise<PublicResultItem[]> {
-  return await http.get<PublicResultItem[], PublicResultItem[]>(
-    '/workflow/version/publish-result',
-    { params }
-  );
-}
-
 export async function nextQuestionAdvice(data: {
   question: string;
 }): Promise<string[]> {
