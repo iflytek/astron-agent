@@ -164,6 +164,7 @@ _PGSQL_DANGEROUS_FUNCTIONS = [
     # bypass the schema-qualifier restriction (cross-space data access).
     "query_to_xml",
     "ts_stat",
+    "ts_rewrite",
     "query_to_xmlschema",
     "query_to_xml_and_xmlschema",
     "cursor_to_xml",
