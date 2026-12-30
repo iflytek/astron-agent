@@ -285,7 +285,8 @@ class MySQLAdapter(DatabaseAdapter):
     def _validate_mysql_identifier(self, identifier: str) -> str:
         if not identifier:
             raise ValueError("MySQL identifier must not be empty")
+        # All callers backtick-quote these names, including Console UUIDs.
         for char in identifier:
-            if not (char.isascii() and (char.isalnum() or char == "_")):
+            if not (char.isascii() and (char.isalnum() or char in "_-")):
                 raise ValueError(f"Invalid MySQL identifier: {identifier}")
         return identifier

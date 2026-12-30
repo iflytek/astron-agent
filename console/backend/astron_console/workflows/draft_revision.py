@@ -8,7 +8,9 @@ from astron_console.resources.common import parsed
 
 
 class DraftConflict(Exception):
-    pass
+    def __init__(self, public_message: str):
+        super().__init__(public_message)
+        self.public_message = public_message
 
 
 def handle_conflicts(view):
@@ -17,7 +19,7 @@ def handle_conflicts(view):
         try:
             return view(*args, **kwargs)
         except DraftConflict as exc:
-            return response(message=str(exc), status=409)
+            return response(message=exc.public_message, status=409)
 
     return wrapped
 

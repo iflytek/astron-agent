@@ -12,7 +12,6 @@ Installs all language tools, configures Git hooks, and sets up branch strategy.
 
 ### Daily Commands
 ```bash
-make format    # Format all code
 make check     # Quality checks
 make test      # Run tests
 make build     # Build projects
@@ -67,20 +66,17 @@ enabled = false   # Disable other modules for faster execution
 ### `make setup`
 One-time environment setup. Installs tools, configures Git hooks, sets branch strategy.
 
-### `make format`
-Formats code for all languages:
-- Python: `black` + `isort`
-- TypeScript: `prettier`
-
 ### `make check` (alias: `make lint`)
-Quality checks for all languages:
-- Python: `flake8` + `mypy` + `pylint`
-- TypeScript: `eslint` + `tsc`
+Checks formatting and code quality for enabled modules. To apply formatting, run the formatter in the relevant module:
+- `console/backend`: `uv run ruff format astron_console manage.py`
+- `console/frontend`: `npm run format`
+- Python core services: `isort --profile black .` and `black .`
 
 ### `make test`
-Runs tests for all projects:
-- Python: `pytest` with coverage
-- TypeScript: `npm test`
+Runs tests for enabled modules:
+- `console/backend`: Django tests with a coverage report
+- Python core services: `pytest`
+- `console/frontend`: `npm run test:unit`
 
 ### `make build`
 Builds all projects:
@@ -89,7 +85,7 @@ Builds all projects:
 
 ### `make push`
 Safe push with pre-checks:
-- Runs `format` and `check` automatically
+- Runs `check` automatically
 - Validates branch naming
 - Pushes to remote repository
 
@@ -121,35 +117,24 @@ Shows project information and active projects.
 ### `make info`
 Displays tool versions and installation status.
 
-### `make fix`
-Auto-fixes code issues (formatting + some lint fixes).
-
 ### `make ci`
-Complete CI pipeline: `format` + `check` + `test` + `build`.
+Complete CI pipeline: `check` + `test` + `build`.
 
 ### `make hooks`
 Git hook management:
 - `make hooks-install` - Install complete hooks
-- `make hooks-install-basic` - Install lightweight hooks
 - `make hooks-uninstall` - Uninstall hooks
-
-### `make enable-legacy`
-Enables specialized language commands for backward compatibility.
 
 ## Specialized Commands
 
-After running `make enable-legacy`, you can use language-specific commands:
-
 ### Python Commands
 ```bash
-make fmt-python          # Format Python code
 make check-python        # Python quality check
 make test-python         # Run Python tests
 ```
 
 ### TypeScript Commands
 ```bash
-make fmt-typescript      # Format TypeScript code
 make check-typescript    # TypeScript quality check
 make test-typescript     # Run TypeScript tests
 make build-typescript    # Build TypeScript project
@@ -159,8 +144,7 @@ make build-typescript    # Build TypeScript project
 
 ### Install Hooks
 ```bash
-make hooks-install       # Complete hooks (format+check)
-make hooks-install-basic # Lightweight hooks (format only)
+make hooks-install       # Pre-commit, commit-msg and pre-push checks
 ```
 
 ### Branch Naming

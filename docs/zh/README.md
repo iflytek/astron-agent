@@ -1,3 +1,5 @@
+[快速开始 · 启动并登录 Astron Agent](guide/quick-start.md)
+
 [![Astron_Readme](../imgs/Astron_Readme.png)](https://agent.xfyun.cn)
 
 <div align="center">
