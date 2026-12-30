@@ -427,9 +427,7 @@ def rewrite_dml_with_uid_and_limit(
     params_dict = _parameterize_literals(parsed, literal_column_map, column_types)
 
     return (
-        _normalize_bind_placeholders(
-            parsed.sql(dialect=dialect, comments=False)
-        ),
+        _normalize_bind_placeholders(parsed.sql(dialect=dialect, comments=False)),
         insert_ids,
         params_dict,
     )
