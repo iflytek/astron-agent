@@ -142,6 +142,7 @@ class TestSkillSandbox:
         )
         monkeypatch.setenv(RUNTIME_CREDENTIAL_TOKEN_ENV, deployment_token)
         monkeypatch.delenv(RUNTIME_CREDENTIAL_TOKEN_FILE_ENV, raising=False)
+        monkeypatch.delenv("E2B_DOMAIN", raising=False)
         monkeypatch.setattr(
             "agent.service.plugin.skill_sandbox.aiohttp.ClientSession", FakeSession
         )
@@ -150,6 +151,7 @@ class TestSkillSandbox:
             ephemeral_api_key,
             77,
             True,
+            None,
         )
         assert request == {
             "url": "http://console-hub:8080/skill-sandbox/internal-runtime-config",
@@ -186,8 +188,29 @@ class TestSkillSandbox:
                 "timeoutSeconds": 60,
                 "allowInternetAccess": "false",
             },
+            {
+                "provider": "e2b",
+                "apiKey": "ephemeral-key",
+                "timeoutSeconds": 60,
+                "allowInternetAccess": False,
+                "domain": "https://sandbox.example.com/path",
+            },
+            {
+                "provider": "e2b",
+                "apiKey": "ephemeral-key",
+                "timeoutSeconds": 60,
+                "allowInternetAccess": False,
+                "domain": 123,
+            },
         ],
-        ids=["provider", "timeout-low", "timeout-high", "network-type"],
+        ids=[
+            "provider",
+            "timeout-low",
+            "timeout-high",
+            "network-type",
+            "domain-url",
+            "domain-type",
+        ],
     )
     async def test_runtime_config_rejects_invalid_broker_policy(
         self, monkeypatch: pytest.MonkeyPatch, runtime_data: dict[str, Any]
@@ -331,7 +354,7 @@ class TestSkillSandbox:
         )
         monkeypatch.setattr(
             "agent.service.plugin.skill_sandbox._fetch_e2b_runtime_config",
-            AsyncMock(return_value=(ephemeral_api_key, 12, False)),
+            AsyncMock(return_value=(ephemeral_api_key, 12, False, None)),
         )
         monkeypatch.setattr(
             E2BSandboxProvider, "_stage_resources", AsyncMock(return_value=None)
@@ -356,7 +379,70 @@ class TestSkillSandbox:
         assert create_kwargs["api_key"] == ephemeral_api_key
         assert create_kwargs["timeout"] == 12
         assert create_kwargs["allow_internet_access"] is False
+        assert "domain" not in create_kwargs
         assert "api_key" not in config.model_dump()
+
+    @pytest.mark.asyncio
+    async def test_provider_passes_custom_domain_and_env_fallback(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from agent.service.plugin.skill_sandbox import e2b_runtime_config
+
+        monkeypatch.setenv("E2B_DOMAIN", "  Env.Example.COM  ")
+        assert e2b_runtime_config(
+            {
+                "provider": "e2b",
+                "apiKey": "ephemeral-key",
+                "timeoutSeconds": 30,
+                "allowInternetAccess": False,
+            }
+        ) == ("ephemeral-key", 30, False, "env.example.com")
+        assert e2b_runtime_config(
+            {
+                "provider": "e2b",
+                "apiKey": "ephemeral-key",
+                "timeoutSeconds": 30,
+                "allowInternetAccess": False,
+                "domain": "Policy.Example.COM:8443",
+            }
+        ) == ("ephemeral-key", 30, False, "policy.example.com:8443")
+
+        create_kwargs: dict[str, Any] = {}
+
+        class FakeSandbox:
+            async def kill(self) -> None:
+                return None
+
+        class FakeAsyncSandbox:
+            @classmethod
+            async def create(cls, **kwargs: Any) -> FakeSandbox:
+                create_kwargs.update(kwargs)
+                return FakeSandbox()
+
+        monkeypatch.setitem(
+            sys.modules, "e2b", SimpleNamespace(AsyncSandbox=FakeAsyncSandbox)
+        )
+        monkeypatch.setattr(
+            "agent.service.plugin.skill_sandbox._fetch_e2b_runtime_config",
+            AsyncMock(return_value=("ephemeral-key", 30, False, "policy.example.com")),
+        )
+        monkeypatch.setattr(
+            E2BSandboxProvider, "_stage_resources", AsyncMock(return_value=None)
+        )
+        monkeypatch.setattr(
+            "agent.service.plugin.skill_sandbox._run_command_with_bounded_output",
+            AsyncMock(return_value=(0, "ok\n", "")),
+        )
+        monkeypatch.setattr(
+            E2BSandboxProvider, "_collect_artifacts", AsyncMock(return_value=[])
+        )
+
+        result = await E2BSandboxProvider(
+            SkillSandboxConfig(enabled=True, workflow_id="flow-1")
+        ).execute(SandboxExecutionRequest(skill_id="skill-1", command="python run.py"))
+
+        assert result["stdout"] == "ok\n"
+        assert create_kwargs["domain"] == "policy.example.com"
 
     @pytest.mark.asyncio
     async def test_runtime_config_http_failure_is_generic_and_fail_closed(

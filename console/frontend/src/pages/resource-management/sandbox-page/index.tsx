@@ -4,6 +4,7 @@ import {
   Button,
   Card,
   Form,
+  Input,
   InputNumber,
   message,
   Modal,
@@ -38,9 +39,38 @@ const DEFAULT_CONFIG: SkillSandboxConfig = {
   enabled: false,
   apiKey: '',
   apiKeyMasked: false,
+  domain: '',
   timeoutSeconds: 300,
   allowInternetAccess: false,
 };
+
+const DOMAIN_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+function isValidE2BDomain(raw: string): boolean {
+  const candidate = raw.trim().toLowerCase();
+  if (!candidate) return true;
+  if (
+    candidate.length > 253 ||
+    candidate.includes('://') ||
+    /[\s/?#@\\[\]]/.test(candidate)
+  ) {
+    return false;
+  }
+  const parts = candidate.split(':');
+  if (parts.length > 2) return false;
+  const [host, portStr] = parts;
+  if (!host || host.length > 253) return false;
+  if (portStr !== undefined) {
+    if (!/^\d+$/.test(portStr)) return false;
+    const port = Number(portStr);
+    if (port < 1 || port > 65535) return false;
+  }
+  const labels = host.split('.');
+  return (
+    !labels.every(label => /^\d+$/.test(label)) &&
+    labels.every(label => DOMAIN_LABEL_PATTERN.test(label))
+  );
+}
 
 const PROVIDERS = [
   {
@@ -86,6 +116,7 @@ interface ConfigModalProps {
   form: FormInstance<SkillSandboxConfig>;
   provider: ConfigurableProvider;
   localAvailable: boolean;
+  defaultDomain?: string;
   open: boolean;
   loading: boolean;
   saving: boolean;
@@ -151,6 +182,7 @@ function SandboxConfigModal({
   form,
   provider,
   localAvailable,
+  defaultDomain,
   open,
   loading,
   saving,
@@ -250,29 +282,59 @@ function SandboxConfigModal({
           </Form.Item>
         </div>
         {!local && (
-          <Form.Item
-            label="API Key"
-            name="apiKey"
-            rules={[
-              ({ getFieldValue }): RuleObject => ({
-                validator(_, value): Promise<void> {
-                  if (!getFieldValue('enabled') || value) {
-                    return Promise.resolve();
-                  }
-                  return Promise.reject(
-                    new Error('启用脚本沙箱后需要填写 E2B API Key')
-                  );
+          <>
+            <Form.Item
+              label="API Key"
+              name="apiKey"
+              rules={[
+                ({ getFieldValue }): RuleObject => ({
+                  validator(_, value): Promise<void> {
+                    if (!getFieldValue('enabled') || value) {
+                      return Promise.resolve();
+                    }
+                    return Promise.reject(
+                      new Error('启用脚本沙箱后需要填写 E2B API Key')
+                    );
+                  },
+                }),
+              ]}
+            >
+              <SavedCredentialInput
+                placeholder="输入 E2B API Key"
+                disabled={!open || loading || saving || testing}
+                maskedValue="********"
+                loadSaved={open ? revealSandboxCredential : undefined}
+              />
+            </Form.Item>
+            <Form.Item
+              label="E2B Domain"
+              name="domain"
+              rules={[
+                {
+                  validator(_, value: string | undefined): Promise<void> {
+                    if (!value || isValidE2BDomain(value)) {
+                      return Promise.resolve();
+                    }
+                    return Promise.reject(
+                      new Error(
+                        '域名格式无效，请仅填写主机名（例如 e2b.example.com）'
+                      )
+                    );
+                  },
                 },
-              }),
-            ]}
-          >
-            <SavedCredentialInput
-              placeholder="输入 E2B API Key"
-              disabled={!open || loading || saving || testing}
-              maskedValue="********"
-              loadSaved={open ? revealSandboxCredential : undefined}
-            />
-          </Form.Item>
+              ]}
+            >
+              <Input
+                allowClear
+                maxLength={253}
+                placeholder={
+                  defaultDomain
+                    ? '留空默认使用 ' + defaultDomain
+                    : '留空默认使用 e2b.app'
+                }
+              />
+            </Form.Item>
+          </>
         )}
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -371,6 +433,7 @@ function SandboxConfiguration(): React.ReactElement {
       provider === 'e2b' &&
       Boolean(loadedConfig.apiKeyMasked) &&
       values.apiKey === loadedConfig.apiKey,
+    domain: provider === 'e2b' ? (values.domain ?? '').trim() : '',
     allowInternetAccess:
       provider === 'e2b' && Boolean(values.allowInternetAccess),
   });
@@ -526,6 +589,7 @@ function SandboxConfiguration(): React.ReactElement {
         form={form}
         provider={editing ?? 'e2b'}
         localAvailable={Boolean(loadedConfig.localAvailable)}
+        defaultDomain={loadedConfig.defaultDomain}
         open={editing !== null}
         loading={loading}
         saving={saving}

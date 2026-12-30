@@ -262,6 +262,7 @@ Tenant runs on Python 3.11 and loads MySQL and startup credentials before servin
 | CODE_EXEC_TYPE | Use Default | string | Isolated code executor. The built-in LangChain/Pyodide sandbox is enabled by default and needs no external credentials. E2B is optional and takes priority when enabled for a workflow; iFly and iFly-v2 remain optional remote executors. `disabled` explicitly disables code nodes and `local` is rejected. | langchain |
 | CODE_EXEC_TIMEOUT_SEC | Use Default | int | Maximum built-in sandbox execution time in seconds (bounded to 1-600) | 10 |
 | CODE_EXEC_MEMORY_LIMIT_MB | Use Default | int | Maximum built-in Pyodide V8 heap in megabytes (bounded to 128-2048) | 256 |
+| E2B_DOMAIN | Optional | string | Custom E2B sandbox domain (hostname only, e.g., `e2b.example.com`) for self-hosted E2B deployments or E2B-compatible sandbox services. Leave empty to use the official E2B default (`e2b.app`). Can be overridden per user or space in Console sandbox settings. | (empty) |
 | WORKFLOW_INTERNAL_API_KEY | Auto-generated | secret | Authenticates trusted internal calls to privileged Workflow APIs. Compose and Helm generate and persist it; an optional explicit override must contain 32-128 safe characters. | generated and persisted |
 
 The default `langchain` executor runs Python in the official Pyodide WebAssembly

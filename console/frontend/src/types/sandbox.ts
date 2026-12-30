@@ -3,6 +3,8 @@ export interface SkillSandboxConfig {
   enabled: boolean;
   apiKey: string;
   apiKeyMasked?: boolean;
+  domain?: string;
+  defaultDomain?: string;
   timeoutSeconds: number;
   allowInternetAccess: boolean;
   e2bAllowInternetAccess?: boolean;

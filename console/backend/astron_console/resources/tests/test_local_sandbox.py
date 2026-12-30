@@ -679,3 +679,172 @@ class LocalSandboxTests(TestCase):
         parent.cancel_requested = True
         parent.save(update_fields=["cancel_requested"])
         self.assertEqual(self.client.get(RUNTIME, fields, **TOKEN_HEADER).status_code, 403)
+
+    @patch("astron_console.resources.e2b_files.Sandbox")
+    @patch("e2b.Sandbox.create")
+    def test_e2b_custom_domain_persists_validates_and_propagates(self, create, files_sdk):
+        # Invalid domain formats are rejected.
+        for bad_domain in (
+            "https://sandbox.example.com",
+            "sandbox.example.com/path",
+            "user:pass@sandbox.example.com",
+            "127.0.0.1",
+            "bad host",
+            "sandbox.example.com:99999",
+            123,
+        ):
+            with self.subTest(bad_domain=bad_domain):
+                res = self.client.put(
+                    "/skill-sandbox/config",
+                    {
+                        "provider": "e2b",
+                        "enabled": True,
+                        "apiKey": "test-key",
+                        "domain": bad_domain,
+                    },
+                    content_type="application/json",
+                )
+                self.assertEqual(res.status_code, 400, res.content)
+
+        # Save normalized custom domain.
+        saved = self.client.put(
+            "/skill-sandbox/config",
+            {
+                "provider": "e2b",
+                "enabled": True,
+                "apiKey": "test-key",
+                "domain": "  Sandbox.Example.COM  ",
+            },
+            content_type="application/json",
+        )
+        self.assertEqual(saved.status_code, 200, saved.content)
+        self.assertEqual(saved.json()["data"]["domain"], "sandbox.example.com")
+
+        # Switching to docker and back without sending domain preserves saved domain.
+        self.client.put(
+            "/skill-sandbox/config",
+            {"provider": "docker", "enabled": True},
+            content_type="application/json",
+        )
+        restored = self.client.put(
+            "/skill-sandbox/config",
+            {"provider": "e2b", "enabled": True, "apiKeyMasked": True},
+            content_type="application/json",
+        )
+        self.assertEqual(restored.status_code, 200, restored.content)
+        self.assertEqual(restored.json()["data"]["domain"], "sandbox.example.com")
+
+        # Test probe passes custom domain to E2B SDK.
+        probe = self.client.post(
+            "/skill-sandbox/test",
+            {
+                "provider": "e2b",
+                "enabled": True,
+                "apiKeyMasked": True,
+                "domain": "probe.example.com:8443",
+            },
+            content_type="application/json",
+        )
+        self.assertEqual(probe.status_code, 200, probe.content)
+        create.assert_called_once_with(
+            api_key="test-key",
+            timeout=60,
+            allow_internet_access=False,
+            domain="probe.example.com:8443",
+        )
+
+        # Internal runtime config returns saved domain.
+        runtime_res = self.client.get(RUNTIME, {"uid": self.owner.pk}, **TOKEN_HEADER)
+        self.assertEqual(runtime_res.status_code, 200, runtime_res.content)
+        self.assertEqual(runtime_res.json()["data"]["domain"], "sandbox.example.com")
+
+        # E2B file listing and download pass domain to list, connect, and get_info.
+        now = timezone.now()
+        metadata = workspace_metadata(self.agent, "agent")
+        sandbox_info = SimpleNamespace(
+            sandbox_id="sbx-custom-domain",
+            started_at=now,
+            end_at=now + timedelta(minutes=5),
+            state=SandboxState.RUNNING,
+            metadata=metadata,
+        )
+        files_sdk.list.return_value.has_next = True
+
+        def next_page(**kwargs):
+            files_sdk.list.return_value.has_next = False
+            return [sandbox_info]
+
+        files_sdk.list.return_value.next_items.side_effect = next_page
+        files_sdk.get_info.return_value = sandbox_info
+        report = SimpleNamespace(
+            type=FileType.FILE,
+            symlink_target=None,
+            path="/home/user/workspace/report.txt",
+            size=2,
+            modified_time=now,
+        )
+        filesystem = files_sdk.connect.return_value.files
+        filesystem.list.return_value = [report]
+        filesystem.get_info.side_effect = lambda path, **kwargs: (
+            report
+            if path == report.path
+            else SimpleNamespace(type=FileType.DIR, symlink_target=None)
+        )
+        filesystem.read.return_value.__enter__.return_value = iter([b"ok"])
+
+        url = f"/agents/{self.agent.pk}/sandbox-files"
+        listing = self.client.get(url).json()["data"]
+        self.assertEqual(files_sdk.list.call_args.kwargs["domain"], "sandbox.example.com")
+        self.assertEqual(files_sdk.connect.call_args.kwargs["domain"], "sandbox.example.com")
+        query = {"path": "report.txt", "fileRef": listing["entries"][0]["fileRef"]}
+        download = self.client.get(url + "/download", query)
+        self.assertEqual(download.status_code, 200)
+        self.assertEqual(files_sdk.get_info.call_args.kwargs["domain"], "sandbox.example.com")
+        self.assertEqual(files_sdk.connect.call_args.kwargs["domain"], "sandbox.example.com")
+
+        # Clearing domain reverts to omitting domain from runtime config.
+        cleared = self.client.put(
+            "/skill-sandbox/config",
+            {"provider": "e2b", "enabled": True, "apiKeyMasked": True, "domain": ""},
+            content_type="application/json",
+        )
+        self.assertEqual(cleared.status_code, 200, cleared.content)
+        self.assertEqual(cleared.json()["data"]["domain"], "")
+        runtime_default = self.client.get(RUNTIME, {"uid": self.owner.pk}, **TOKEN_HEADER)
+        self.assertEqual(runtime_default.status_code, 200, runtime_default.content)
+        self.assertNotIn("domain", runtime_default.json()["data"])
+
+    @override_settings(E2B_DOMAIN="env-sandbox.example.com")
+    @patch("e2b.Sandbox.create")
+    def test_e2b_domain_env_fallback_and_db_override_precedence(self, create):
+        row = SandboxConfig.objects.create(
+            uid=self.owner.pk, enabled=True, provider="e2b", api_key="test-key", domain=""
+        )
+        config_res = self.client.get("/skill-sandbox/config").json()["data"]
+        self.assertEqual(config_res["domain"], "")
+        self.assertEqual(config_res["defaultDomain"], "env-sandbox.example.com")
+
+        # Empty DB domain falls back to E2B_DOMAIN setting.
+        runtime_res = self.client.get(RUNTIME, {"uid": self.owner.pk}, **TOKEN_HEADER)
+        self.assertEqual(runtime_res.status_code, 200, runtime_res.content)
+        self.assertEqual(runtime_res.json()["data"]["domain"], "env-sandbox.example.com")
+
+        probe = self.client.post(
+            "/skill-sandbox/test",
+            {"provider": "e2b", "enabled": True, "apiKeyMasked": True},
+            content_type="application/json",
+        )
+        self.assertEqual(probe.status_code, 200, probe.content)
+        create.assert_called_once_with(
+            api_key="test-key",
+            timeout=60,
+            allow_internet_access=False,
+            domain="env-sandbox.example.com",
+        )
+
+        # Explicit DB domain overrides E2B_DOMAIN setting.
+        row.domain = "override.example.com"
+        row.save(update_fields=["domain"])
+        override_res = self.client.get(RUNTIME, {"uid": self.owner.pk}, **TOKEN_HEADER)
+        self.assertEqual(override_res.status_code, 200, override_res.content)
+        self.assertEqual(override_res.json()["data"]["domain"], "override.example.com")

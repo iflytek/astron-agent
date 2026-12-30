@@ -30,7 +30,7 @@ def remote_sandbox(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(
         e2b_sandbox,
         "_fetch_e2b_runtime_config",
-        AsyncMock(return_value=("key", 60, False)),
+        AsyncMock(return_value=("key", 60, False, None)),
     )
     return remote
 
@@ -115,7 +115,41 @@ async def test_console_e2b_files_remain_available_until_provider_expiry(
         result = await backend.awrite("/today.txt", "today")
         assert result.error is None
     assert remote_sandbox.create.await_args.kwargs["metadata"] == metadata
+    assert "domain" not in remote_sandbox.create.await_args.kwargs
     remote_sandbox.kill.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_e2b_agent_sandbox_passes_custom_domain_when_configured(
+    remote_sandbox: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        e2b_sandbox,
+        "_fetch_runtime_policy",
+        AsyncMock(
+            return_value={
+                "provider": "e2b",
+                "apiKey": "key",
+                "timeoutSeconds": 60,
+                "allowInternetAccess": False,
+                "domain": "custom-e2b.example.com",
+                "workspaceMetadata": {"astron_workspace": "authorized-agent"},
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        e2b_sandbox,
+        "_run_command_with_bounded_output",
+        AsyncMock(return_value=(0, "ok", "")),
+    )
+    backend = e2b_sandbox.E2BAgentSandbox(
+        {}, {}, AgentSandboxConfig(enabled=True, console=True)
+    )
+    result = await backend.aexecute("echo ok")
+    await backend.aclose()
+
+    assert result.exit_code == 0
+    assert remote_sandbox.create.await_args.kwargs["domain"] == "custom-e2b.example.com"
 
 
 @pytest.mark.asyncio

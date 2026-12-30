@@ -257,6 +257,7 @@ Tenant 使用 Python 3.11，在提供 HTTP 服务前初始化 MySQL 和启动凭
 | CODE_EXEC_TYPE | 使用默认值 | string | 代码节点隔离执行器。默认启用内置 LangChain/Pyodide 沙箱，无需外部服务或凭据；工作流启用 E2B 后优先使用 E2B；iFly、iFly-v2 为可选远程执行器。显式设为 `disabled` 可禁用代码节点，`local` 永不支持。 | langchain |
 | CODE_EXEC_TIMEOUT_SEC | 使用默认值 | int | 内置沙箱单次执行最长时间（限制为 1-600 秒） | 10 |
 | CODE_EXEC_MEMORY_LIMIT_MB | 使用默认值 | int | 内置 Pyodide V8 堆内存上限（限制为 128-2048 MB） | 256 |
+| E2B_DOMAIN | 可选 | string | 自定义 E2B 沙箱域名（仅填写主机名，例如 `e2b.example.com`），用于连接自托管 E2B 部署或 E2B 兼容沙箱服务；留空时默认使用官方 `e2b.app`。也可在控制台沙箱配置中按个人或空间覆盖。 | （空） |
 | WORKFLOW_INTERNAL_API_KEY | 自动生成 | secret | 用于可信内部调用访问 Workflow 特权接口；Compose 与 Helm 会自动生成并持久化，显式覆盖值需为 32-128 个安全字符 | 自动生成并持久化 |
 
 默认 `langchain` 执行器通过固定版本 Deno 启动官方 Pyodide WebAssembly

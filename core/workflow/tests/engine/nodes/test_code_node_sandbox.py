@@ -270,6 +270,7 @@ async def test_code_runtime_config_fetch_uses_deployment_scope_and_token(
     )
     monkeypatch.setenv(RUNTIME_CREDENTIAL_TOKEN_ENV, deployment_token)
     monkeypatch.delenv(RUNTIME_CREDENTIAL_TOKEN_FILE_ENV, raising=False)
+    monkeypatch.delenv("E2B_DOMAIN", raising=False)
     monkeypatch.setattr(
         "workflow.engine.nodes.code.executor.e2b.e2b_executor.aiohttp.ClientSession",
         FakeSession,
@@ -279,6 +280,7 @@ async def test_code_runtime_config_fetch_uses_deployment_scope_and_token(
         ephemeral_api_key,
         77,
         True,
+        None,
     )
     assert request == {
         "url": "http://console-hub:8080/skill-sandbox/internal-runtime-config",
@@ -316,8 +318,29 @@ async def test_code_runtime_config_fetch_uses_deployment_scope_and_token(
             "timeoutSeconds": 60,
             "allowInternetAccess": "false",
         },
+        {
+            "provider": "e2b",
+            "apiKey": "ephemeral-key",
+            "timeoutSeconds": 60,
+            "allowInternetAccess": False,
+            "domain": "https://sandbox.example.com/path",
+        },
+        {
+            "provider": "e2b",
+            "apiKey": "ephemeral-key",
+            "timeoutSeconds": 60,
+            "allowInternetAccess": False,
+            "domain": "127.0.0.1",
+        },
     ],
-    ids=["provider", "timeout-low", "timeout-high", "network-type"],
+    ids=[
+        "provider",
+        "timeout-low",
+        "timeout-high",
+        "network-type",
+        "domain-url",
+        "domain-ip",
+    ],
 )
 async def test_code_runtime_config_rejects_invalid_broker_policy(
     monkeypatch: pytest.MonkeyPatch, runtime_data: dict[str, Any]
@@ -582,7 +605,7 @@ async def test_code_executor_creates_e2b_with_only_fetched_ephemeral_key(
     )
     monkeypatch.setattr(
         "workflow.engine.nodes.code.executor.e2b.e2b_executor._fetch_e2b_runtime_config",
-        AsyncMock(return_value=(ephemeral_api_key, 12, False)),
+        AsyncMock(return_value=(ephemeral_api_key, 12, False, None)),
     )
     monkeypatch.setattr(
         "workflow.engine.nodes.code.executor.e2b.e2b_executor._fetch_runtime_policy",
@@ -621,12 +644,85 @@ async def test_code_executor_creates_e2b_with_only_fetched_ephemeral_key(
     assert create_kwargs["api_key"] == ephemeral_api_key
     assert create_kwargs["timeout"] == 12
     assert create_kwargs["allow_internet_access"] is False
+    assert "domain" not in create_kwargs
     if console:
         assert create_kwargs["metadata"]["astron_workspace"] == "authorized-workflow"
         kill.assert_not_awaited()
     else:
         kill.assert_awaited_once()
     assert sandbox_config["api_key"] == "legacy-api-key-must-not-be-used"
+
+
+@pytest.mark.asyncio
+async def test_code_executor_passes_custom_domain_and_env_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from workflow.engine.nodes.code.executor.e2b.e2b_executor import _e2b_policy
+
+    monkeypatch.setenv("E2B_DOMAIN", "  Env-Flow.Example.COM  ")
+    assert _e2b_policy(
+        {
+            "provider": "e2b",
+            "apiKey": "ephemeral-key",
+            "timeoutSeconds": 20,
+            "allowInternetAccess": False,
+        }
+    ) == ("ephemeral-key", 20, False, "env-flow.example.com")
+    assert _e2b_policy(
+        {
+            "provider": "e2b",
+            "apiKey": "ephemeral-key",
+            "timeoutSeconds": 20,
+            "allowInternetAccess": False,
+            "domain": "Policy-Flow.Example.COM:8443",
+        }
+    ) == ("ephemeral-key", 20, False, "policy-flow.example.com:8443")
+
+    create_kwargs: dict[str, Any] = {}
+    kill = AsyncMock()
+
+    class FakeFiles:
+        async def write(self, path: str, content: str) -> None:
+            return None
+
+    class FakeAsyncSandbox:
+        @classmethod
+        async def create(cls, **kwargs: Any) -> Any:
+            create_kwargs.update(kwargs)
+            return SimpleNamespace(files=FakeFiles(), kill=kill)
+
+    monkeypatch.setitem(
+        sys.modules, "e2b", SimpleNamespace(AsyncSandbox=FakeAsyncSandbox)
+    )
+    monkeypatch.setattr(
+        "workflow.engine.nodes.code.executor.e2b.e2b_executor._fetch_runtime_policy",
+        AsyncMock(
+            return_value={
+                "provider": "e2b",
+                "apiKey": "ephemeral-key",
+                "timeoutSeconds": 20,
+                "allowInternetAccess": False,
+                "domain": "policy-flow.example.com",
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        "workflow.engine.nodes.code.executor.e2b.e2b_executor._run_command_with_bounded_output",
+        AsyncMock(return_value=(0, "ok\n", "")),
+    )
+    monkeypatch.setattr(E2BExecutor, "_collect_artifacts", AsyncMock(return_value=[]))
+
+    result = await E2BExecutor().execute(
+        language="python",
+        code="print('ok')",
+        timeout=10,
+        span=DummySpan(),
+        sandbox={"console": True, "workflow_id": "flow-1", "node_id": "node-1"},
+    )
+
+    assert result == "ok"
+    assert create_kwargs["domain"] == "policy-flow.example.com"
+    kill.assert_awaited_once()
 
 
 @pytest.mark.asyncio

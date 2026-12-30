@@ -1,7 +1,9 @@
 import hashlib
 import logging
+import re
 import secrets
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -27,6 +29,62 @@ from .models import Model, SandboxConfig, WorkflowScope
 logger = logging.getLogger(__name__)
 READ = "ToolBoxController_getDetail_GET"
 WRITE = "ToolBoxController_updateTool_PUT"
+DOMAIN_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+INVALID_DOMAIN_MESSAGE = "E2B 域名格式无效，请仅填写主机名（例如 e2b.example.com）"
+
+
+def normalize_e2b_domain(value):
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValidationError(INVALID_DOMAIN_MESSAGE)
+    candidate = value.strip().lower()
+    if not candidate:
+        return ""
+    if (
+        len(candidate) > 253
+        or "://" in candidate
+        or any(char.isspace() or ord(char) < 32 for char in candidate)
+        or any(char in candidate for char in "/?#@\\[]")
+    ):
+        raise ValidationError(INVALID_DOMAIN_MESSAGE)
+    try:
+        parsed = urlsplit(f"https://{candidate}")
+        port = parsed.port
+    except ValueError:
+        raise ValidationError(INVALID_DOMAIN_MESSAGE) from None
+    host = parsed.hostname or ""
+    labels = host.split(".")
+    if (
+        parsed.netloc != candidate
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+        or parsed.username is not None
+        or parsed.password is not None
+        or (port is not None and not 1 <= port <= 65535)
+        or not host
+        or len(host) > 253
+        or all(label.isdigit() for label in labels)
+        or not all(DOMAIN_LABEL.match(label) for label in labels)
+    ):
+        raise ValidationError(INVALID_DOMAIN_MESSAGE)
+    return candidate
+
+
+def default_e2b_domain(*, strict=True):
+    raw = getattr(settings, "E2B_DOMAIN", "")
+    if not strict:
+        try:
+            return normalize_e2b_domain(raw)
+        except ValidationError:
+            return ""
+    return normalize_e2b_domain(raw)
+
+
+def effective_e2b_domain(row):
+    domain = normalize_e2b_domain(getattr(row, "domain", ""))
+    return domain or default_e2b_domain()
 
 
 def sandbox_config(scope):
@@ -118,6 +176,8 @@ def masked(row):
             "enabled": row.enabled,
             "apiKey": "",
             "apiKeyMasked": False,
+            "domain": "",
+            "defaultDomain": default_e2b_domain(strict=False),
             "timeoutSeconds": row.timeout_seconds,
             "allowInternetAccess": False,
             "localAvailable": available(),
@@ -126,6 +186,7 @@ def masked(row):
     result.update(
         apiKey="********" if row.api_key else "",
         apiKeyMasked=bool(row.api_key),
+        defaultDomain=default_e2b_domain(strict=False),
         localAvailable=available(),
     )
     if row.provider == "docker":
@@ -156,6 +217,8 @@ def validated_config(request):
             raise ValidationError("allowInternetAccess格式无效")
         if payload.get("apiKeyMasked") is not True:
             row.api_key = text(payload, "apiKey", limit=1024)
+        if "domain" in payload:
+            row.domain = normalize_e2b_domain(payload.get("domain"))
         if row.enabled and not row.api_key:
             raise ValidationError("启用沙箱需要 API Key")
     elif row.enabled and not available():
@@ -211,11 +274,17 @@ def test(request):
     row = validated_config(request)
     if not row.api_key:
         raise ValidationError("API Key必填")
+    domain = effective_e2b_domain(row)
+    create_kwargs = {
+        "api_key": row.api_key,
+        "timeout": 60,
+        "allow_internet_access": row.allow_internet_access,
+    }
+    if domain:
+        create_kwargs["domain"] = domain
     sandbox = None
     try:
-        sandbox = Sandbox.create(
-            api_key=row.api_key, timeout=60, allow_internet_access=row.allow_internet_access
-        )
+        sandbox = Sandbox.create(**create_kwargs)
         if not sandbox.is_running():
             raise UpstreamError("沙箱连接测试失败")
         row.last_test_status = "success"
@@ -274,12 +343,15 @@ def runtime(request):
         return no_store(docker_runtime(request, scope, agent, workflow, row))
     if row.provider != "e2b" or not row.api_key:
         raise Http404
+    domain = effective_e2b_domain(row)
     data = {
         "provider": row.provider,
         "apiKey": row.api_key,
         "timeoutSeconds": row.timeout_seconds,
         "allowInternetAccess": row.allow_internet_access,
     }
+    if domain:
+        data["domain"] = domain
     if request.GET.get("rootId"):
         from .e2b_files import workspace_metadata
 

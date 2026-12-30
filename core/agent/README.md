@@ -56,7 +56,7 @@ Compose 默认使用 Console 的对象存储配置，可以用 `AGENT_WORKSPACE_
 
 Console 按执行所属的个人或空间解析已启用的沙箱，通过内部请求的 `sandbox` 字段传递开关和提供方。Core Agent 按提供方打开实现 Deep Agents `SandboxBackendProtocol` 的后端，框架据此提供通用 `execute`。Agent 即使没有 Skill 或插件，也可以在已选沙箱中运行命令。
 
-提供方在 `engine/sandbox.py` 注册，负责隔离环境的创建、执行与清理。E2B 适配器使用官方 SDK，通过 Console 内部凭据服务取密钥。它复用平台现有的命令输出限制和产物上传流程。Agent 同一次运行中的命令共用沙箱。可浏览的实例正常结束后由 E2B 在实例到期时回收。文件工具的临时状态与 E2B 工作目录各自存储。
+提供方在 `engine/sandbox.py` 注册，负责隔离环境的创建、执行与清理。E2B 适配器使用官方 SDK，通过 Console 内部凭据服务取密钥与可选的自定义 `domain`（留空时回退到 `E2B_DOMAIN` 环境变量或官方 `e2b.app`，支持自托管及 E2B 兼容服务）。它复用平台现有的命令输出限制和产物上传流程。Agent 同一次运行中的命令共用沙箱。可浏览的实例正常结束后由 E2B 在实例到期时回收。文件工具的临时状态与 E2B 工作目录各自存储。
 
 ### Agent Skill
 
