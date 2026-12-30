@@ -143,6 +143,7 @@ export interface WorkflowNodeParameters extends AgentNodeParam {
   score?: number;
   repoTopK?: number;
   ragType?: string;
+  rerankId?: string;
   repoIdErrMsg?: string;
   code?: string;
   codeErrMsg?: string;

@@ -33,7 +33,7 @@ export function toggleKnowledgeSelection(
         ? ids
         : [...ids, externalId]
       : ids.filter(id => id !== selectedExternalId);
-  return {
+  const updated: WorkflowNode = {
     ...node,
     data: {
       ...node.data,
@@ -46,4 +46,8 @@ export function toggleKnowledgeSelection(
       },
     },
   };
+  if (!pro && knowledge.tag !== 'Ragflow-RAG') {
+    delete updated.data.nodeParam.rerankId;
+  }
+  return updated;
 }
