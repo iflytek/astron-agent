@@ -36,6 +36,7 @@ from workflow.engine.nodes.loop.loop_node import (
 from workflow.engine.nodes.mcp.mcp_node import MCPNode
 from workflow.engine.nodes.memory import MemoryAddNode, MemorySearchNode
 from workflow.engine.nodes.message.message_node import MessageNode
+from workflow.engine.nodes.model_generation import GenerationNode
 from workflow.engine.nodes.params_extractor.pe_node import ParamsExtractorNode
 from workflow.engine.nodes.pgsql.pgsql_node import PGSqlNode
 from workflow.engine.nodes.plugin_tool.plugin_node import PluginNode
@@ -45,6 +46,9 @@ from workflow.engine.nodes.question_answer.question_answer_node import (
 from workflow.engine.nodes.rpa.rpa_node import RPANode
 from workflow.engine.nodes.start.start_node import StartNode
 from workflow.engine.nodes.text_joiner.text_joiner_node import TextJoinerNode
+from workflow.engine.nodes.variable_aggregation.variable_aggregation_node import (
+    VariableAggregationNode,
+)
 
 # TODO: Implement automatic loading mechanism for dynamic node discovery
 # Registry mapping node types to their corresponding node classes
@@ -58,6 +62,8 @@ tool_classes = {
     "knowledge-pro-base": KnowledgeProNode,  # Professional knowledge base node with advanced features
     "knowledge-expert-base": KnowledgeExpertNode,  # Expert knowledge base node with advanced features
     "extractor-parameter": ParamsExtractorNode,  # Parameter extraction node for data parsing
+    "image-generation": GenerationNode,
+    "speech-generation": GenerationNode,
     "spark-llm": SparkLLMNode,  # Spark LLM node for language model interactions
     "decision-making": DecisionNode,  # Decision making node for conditional logic
     "if-else": IFElseNode,  # Conditional branching node for flow control
@@ -70,6 +76,7 @@ tool_classes = {
     "loop-node-end": LoopEndNode,  # Loop end node for loop termination
     "loop-exit": LoopExitNode,  # Loop exit node for early loop termination
     "text-joiner": TextJoinerNode,  # Text joining node for content concatenation
+    "variable-aggregation": VariableAggregationNode,
     "node-variable": GlobalVariablesNode,  # Global variables node for state management
     "flow": FlowNode,  # Sub-flow node for nested workflow execution
     "agent": AgentNode,  # Agent node for autonomous task execution

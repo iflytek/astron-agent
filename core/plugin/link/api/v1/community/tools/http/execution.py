@@ -4,20 +4,23 @@ This module provides API endpoints for executing and debugging HTTP tools,
 allowing users to run HTTP requests and debug tool functionality.
 """
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Depends
 from plugin.link.api.schemas.community.tools.http.execution_schema import (
     HttpRunRequest,
     HttpRunResponse,
     ToolDebugRequest,
     ToolDebugResponse,
 )
+from plugin.link.infra.tool_exector.resource_access import resource_access
 from plugin.link.service.community.tools.http.execution_server import (
     http_run,
     tool_debug,
 )
 
 # HTTP tool execution router
-execution_router = APIRouter(tags=["http tool execution api"])
+execution_router = APIRouter(
+    dependencies=[Depends(resource_access)], tags=["http tool execution api"]
+)
 
 
 @execution_router.post("/tools/http_run")

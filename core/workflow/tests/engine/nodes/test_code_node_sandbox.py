@@ -548,11 +548,14 @@ async def test_code_runtime_config_rejects_redirect_with_valid_json_body(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("console", [False, True])
 async def test_code_executor_creates_e2b_with_only_fetched_ephemeral_key(
     monkeypatch: pytest.MonkeyPatch,
+    console: bool,
 ) -> None:
     create_kwargs: dict[str, Any] = {}
     ephemeral_api_key = "ephemeral-e2b-api-key-never-persist"
+    kill = AsyncMock()
 
     class FakeFiles:
         async def write(self, path: str, content: str) -> None:
@@ -566,14 +569,13 @@ async def test_code_executor_creates_e2b_with_only_fetched_ephemeral_key(
         files = FakeFiles()
         commands = FakeCommands()
 
-        async def kill(self) -> None:
-            return None
-
     class FakeAsyncSandbox:
         @classmethod
-        async def create(cls, **kwargs: Any) -> FakeSandbox:
+        async def create(cls, **kwargs: Any) -> Any:
             create_kwargs.update(kwargs)
-            return FakeSandbox()
+            return SimpleNamespace(
+                files=FakeSandbox.files, commands=FakeSandbox.commands, kill=kill
+            )
 
     monkeypatch.setitem(
         sys.modules, "e2b", SimpleNamespace(AsyncSandbox=FakeAsyncSandbox)
@@ -583,11 +585,24 @@ async def test_code_executor_creates_e2b_with_only_fetched_ephemeral_key(
         AsyncMock(return_value=(ephemeral_api_key, 12, False)),
     )
     monkeypatch.setattr(
+        "workflow.engine.nodes.code.executor.e2b.e2b_executor._fetch_runtime_policy",
+        AsyncMock(
+            return_value={
+                "provider": "e2b",
+                "apiKey": ephemeral_api_key,
+                "timeoutSeconds": 12,
+                "allowInternetAccess": False,
+                "workspaceMetadata": {"astron_workspace": "authorized-workflow"},
+            }
+        ),
+    )
+    monkeypatch.setattr(
         "workflow.engine.nodes.code.executor.e2b.e2b_executor._run_command_with_bounded_output",
         AsyncMock(return_value=(0, "ok\n", "")),
     )
     monkeypatch.setattr(E2BExecutor, "_collect_artifacts", AsyncMock(return_value=[]))
     sandbox_config = {
+        "console": console,
         "workflow_id": "flow-1",
         "node_id": "node-1",
         "api_key": "legacy-api-key-must-not-be-used",
@@ -606,6 +621,11 @@ async def test_code_executor_creates_e2b_with_only_fetched_ephemeral_key(
     assert create_kwargs["api_key"] == ephemeral_api_key
     assert create_kwargs["timeout"] == 12
     assert create_kwargs["allow_internet_access"] is False
+    if console:
+        assert create_kwargs["metadata"]["astron_workspace"] == "authorized-workflow"
+        kill.assert_not_awaited()
+    else:
+        kill.assert_awaited_once()
     assert sandbox_config["api_key"] == "legacy-api-key-must-not-be-used"
 
 
@@ -1141,15 +1161,18 @@ async def test_code_payload_artifact_url_cannot_trigger_request_or_receive_token
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("modern", [False, True])
 async def test_code_artifact_uploader_uses_deployment_token_and_ignores_payload(
     monkeypatch: pytest.MonkeyPatch,
+    modern: bool,
 ) -> None:
     request_kwargs: dict[str, Any] = {}
+    fields: dict[str, Any] = {}
     deployment_token = "workflow-deployment-artifact-token-0001"
 
     class FakeFormData:
         def add_field(self, name: str, value: Any, **kwargs: Any) -> None:
-            return None
+            fields[name] = value
 
     class FakeResponse:
         status = 200
@@ -1200,7 +1223,13 @@ async def test_code_artifact_uploader_uses_deployment_token_and_ignores_payload(
             "artifact_upload_url": "http://hub/workflow/artifacts/internal-upload",
             "artifact_upload_token": "legacy-payload-token-must-not-be-used",
             "workflow_id": "flow-1",
-            "uid": "user-1",
+            "uid": "owner",
+            "console": modern,
+            "run_id": "durable-run",
+            "node_id": "ifly-code::one",
+            "artifact_context": (
+                {"root_id": "root", "uid": "caller"} if modern else None
+            ),
         }
     )
 
@@ -1210,8 +1239,13 @@ async def test_code_artifact_uploader_uses_deployment_token_and_ignores_payload(
         "X-Skill-Sandbox-Artifact-Token": deployment_token,
     }
     assert request_kwargs["url"] == (
-        "http://console-hub:8080/workflow/artifacts/internal-upload"
+        "http://console-hub:8080/workflow/artifacts/console-upload"
+        if modern
+        else "http://console-hub:8080/workflow/artifacts/internal-upload"
     )
+    assert fields["uid"] == ("caller" if modern else "owner")
+    assert fields["runId"] == "durable-run"
+    assert (fields.get("rootId") == "root") is modern
     assert request_kwargs["allow_redirects"] is False
 
 
@@ -1328,3 +1362,121 @@ async def test_code_artifact_upload_rejects_missing_or_short_deployment_token(
         RuntimeError, match="Artifact upload credential is missing or invalid"
     ):
         await uploader.upload("result.txt", b"done", "text/plain")
+
+
+@pytest.mark.asyncio
+async def test_console_code_sandbox_uses_durable_context_and_separate_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from workflow.engine.entities.variable_pool import ParamKey, VariablePool
+
+    executor = RecordingExecutor()
+    monkeypatch.setattr(CodeExecutorFactory, "create_executor", lambda _: executor)
+    node = CodeNode(
+        input_identifier=[],
+        output_identifier=["result"],
+        code="def main(): return {'result': 'ok'}",
+        appId="app",
+        uid="owner",
+        node_id="ifly-code::real",
+        sandbox={
+            "enabled": True,
+            "console": True,
+            "uid": "forged",
+            "runId": "trace-sid",
+            "nodeId": "forged",
+            "workflowId": "forged",
+            "spaceId": "7",
+        },
+    )
+    pool = VariablePool([])
+    pool.system_params.set(
+        ParamKey.ConsoleContext, {"run_id": "durable", "root_id": "root"}
+    )
+    pool.system_params.set(ParamKey.FlowId, "flow")
+    pool.system_params.set(ParamKey.Uid, "caller")
+    await node.execute_code({}, DummySpan(), pool)
+    config = executor.kwargs["sandbox"]
+    assert config["run_id"] == "durable" and config["node_id"] == "ifly-code::real"
+    assert config["artifact_context"] == {"uid": "caller", "root_id": "root"}
+    assert _runtime_config_query(config) == {
+        "uid": "owner",
+        "spaceId": "7",
+        "flowId": "flow",
+    }
+    with pytest.raises(CustomException):
+        node._runtime_sandbox_config(DummySpan())
+    pool.system_params.set(ParamKey.ConsoleContext, {"run_id": "durable"})
+    with pytest.raises(CustomException):
+        node._runtime_sandbox_config(DummySpan(), pool)
+
+
+@pytest.mark.parametrize(
+    "missing", ["artifact_context", "run_id", "node_id", "workflow_id"]
+)
+def test_modern_code_upload_missing_identity_cannot_use_legacy_route(
+    missing: str,
+) -> None:
+    config = {
+        "console": True,
+        "artifact_context": {"root_id": "root", "uid": "caller"},
+        "run_id": "run",
+        "node_id": "code",
+        "workflow_id": "flow",
+        "uid": "owner",
+    }
+    config.pop(missing)
+    with pytest.raises(RuntimeError, match=SANDBOX_RUNTIME_CONFIG_ERROR):
+        CodeArtifactUploader(config).is_configured()
+
+
+@pytest.mark.asyncio
+async def test_console_code_node_dispatches_to_docker_with_workflow_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from workflow.engine.nodes.code.executor.e2b import e2b_executor
+
+    monkeypatch.setenv("LOCAL_SANDBOX_URL", "http://sandbox:8090")
+    fetch = AsyncMock(
+        return_value={
+            "provider": "docker",
+            "sandboxScope": "space-5",
+            "sandboxResourceId": "fixed-flow",
+            "sandboxDirectory": "/workspace/workflows/space-5/fixed-flow",
+            "timeoutSeconds": 30,
+            "allowInternetAccess": False,
+        }
+    )
+    request = AsyncMock(
+        return_value={"stdout": "ok\n", "exitCode": 0, "truncated": False}
+    )
+    monkeypatch.setattr(e2b_executor, "_fetch_runtime_policy", fetch)
+    monkeypatch.setattr(
+        e2b_executor, "_load_runtime_credential_token", lambda: "x" * 32
+    )
+    monkeypatch.setattr(e2b_executor.LocalSandbox, "request", request)
+    monkeypatch.setattr(
+        e2b_executor.CodeArtifactUploader, "is_configured", lambda _: False
+    )
+    config = {
+        "console": True,
+        "workflow_id": "fixed-flow",
+        "run_id": "run-1",
+        "node_id": "ifly-code::node",
+        "uid": "owner",
+        "artifact_context": {"root_id": "root-1", "uid": "caller"},
+    }
+
+    result = await E2BExecutor().execute(
+        language="python",
+        code="print('ok')",
+        timeout=10,
+        span=DummySpan(),
+        sandbox=config,
+    )
+
+    assert result == "ok"
+    fetch.assert_awaited_once_with(config, local_available=True)
+    assert request.await_args is not None
+    assert request.await_args.kwargs["pythonCode"] == "print('ok')"
+    assert request.await_args.kwargs["timeout"] == 30

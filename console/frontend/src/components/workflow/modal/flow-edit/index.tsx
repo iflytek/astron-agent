@@ -1,13 +1,16 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { Input, Button, Select, message } from 'antd';
+import { Input, Button, Image, Select, message } from 'antd';
+import workflowAvatar from '@/assets/imgs/avatars/agent-workflow-avatar.svg';
 import { useTranslation } from 'react-i18next';
 import { saveFlowAPI } from '@/services/flow';
+import { shouldShowRequestError } from '@/utils/http-error';
 import { getAgentType } from '@/services/agent-square';
 import MoreIcons from './more-icons';
 import globalStore from '@/store/global-store';
 import useFlowsManager from '@/components/workflow/store/use-flows-manager';
 import copy from 'copy-to-clipboard';
+import type { FlowType } from '@/components/workflow/types';
 
 import formSelect from '@/assets/imgs/main/icon_nav_dropdown.svg';
 import close from '@/assets/imgs/workflow/modal-close.png';
@@ -15,12 +18,20 @@ import flowIdCopyIcon from '@/assets/imgs/workflow/flowId-copy-icon.svg';
 
 const { TextArea } = Input;
 
+type EditableFlow = FlowType;
+interface EditFlowFormProps {
+  typeList: { label: string; value: string | number }[];
+  tempFlow: EditableFlow;
+  setTempFlow: React.Dispatch<React.SetStateAction<EditableFlow>>;
+  setShowModal: (open: boolean) => void;
+}
+
 const EditFlowForm = ({
   typeList,
   tempFlow,
   setTempFlow,
   setShowModal,
-}): React.ReactElement => {
+}: EditFlowFormProps): React.ReactElement => {
   const { t } = useTranslation();
   return (
     <div className="mt-6">
@@ -31,13 +42,22 @@ const EditFlowForm = ({
             <span>{t('workflow.nodes.flowModal.workflowName')}</span>
           </div>
           <div className="flex items-center mt-1.5">
-            <div
-              className={`w-10 h-10 flex justify-center items-center rounded-lg mr-3 cursor-pointer`}
-              style={{
-                background: `url(${tempFlow.avatarIcon}) no-repeat center / cover`,
-              }}
+            <button
+              type="button"
+              aria-label="更换工作流图标"
+              className="w-10 h-10 flex-shrink-0 flex justify-center items-center rounded-lg mr-3 cursor-pointer"
+              style={{ backgroundColor: tempFlow.color || undefined }}
               onClick={() => setShowModal(true)}
-            ></div>
+            >
+              <Image
+                preview={false}
+                width={40}
+                height={40}
+                src={tempFlow.avatarIcon || workflowAvatar}
+                fallback={workflowAvatar}
+                alt="工作流图标"
+              />
+            </button>
             <Input
               value={tempFlow?.name}
               maxLength={20}
@@ -101,16 +121,22 @@ const EditFlowForm = ({
   );
 };
 
-function EditModal({ currentFlow, setModalType }): React.ReactElement {
+function EditModal({
+  currentFlow,
+  setModalType,
+}: {
+  currentFlow: EditableFlow;
+  setModalType: (type: string) => void;
+}): React.ReactElement {
   const { t } = useTranslation();
   const setCurrentFlow = useFlowsManager(state => state.setCurrentFlow);
   const avatarIcon = globalStore(state => state.avatarIcon);
   const avatarColor = globalStore(state => state.avatarColor);
   const getAvatarConfig = globalStore(state => state.getAvatarConfig);
   const [showModal, setShowModal] = useState(false);
-  const [tempFlow, setTempFlow] = useState({});
+  const [tempFlow, setTempFlow] = useState<EditableFlow>(currentFlow);
   const [loading, setLoading] = useState(false);
-  const [typeList, setTypeList] = useState([]);
+  const [typeList, setTypeList] = useState<EditFlowFormProps['typeList']>([]);
 
   useEffect(() => {
     setTempFlow({ ...currentFlow });
@@ -126,31 +152,50 @@ function EditModal({ currentFlow, setModalType }): React.ReactElement {
   }, []);
 
   const handleOk = useCallback(() => {
+    if (
+      !tempFlow.flowId ||
+      !tempFlow.name?.trim() ||
+      !tempFlow.description?.trim()
+    )
+      return;
     setLoading(true);
     const params = {
       id: tempFlow?.id,
       flowId: tempFlow?.flowId,
       name: tempFlow?.name,
       description: tempFlow?.description,
-      avatarIcon: tempFlow.avatarIcon,
-      color: tempFlow.color,
+      avatarIcon: tempFlow.avatarIcon ?? undefined,
+      avatarColor:
+        tempFlow.color !== currentFlow.color ? tempFlow.color : undefined,
       category: tempFlow.category,
     };
     saveFlowAPI(params)
       .then(data => {
         setModalType('');
-        setCurrentFlow(currentFlow => ({
-          ...currentFlow,
-          name: tempFlow.name,
-          description: tempFlow.description,
-          updateTime: tempFlow.updateTime,
-          avatarIcon: tempFlow.avatarIcon,
-          color: tempFlow.color,
-          category: tempFlow.category,
-        }));
+        setCurrentFlow(previousFlow =>
+          previousFlow
+            ? {
+                ...previousFlow,
+                name: data.name,
+                description: data.description,
+                updateTime: data.updateTime,
+                avatarIcon: data.avatarIcon,
+                color: data.color,
+                category: data.category,
+              }
+            : previousFlow
+        );
+      })
+      .catch(error => {
+        // Keep the form open; response errors are already shown by HTTP.
+        if (shouldShowRequestError(error)) {
+          message.error(
+            error instanceof Error ? error.message : '工作流保存失败'
+          );
+        }
       })
       .finally(() => setLoading(false));
-  }, [tempFlow]);
+  }, [tempFlow, currentFlow.color]);
 
   const canSubmit = useMemo(() => {
     return !loading && tempFlow?.name?.trim() && tempFlow?.description?.trim();
@@ -176,11 +221,11 @@ function EditModal({ currentFlow, setModalType }): React.ReactElement {
               setBotIcon={appIcon =>
                 setTempFlow(tempFlow => ({
                   ...tempFlow,
-                  address: appIcon.name,
-                  avatarIcon: appIcon.value,
+                  address: appIcon.name ?? tempFlow.address,
+                  avatarIcon: appIcon.value ?? tempFlow.avatarIcon,
                 }))
               }
-              botColor={currentFlow?.color}
+              botColor={tempFlow?.color}
               setBotColor={value =>
                 setTempFlow(tempFlow => ({
                   ...tempFlow,
@@ -219,7 +264,8 @@ function EditModal({ currentFlow, setModalType }): React.ReactElement {
                   className="w-[14px] h-[14px] cursor-pointer"
                   alt=""
                   onClick={() => {
-                    copy(currentFlow?.flowId);
+                    if (!currentFlow.flowId) return;
+                    copy(currentFlow.flowId);
                     message.success(t('workflow.nodes.flowModal.copySuccess'));
                   }}
                 />
