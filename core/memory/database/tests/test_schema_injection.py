@@ -9,7 +9,12 @@ from typing import Any, List
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from memory.database.api.v1.exec_dml import _dml_split, _validate_dml_legality
+from memory.database.api.v1.exec_ddl import _rebuild_ddl_from_ast
+from memory.database.api.v1.exec_dml import (
+    _dml_split,
+    _validate_dml_legality,
+    rewrite_dml_with_uid_and_limit,
+)
 from memory.database.exceptions.error_code import CodeEnum
 from sqlmodel.ext.asyncio.session import AsyncSession
 from starlette.responses import JSONResponse
@@ -242,6 +247,8 @@ async def test_reject_complex_query_with_schema_qualifier() -> None:
 @pytest.mark.parametrize(
     "dml",
     [
+        "SELECT ts_stat('SELECT 1') FROM customer_data",
+        "SELECT pg_catalog.ts_rewrite('a', 'SELECT 1') FROM customer_data",
         # SQL hidden in a string literal is invisible to the AST table check
         "SELECT query_to_xml('select * from \"victim\".t', true, false, '') "
         "FROM customer_data",
@@ -261,3 +268,28 @@ async def test_reject_string_sql_execution_functions(dml: str) -> None:
     assert error is not None, f"Should reject: {dml}"
     error_data = extract_response_data(error)
     assert error_data["code"] == CodeEnum.DMLNotAllowed.code
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operator", ["UNION ALL", "INTERSECT", "EXCEPT"])
+async def test_reject_compound_queries(operator: str) -> None:
+    query = f"SELECT name FROM customer_data {operator} SELECT name FROM customer_data"
+    error = await _validate_dml_legality(query, "test_uid", MockSpanContext())
+    assert extract_response_data(error)["code"] == CodeEnum.DMLNotAllowed.code
+
+
+def test_rewrite_omits_comments() -> None:
+    sql, _, _ = rewrite_dml_with_uid_and_limit(
+        "SELECT name /* annotation */ FROM customer_data", "app", "test_uid", 10
+    )
+    assert "annotation" not in sql
+    assert "LIMIT" in sql
+    assert "uid" in sql.lower()
+
+
+def test_rebuilt_ddl_omits_comments() -> None:
+    sql = _rebuild_ddl_from_ast(
+        "CREATE TABLE example (id INT) /* annotation */", MagicMock()
+    )
+    assert "CREATE TABLE" in sql
+    assert "annotation" not in sql

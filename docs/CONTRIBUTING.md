@@ -159,8 +159,8 @@ make new-hotfix name=security-vulnerability
 ### Daily Development Commands
 
 ```bash
-# Format all code
-make format
+# Check formatting and code quality for enabled modules
+make check
 
 # Run code quality checks with pre-commit (recommended)
 pre-commit run --all-files
@@ -227,12 +227,10 @@ For more details, see the [Pre-commit Usage Guide](/PRE-COMMIT).
 # Run all tests
 make test
 
-# Run specific language tests
+# Run language-specific tests. When console/backend is enabled,
+# test-python also reports coverage for the Django Console.
 make test-python
 make test-typescript
-
-# Run with coverage
-make test-coverage
 ```
 
 ### Test Requirements

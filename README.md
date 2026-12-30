@@ -4,6 +4,8 @@
 
 [![Astron Agent Logo](./logo.svg)](https://iflytek.github.io/astron-agent/)
 
+[Getting started · Run Astron Agent locally](docs/guide/quick-start.md)
+
 [![Astron_Readme](./docs/imgs/Astron_Readme.png)](https://agent.xfyun.cn)
 
 <p align="center">

@@ -159,8 +159,8 @@ make new-hotfix name=security-vulnerability
 ### 日常开发命令
 
 ```bash
-# 格式化所有代码
-make format
+# 检查已启用模块的格式和代码质量
+make check
 
 # 使用 pre-commit 运行代码质量检查（推荐）
 pre-commit run --all-files
@@ -226,12 +226,10 @@ pre-commit run eslint-check --all-files
 # 运行所有测试
 make test
 
-# 运行特定语言测试
+# 分语言运行测试。启用 console/backend 时，
+# test-python 还会输出 Django 控制台的覆盖率报告。
 make test-python
 make test-typescript
-
-# 运行覆盖率测试
-make test-coverage
 ```
 
 ### 测试要求
