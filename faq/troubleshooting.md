@@ -1,5 +1,17 @@
 # 故障排查 FAQ
 
+## 工作流运行异常时，怎样对照代码节点、Trace 和服务日志？
+
+在画布打开「运行追踪」，从同一次执行的 Trace 日志中找到首个异常节点，核对输入、输出和执行时间。代码节点遇到多行文本时，先用包含换行和引号的固定样例调试，直接读取输入变量，避免把文本拼进 Python 源码。再检查下游节点绑定的输出字段名和类型。
+
+若运行已经结束但页面缺少记录，在 `docker/astronAgent` 目录按相同时间段排查：
+
+```bash
+docker compose logs --since 15m nginx console-hub core-workflow
+```
+
+先看网关是否收到请求，再核对 Console 执行记录和 Workflow 节点日志。Kafka 执行日志默认关闭。仅在启用了 Kafka 且出现 `MSG_SIZE_TOO_LARGE` 时，才需要进一步核对消息大小限制和上报内容。对外反馈时请提供版本、时间和脱敏的节点错误。
+
 ## 数据库报错 "PostgreSQL node request error", "SQLSyntaxErrorException" 或 SQL 语法错误？
 
 1. 检查 SQL: 确认生成的 SQL 语句是否合法，字段是否匹配。
