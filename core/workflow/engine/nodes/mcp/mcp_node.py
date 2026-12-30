@@ -5,7 +5,7 @@ from typing import Any
 import aiohttp
 import httpx
 from aiohttp import ClientTimeout
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 
 from workflow.engine.entities.private_config import PrivateConfig
 from workflow.engine.entities.variable_pool import VariablePool
@@ -29,6 +29,7 @@ class MCPNode(BaseNode):
     """
 
     _private_config = PrivateConfig()
+    linkGrantToken: SecretStr = Field(default=SecretStr(""), exclude=True, repr=False)
     mcpServerId: str = Field(default="", description="MCP server unique identifier")
     mcpServerUrl: str = Field(default="", description="MCP server endpoint URL")
     toolName: str = Field(..., description="Name of the MCP tool to execute")
@@ -70,9 +71,7 @@ class MCPNode(BaseNode):
                     for k in self.input_identifier
                 }
             )
-            await span.add_info_events_async(
-                {"mcp_input": json.dumps(inputs, ensure_ascii=False)}
-            )
+            await span.add_info_events_async({"mcp_tool": self.toolName})
             status = WorkflowNodeExecutionStatus.SUCCEEDED
 
             # Prepare MCP tool call request
@@ -87,7 +86,11 @@ class MCPNode(BaseNode):
             async with aiohttp.ClientSession(
                 timeout=ClientTimeout(total=5 * 60, sock_connect=30)
             ) as session:
-                async with session.post(url, json=req_body) as resp:
+                token = self.linkGrantToken.get_secret_value()
+                headers = {"X-Astron-Link-Grant": token} if token else {}
+                async with session.post(
+                    url, json=req_body, headers=headers, allow_redirects=False
+                ) as resp:
                     if resp.status != httpx.codes.OK:
                         cause_error = (
                             f"Status code: {resp.status}, "
@@ -99,13 +102,18 @@ class MCPNode(BaseNode):
                         )
 
                     res_json = json.loads(await resp.text())
-                    await span.add_info_events_async(
-                        {"mcp_response": json.dumps(res_json, ensure_ascii=False)}
-                    )
+                    await span.add_info_events_async({"mcp_code": res_json.get("code")})
 
                     # Check for errors in response
-                    if res_json.get("code") != 0:
-                        msg = f"reason {res_json.get('message')}"
+                    if (
+                        res_json.get("code") != 0
+                        or res_json.get("data", {}).get("isError") is True
+                    ):
+                        msg = (
+                            "MCP tool returned an execution error"
+                            if res_json.get("data", {}).get("isError") is True
+                            else f"reason {res_json.get('message')}"
+                        )
                         span.add_error_event(msg)
                         raise CustomException(
                             err_code=CodeEnum.MCP_REQUEST_ERROR,

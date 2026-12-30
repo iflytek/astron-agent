@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { toggleKnowledgeSelection } from '../src/components/workflow/modal/knowledge-selection.js';
 
 import {
   applyRerankId,
@@ -42,4 +43,14 @@ test('RAGFlow knowledge changes preserve the configured rerank model', () => {
   clearRerankIdForNonRagflow(nodeParam, 'Ragflow-RAG');
 
   assert.equal(nodeParam.rerankId, 'bge-reranker-v2-m3');
+});
+
+test('switching knowledge strategies clears only the new node reranker', () => {
+  const node = { data: { nodeParam: { rerankId: 'reranker' } } };
+  const repo = { id: '1', coreRepoId: 'dataset', tag: 'CBG-RAG' };
+  const next = toggleKnowledgeSelection(node, repo, false);
+  assert.equal(next.data.nodeParam.rerankId, undefined);
+  assert.equal(node.data.nodeParam.rerankId, 'reranker');
+  const same = toggleKnowledgeSelection(node, { ...repo, tag: 'Ragflow-RAG' }, false);
+  assert.equal(same.data.nodeParam.rerankId, 'reranker');
 });

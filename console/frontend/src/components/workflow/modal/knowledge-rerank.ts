@@ -1,7 +1,7 @@
 export const RAGFLOW_RAG_TYPE = 'Ragflow-RAG';
 
 export const clearRerankIdForNonRagflow = (
-  nodeParam: Record<string, unknown>,
+  nodeParam: { rerankId?: string },
   ragType: unknown
 ): void => {
   if (ragType !== RAGFLOW_RAG_TYPE) {
@@ -10,7 +10,7 @@ export const clearRerankIdForNonRagflow = (
 };
 
 export const applyRerankId = (
-  nodeParam: Record<string, unknown>,
+  nodeParam: { rerankId?: string },
   ragType: unknown,
   rerankId?: string
 ): void => {

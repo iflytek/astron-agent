@@ -1,7 +1,10 @@
 """Test plugin base/link/mcp/workflow module"""
 
+import json
+from base64 import b64decode
 from dataclasses import dataclass
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from common.otlp import sid as sid_module
@@ -10,11 +13,6 @@ from common.otlp.trace.span import Span
 from agent.exceptions.plugin_exc import PluginExc
 from agent.service.plugin.base import BasePlugin, PluginResponse
 from agent.service.plugin.link import LinkPluginFactory, LinkPluginRunner
-from agent.service.plugin.workflow import (
-    ResponseContext,
-    WorkflowPluginFactory,
-    WorkflowPluginRunner,
-)
 
 
 @dataclass
@@ -28,7 +26,7 @@ class _DummySidGen:
 
 
 @pytest.fixture(autouse=True)
-def _setup_test_environment() -> None:
+def _setup_test_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """Automatically inject environment fixes for all tests.
 
     - Ensure `sid_generator2` is initialized to avoid `Span` construction failure.
@@ -36,6 +34,7 @@ def _setup_test_environment() -> None:
     # Initialize sid generator to avoid Span throwing "sid_generator2 is not initialized"
     if sid_module.sid_generator2 is None:
         sid_module.sid_generator2 = _DummySidGen()  # type: ignore[assignment]
+    monkeypatch.setenv("WORKFLOW_INTERNAL_API_KEY", "i" * 32)
 
 
 class TestPluginBase:
@@ -108,7 +107,8 @@ class TestLinkPluginRunner:
         )
 
     def test_assemble_parameters(self, runner: LinkPluginRunner) -> None:
-        header, query = runner.assemble_parameters({"X-A": "override"}, {"q1": 2})
+        header, query, path = runner.assemble_parameters({"X-A": "override"}, {"q1": 2})
+        assert path == {}
         assert header["X-A"] == "override"
         # q1 comes from business_input (x-from=1)
         assert query["q1"] == 2
@@ -118,14 +118,16 @@ class TestLinkPluginRunner:
             "application/json"
         ]["schema"]
         body = runner.assemble_body(body_schema, {"f1": "y"}, {})
+        assert body is not None
         assert body["f1"] == "y"
 
     def test_dumps(self) -> None:
         payload = {"a": 1}
         s = LinkPluginRunner.dumps(payload)
         assert s
-        # Empty payload returns empty string
-        assert LinkPluginRunner.dumps({}) == ""
+        # Explicit empty JSON differs from an omitted payload.
+        assert json.loads(b64decode(LinkPluginRunner.dumps({}))) == {}
+        assert LinkPluginRunner.dumps(None) == ""
 
 
 class TestLinkPluginFactoryParseSchemas:
@@ -145,30 +147,9 @@ class TestLinkPluginFactoryParseSchemas:
                 "schema": {"type": "string", "x-from": 0},
             }
         ]
-        params, required = factory.parse_request_query_schema(schema)
+        params, required = factory.parse_request_parameters_schema(schema)
         assert params["p1"]["type"] == "string"
         assert "p1" in required
-
-    def test_recursive_parse_request_body_schema(
-        self, factory: LinkPluginFactory
-    ) -> None:
-        body_schema = {
-            "properties": {
-                "f1": {"type": "string", "description": "d", "x-from": 0},
-                "nested": {
-                    "type": "object",
-                    "properties": {
-                        "f2": {"type": "number", "description": "n", "x-from": 0}
-                    },
-                },
-            },
-            "required": ["f1"],
-        }
-        props: dict[str, dict[str, Any]] = {}
-        required: set[str] = set()
-        factory.recursive_parse_request_body_schema(body_schema, props, required)
-        assert "f1" in props and "f2" in props
-        assert "f1" in required
 
 
 class TestMcpPluginRunnerAndFactory:
@@ -222,92 +203,85 @@ class TestMcpPluginRunnerAndFactory:
         assert "tool_description:d" in schema
 
 
-class TestWorkflowPluginRunnerAndFactory:
-    """Test WorkflowPluginRunner / Factory partial logic"""
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "servers",
+    [
+        [],
+        [{"server_id": "configured", "server_status": 500, "server_message": "secret"}],
+    ],
+)
+async def test_mcp_initialization_failure_cannot_silently_remove_tools(
+    servers: Any,
+) -> None:
+    from agent.exceptions.plugin_exc import PluginExc
+    from agent.service.plugin.mcp import McpPluginFactory
 
-    def test_response_context_dataclass(self) -> None:
-        ctx = ResponseContext(
-            code=0,
-            sid="s",
-            start_time=1,
-            end_time=2,
-            action_input={"x": 1},
-        )
-        assert ctx.code == 0
-        assert ctx.sid == "s"
+    factory = McpPluginFactory(
+        app_id="app", mcp_server_ids=["configured"], mcp_server_urls=[]
+    )
+    with patch.object(
+        McpPluginFactory, "query_servers", AsyncMock(return_value=servers)
+    ):
+        with pytest.raises(PluginExc) as error:
+            await factory.build_tools(Span(app_id="test", uid="user"))
+        assert error.value.c == 40026
+        assert "secret" not in str(error.value)
 
-    def test_build_request_params(self) -> None:
-        runner = WorkflowPluginRunner(app_id="app", uid="u", flow_id="fid")
-        params = runner._build_request_params({"p": 1})
-        assert params["extra_body"]["flow_id"] == "fid"
-        assert params["extra_body"]["parameters"] == {"p": 1}
 
-    def test_create_error_and_success_response(self) -> None:
-        runner = WorkflowPluginRunner(app_id="app", uid="u", flow_id="fid")
-        ctx = ResponseContext(
-            code=1, sid="s", start_time=1, end_time=2, action_input={"x": 1}
-        )
-        err_resp = runner._create_error_response(ctx, {"code": 1})
-        assert err_resp.code == 1
-        ok_resp = runner._create_success_response(ctx, "c", "r")
-        assert ok_resp.result["content"] == "c"
-        assert ok_resp.result["reasoning_content"] == "r"
+@pytest.mark.asyncio
+async def test_mcp_schema_preserves_refs_and_constraints() -> None:
+    from agent.service.plugin.mcp import McpPluginFactory
 
-    @pytest.mark.asyncio
-    async def test_workflow_runner_timeout(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        runner = WorkflowPluginRunner(app_id="app", uid="u", flow_id="fid")
-        span = Span(app_id="app", uid="u")
+    schema = {
+        "type": "object",
+        "$defs": {"count": {"type": "integer", "minimum": 1}},
+        "properties": {"count": {"$ref": "#/$defs/count"}},
+        "additionalProperties": False,
+        "oneOf": [{"required": ["count"]}],
+    }
+    converted = await McpPluginFactory.convert_tool(
+        {"name": "echo", "inputSchema": schema}
+    )
+    assert json.loads(converted.rpartition("tool_parameters:")[2]) == schema
 
-        # mock AsyncOpenAI.chat.completions.create to raise timeout
-        import httpx
 
-        import agent.service.plugin.workflow as wf_mod
+@pytest.mark.asyncio
+async def test_mcp_execution_error_is_not_reported_as_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import aiohttp
 
-        # Create mock object supporting chat.completions.create structure
-        class DummyCompletions:
-            async def create(
-                self, *args: Any, **kwargs: Any
-            ) -> Any:  # noqa: ANN401,E501
-                raise httpx.TimeoutException("timeout")
+    from agent.service.plugin.mcp import McpPluginRunner
 
-        class DummyChat:
-            def __init__(self) -> None:
-                self.completions = DummyCompletions()
+    class Response:
+        status = 200
 
-        class DummyClient:
-            def __init__(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
-                self.chat = DummyChat()
+        async def __aenter__(self) -> "Response":
+            return self
 
-        # Simply monkeypatch AsyncOpenAI to an object that raises exceptions, and add workflow required configuration
-        class DummyConfig:
-            WORKFLOW_SSE_BASE_URL = "http://workflow"
+        async def __aexit__(self, *args: Any) -> bool:
+            return False
 
-        monkeypatch.setattr(wf_mod, "AsyncOpenAI", DummyClient)
-        # workflow module originally doesn't have agent_config attribute, here dynamically add it via raising=False
-        monkeypatch.setattr(wf_mod, "agent_config", DummyConfig(), raising=False)
+        def raise_for_status(self) -> None:
+            pass
 
-        with pytest.raises(PluginExc):
-            async for _ in runner.run({"x": 1}, span):
-                pass
-
-    @pytest.mark.asyncio
-    async def test_workflow_factory_create_default_plugin(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        factory = WorkflowPluginFactory(app_id="app", uid="u", workflow_ids=[])
-        # When schema has no node-start node, take default branch
-        schema = {
-            "data": {
+        async def json(self) -> dict[str, Any]:
+            return {
+                "code": 0,
                 "data": {
-                    "id": "fid",
-                    "name": "n",
-                    "description": "d",
-                    "data": {"nodes": []},
-                }
+                    "isError": True,
+                    "content": [{"type": "text", "text": "failed"}],
+                },
             }
-        }
-        plugin = await factory.create_workflow_plugin(schema)
-        assert plugin.flow_id == "fid"
-        assert plugin.typ == "workflow"
+
+    monkeypatch.setenv("RUN_MCP_PLUGIN_URL", "https://link.example/mcp")
+    monkeypatch.setattr(
+        aiohttp.ClientSession, "post", lambda *args, **kwargs: Response()
+    )
+    runner = McpPluginRunner(
+        server_id="", server_url="https://example.com", sid="", name="echo"
+    )
+    with pytest.raises(PluginExc) as exc:
+        await runner.run({}, Span(app_id="app", uid="user"))
+    assert exc.value.c == 40027

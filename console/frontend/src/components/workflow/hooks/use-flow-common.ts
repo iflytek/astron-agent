@@ -1,7 +1,11 @@
-import { useMemo } from 'react';
+import { MarkerType } from 'reactflow';
+import type { LoopVariable, WorkflowNode } from '../types/domain';
+import { useEffect, useMemo, useRef } from 'react';
 import { useMemoizedFn } from 'ahooks';
+import { useLocation } from 'react-router-dom';
 import useFlowsManager from '@/components/workflow/store/use-flows-manager';
 import { message } from 'antd';
+import { shouldShowRequestError } from '@/utils/http-error';
 import useUserStore from '@/store/user-store';
 import {
   generateKnowledgeOutput,
@@ -17,6 +21,14 @@ import { isJSON } from '@/utils';
 import useSpaceStore from '@/store/space-store';
 import { v4 as uuid } from 'uuid';
 import { cloneDeep } from 'lodash';
+import { checkWorkflowExecutionEligibility } from '@/services/flow';
+import { getActiveImportDependencyIssues } from '@/components/workflow/utils/workflow-import-dependencies';
+import useFlowStore from '@/components/workflow/store/use-flow-store';
+import { shouldPersistWorkflowDraft } from '@/components/workflow/store/workflow-save-coordinator';
+import {
+  createWorkflowAsyncGuard,
+  createWorkflowIdentity,
+} from '@/components/workflow/utils/workflow-async-guard';
 
 // 类型导入
 import {
@@ -37,6 +49,7 @@ import { UseFlowCommonReturn } from '@/components/workflow/types/hooks';
 import { RpaNodeParam } from '@/types/rpa';
 import { Edge } from 'reactflow';
 import { transRpaParameters } from '@/utils/rpa';
+import i18next from 'i18next';
 
 const useAddNode = (): UseAddNodeReturn => {
   const { spaceId } = useSpaceStore();
@@ -99,7 +112,7 @@ const useAddNode = (): UseAddNodeReturn => {
           const startType = isLoop ? 'loop-node-start' : 'iteration-node-start';
           const endType = isLoop ? 'loop-node-end' : 'iteration-node-end';
           const startNodeId = getNodeId(startType);
-          const loopVariable = {
+          const loopVariable: LoopVariable = {
             id: uuid(),
             name: 'loop_value',
             schema: {
@@ -110,11 +123,11 @@ const useAddNode = (): UseAddNodeReturn => {
               content: '',
             },
           };
-          let loopVariables = [loopVariable];
+          let loopVariables: LoopVariable[] = [loopVariable];
           if (isLoop) {
             loopVariables = (
-              addNode.data.nodeParam.loopVariables?.length > 0
-                ? addNode.data.nodeParam.loopVariables
+              (addNode.data.nodeParam.loopVariables?.length ?? 0) > 0
+                ? (addNode.data.nodeParam.loopVariables ?? [])
                 : [loopVariable]
             ).map((variable, index) => ({
               id: variable.id || (index === 0 ? loopVariable.id : uuid()),
@@ -283,7 +296,7 @@ const useAddNode = (): UseAddNodeReturn => {
         );
         canPublishSetNot();
         setWillAddNode(null);
-        checkNode(addNodes[0].id);
+        if (addNodes[0]) checkNode(addNodes[0].id);
         return addNodes;
       }
     }
@@ -293,7 +306,15 @@ const useAddNode = (): UseAddNodeReturn => {
   };
 };
 
-const useAddToolNode = ({ addEdge }): UseAddToolNodeReturn => {
+const useAddToolNode = ({
+  addEdge,
+}: {
+  addEdge: (
+    sourceHandle: string | null,
+    currentNode: WorkflowNode,
+    nextNode: WorkflowNode
+  ) => void;
+}): UseAddToolNodeReturn => {
   const willAddNode = useFlowsManager(state => state.willAddNode);
   const currentStore = useFlowsManager(state => state.getCurrentStore());
   const nodes = currentStore(state => state.nodes);
@@ -306,6 +327,7 @@ const useAddToolNode = ({ addEdge }): UseAddToolNodeReturn => {
   const reactFlowInstance = currentStore(state => state.reactFlowInstance);
   const checkNode = currentStore(state => state.checkNode);
   const handleAddToolNode = useMemoizedFn((tool: ToolType): void => {
+    if (!willAddNode || !reactFlowInstance) return;
     takeSnapshot();
     const currentTypeList = nodes.filter(
       node => node?.data?.nodeParam?.pluginId === tool.toolId
@@ -332,7 +354,7 @@ const useAddToolNode = ({ addEdge }): UseAddToolNodeReturn => {
       id: getNodeId(willAddNode.idType),
       type: 'custom',
       nodeType: willAddNode?.idType,
-      position: generateRandomPosition(reactFlowInstance?.getViewport()),
+      position: generateRandomPosition(reactFlowInstance.getViewport()),
       selected: true,
       data: {
         icon: willAddNode.icon,
@@ -348,7 +370,7 @@ const useAddToolNode = ({ addEdge }): UseAddToolNodeReturn => {
     canPublishSetNot();
     message.success(`${tool.name} 已添加`);
     if (beforeNode) {
-      addEdge(beforeNode.sourceHandle, beforeNode, newToolNode);
+      addEdge(beforeNode.sourceHandle ?? null, beforeNode, newToolNode);
     }
     checkNode(newToolNode.id);
   });
@@ -357,7 +379,15 @@ const useAddToolNode = ({ addEdge }): UseAddToolNodeReturn => {
   };
 };
 
-const useAddMcpNode = ({ addEdge }): UseAddMcpNodeReturn => {
+const useAddMcpNode = ({
+  addEdge,
+}: {
+  addEdge: (
+    sourceHandle: string | null,
+    currentNode: WorkflowNode,
+    nextNode: WorkflowNode
+  ) => void;
+}): UseAddMcpNodeReturn => {
   const willAddNode = useFlowsManager(state => state.willAddNode);
   const currentStore = useFlowsManager(state => state.getCurrentStore());
   const nodes = currentStore(state => state.nodes);
@@ -368,10 +398,12 @@ const useAddMcpNode = ({ addEdge }): UseAddMcpNodeReturn => {
   const reactFlowInstance = currentStore(state => state.reactFlowInstance);
   const checkNode = currentStore(state => state.checkNode);
   const handleAddMcpNode = useMemoizedFn((mcpParam: McpType): void => {
+    if (!willAddNode || !reactFlowInstance) return;
     takeSnapshot();
     const currentTypeList = nodes.filter(
       node => node?.data?.nodeParam?.mcpServerId === mcpParam.mcpId
     );
+    willAddNode.data.nodeParam.mcpServerId = mcpParam.mcpId;
     willAddNode.data.nodeParam.toolName = mcpParam.name;
     willAddNode.data.nodeParam.mcpServerUrl = mcpParam.server_url;
     willAddNode.data.nodeParam.toolDescription = mcpParam.description;
@@ -393,7 +425,7 @@ const useAddMcpNode = ({ addEdge }): UseAddMcpNodeReturn => {
       id: getNodeId(willAddNode.idType),
       type: 'custom',
       nodeType: willAddNode?.idType,
-      position: generateRandomPosition(reactFlowInstance?.getViewport()),
+      position: generateRandomPosition(reactFlowInstance.getViewport()),
       selected: true,
       data: {
         icon: willAddNode.icon,
@@ -409,7 +441,7 @@ const useAddMcpNode = ({ addEdge }): UseAddMcpNodeReturn => {
     canPublishSetNot();
     message.success(`${mcpParam.name} 已添加`);
     if (beforeNode) {
-      addEdge(beforeNode.sourceHandle, beforeNode, newToolNode);
+      addEdge(beforeNode.sourceHandle ?? null, beforeNode, newToolNode);
     }
     checkNode(newToolNode.id);
   });
@@ -418,7 +450,15 @@ const useAddMcpNode = ({ addEdge }): UseAddMcpNodeReturn => {
   };
 };
 
-const useAddFlowNode = ({ addEdge }): UseAddFlowNodeReturn => {
+const useAddFlowNode = ({
+  addEdge,
+}: {
+  addEdge: (
+    sourceHandle: string | null,
+    currentNode: WorkflowNode,
+    nextNode: WorkflowNode
+  ) => void;
+}): UseAddFlowNodeReturn => {
   const currentStore = useFlowsManager(state => state.getCurrentStore());
   const nodes = currentStore(state => state.nodes);
   const user = useUserStore(state => state.user);
@@ -430,6 +470,7 @@ const useAddFlowNode = ({ addEdge }): UseAddFlowNodeReturn => {
   const reactFlowInstance = currentStore(state => state.reactFlowInstance);
   const checkNode = currentStore(state => state.checkNode);
   const handleAddFlowNode = useMemoizedFn((flow: FlowType): void => {
+    if (!willAddNode || !reactFlowInstance) return;
     takeSnapshot();
     const currentTypeList = nodes.filter(
       node => node?.data?.nodeParam?.flowId === flow.flowId
@@ -438,14 +479,14 @@ const useAddFlowNode = ({ addEdge }): UseAddFlowNodeReturn => {
     willAddNode.data.nodeParam.appId = flow?.appId;
     willAddNode.data.nodeParam.flowId = flow?.flowId;
     willAddNode.data.nodeParam.uid = user?.uid?.toString() || '';
-    willAddNode.data.nodeParam.version = (flow as unknown)?.version || '';
-    willAddNode.data.inputs = (flow as unknown)?.ioInversion?.inputs || [];
-    willAddNode.data.outputs = (flow as unknown)?.ioInversion?.outputs || [];
+    willAddNode.data.nodeParam.version = flow.version || '';
+    willAddNode.data.inputs = flow.ioInversion?.inputs || [];
+    willAddNode.data.outputs = flow.ioInversion?.outputs || [];
     const newFlowNode = {
       id: getNodeId(willAddNode.idType),
       type: 'custom',
       nodeType: willAddNode?.idType,
-      position: generateRandomPosition(reactFlowInstance?.getViewport()),
+      position: generateRandomPosition(reactFlowInstance.getViewport()),
       selected: true,
       data: {
         icon: willAddNode.icon,
@@ -461,7 +502,7 @@ const useAddFlowNode = ({ addEdge }): UseAddFlowNodeReturn => {
     canPublishSetNot();
     message.success(`${flow.name} 已添加`);
     if (beforeNode) {
-      addEdge(beforeNode.sourceHandle, beforeNode, newFlowNode);
+      addEdge(beforeNode.sourceHandle ?? null, beforeNode, newFlowNode);
     }
     checkNode(newFlowNode.id);
   });
@@ -470,7 +511,15 @@ const useAddFlowNode = ({ addEdge }): UseAddFlowNodeReturn => {
   };
 };
 
-const useAddRpaNode = ({ addEdge }): UseAddRpaNodeReturn => {
+const useAddRpaNode = ({
+  addEdge,
+}: {
+  addEdge: (
+    sourceHandle: string | null,
+    currentNode: WorkflowNode,
+    nextNode: WorkflowNode
+  ) => void;
+}): UseAddRpaNodeReturn => {
   const currentStore = useFlowsManager(state => state.getCurrentStore());
   const currentFlow = useFlowsManager(state => state.currentFlow);
   const nodes = currentStore(state => state.nodes);
@@ -482,6 +531,7 @@ const useAddRpaNode = ({ addEdge }): UseAddRpaNodeReturn => {
   const reactFlowInstance = currentStore(state => state.reactFlowInstance);
   const checkNode = currentStore(state => state.checkNode);
   const handleAddRpaNode = useMemoizedFn((rpaParam: RpaNodeParam): void => {
+    if (!willAddNode || !reactFlowInstance) return;
     takeSnapshot();
     const currentTypeList = nodes.filter(
       node => node?.data?.nodeParam?.projectId === rpaParam.project_id
@@ -503,7 +553,7 @@ const useAddRpaNode = ({ addEdge }): UseAddRpaNodeReturn => {
       id: getNodeId(willAddNode.idType),
       type: 'custom',
       nodeType: willAddNode?.idType,
-      position: generateRandomPosition(reactFlowInstance?.getViewport()),
+      position: generateRandomPosition(reactFlowInstance.getViewport()),
       selected: true,
       data: {
         icon: willAddNode.icon,
@@ -519,7 +569,7 @@ const useAddRpaNode = ({ addEdge }): UseAddRpaNodeReturn => {
     canPublishSetNot();
     message.success(`${rpaParam?.name} 已添加`);
     if (beforeNode) {
-      addEdge(beforeNode.sourceHandle, beforeNode, newRpaNode);
+      addEdge(beforeNode.sourceHandle ?? null, beforeNode, newRpaNode);
     }
     checkNode(newRpaNode.id);
   });
@@ -529,17 +579,27 @@ const useAddRpaNode = ({ addEdge }): UseAddRpaNodeReturn => {
 };
 
 export const useFlowCommon = (): UseFlowCommonReturn => {
+  const location = useLocation();
   const setWillAddNode = useFlowsManager(state => state.setWillAddNode);
   const setNodeInfoEditDrawerlInfo = useFlowsManager(
     state => state.setNodeInfoEditDrawerlInfo
   );
   const checkFlow = useFlowsManager(state => state.checkFlow);
   const currentStore = useFlowsManager(state => state.getCurrentStore());
+  // Workflow-wide guards always use the complete main canvas. The iterator
+  // store is a transient editing projection of one container only.
+  const workflowNodes = useFlowStore(state => state.nodes);
+  const currentFlow = useFlowsManager(state => state.currentFlow);
+  const historyVersion = useFlowsManager(state => state.historyVersion);
+  const flushCurrentFlow = useFlowsManager(state => state.flushCurrentFlow);
   const setEdges = currentStore(state => state.setEdges);
   const edgeType = useFlowsManager(state => state.edgeType);
   const setBeforeNode = useFlowsManager(state => state.setBeforeNode);
   const setOpenOperationResult = useFlowsManager(
     state => state.setOpenOperationResult
+  );
+  const openOperationResult = useFlowsManager(
+    state => state.openOperationResult
   );
   const setVersionManagement = useFlowsManager(
     state => state.setVersionManagement
@@ -553,20 +613,34 @@ export const useFlowCommon = (): UseFlowCommonReturn => {
   const showKnowledgeDetailModal = useFlowsManager(
     state => state.knowledgeDetailModalInfo.open
   );
+  const debuggerPreflightGuardRef = useRef(createWorkflowAsyncGuard());
+  const workflowIdentity = createWorkflowIdentity({
+    ...currentFlow,
+    routeIdentity: `${location.pathname}${location.search}`,
+  });
+  const currentWorkflowIdentityRef = useRef(workflowIdentity);
+  if (currentWorkflowIdentityRef.current !== workflowIdentity) {
+    debuggerPreflightGuardRef.current.invalidate();
+  }
+  currentWorkflowIdentityRef.current = workflowIdentity;
+  useEffect(
+    () => (): void => debuggerPreflightGuardRef.current.invalidate(),
+    []
+  );
   const addEdge = useMemoizedFn(
     (
       sourceHandle: string | null,
       currentNode: NewNodeType,
       nextNode: NewNodeType
     ): void => {
-      const edge = {
+      const edge: Edge = {
         source: currentNode?.id,
         sourceHandle: sourceHandle,
         target: nextNode?.id,
         targetHandle: null,
         type: 'customEdge',
         markerEnd: {
-          type: 'arrow',
+          type: MarkerType.Arrow,
           color: '#6356EA',
         },
         data: {
@@ -576,10 +650,7 @@ export const useFlowCommon = (): UseFlowCommonReturn => {
           nextNode?.id
         }`,
       };
-      setEdges((edges: unknown[]) => {
-        const newEdges = [...edges, edge] as Edge[];
-        return newEdges;
-      });
+      setEdges(edges => [...edges, edge]);
     }
   );
 
@@ -597,7 +668,7 @@ export const useFlowCommon = (): UseFlowCommonReturn => {
       currentNode: NewNodeType
     ): void => {
       const addNodes = handleAddNode(addNode, position);
-      addNodes && addEdge(sourceHandle, currentNode, addNodes[0]);
+      if (addNodes?.[0]) addEdge(sourceHandle, currentNode, addNodes[0]);
       setBeforeNode({
         ...currentNode,
         sourceHandle,
@@ -605,14 +676,64 @@ export const useFlowCommon = (): UseFlowCommonReturn => {
     }
   );
 
-  const handleDebugger = useMemoizedFn((): void => {
-    setOpenOperationResult(openOperationResult => !openOperationResult);
+  const handleDebugger = useMemoizedFn(async (): Promise<void> => {
     setVersionManagement(false);
     setNodeInfoEditDrawerlInfo({
       open: false,
       nodeId: '',
     });
-    checkFlow();
+    if (openOperationResult) {
+      setOpenOperationResult(false);
+      return;
+    }
+    const localIssues = getActiveImportDependencyIssues(workflowNodes);
+    const locallyValid = checkFlow();
+    if (localIssues.length > 0) {
+      setOpenOperationResult(true);
+      message.error(
+        i18next.t('workflow.promptDebugger.importDependencyExecutionBlocked')
+      );
+      return;
+    }
+    if (!locallyValid || !currentFlow?.flowId) {
+      setOpenOperationResult(true);
+      return;
+    }
+
+    const request = debuggerPreflightGuardRef.current.start(workflowIdentity);
+    if (!request) return;
+    const flowId = currentFlow.flowId;
+    const persistDraft = shouldPersistWorkflowDraft(historyVersion);
+    const isCurrent = (): boolean =>
+      debuggerPreflightGuardRef.current.isCurrent(
+        request,
+        currentWorkflowIdentityRef.current
+      );
+
+    setOpenOperationResult(false);
+
+    try {
+      if (persistDraft) {
+        await flushCurrentFlow();
+        if (!isCurrent()) return;
+        await checkWorkflowExecutionEligibility(flowId);
+        if (!isCurrent()) return;
+      }
+      setOpenOperationResult(true);
+    } catch (error) {
+      // Response errors are displayed by HTTP; local/network save failures
+      // also need visible feedback when the execution barrier rejects.
+      if (isCurrent()) {
+        setOpenOperationResult(false);
+        if (shouldShowRequestError(error)) {
+          message.error(
+            error instanceof Error ? error.message : '工作流保存失败，请重试'
+          );
+        }
+      }
+    } finally {
+      debuggerPreflightGuardRef.current.finish(request);
+    }
   });
 
   const resetBeforeAndWillNode = useMemoizedFn((): void => {

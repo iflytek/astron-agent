@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { ReactFlowNode, ReactFlowEdge, ChatStoreType } from '../types';
+import { ChatStoreType } from '../types';
 import {
   initialStatus,
   handleChatTypeChange,
@@ -12,7 +12,6 @@ import {
   handleEnterKey,
   handleStopConversation,
   deleteAllChat,
-  handleWorkflowDeleteComparisons,
   setChatList,
   setStartNodeParams,
   setInterruptChat,
@@ -43,7 +42,7 @@ const useChatStore = create<ChatStoreType>((set, get) => ({
   setDeleteAllModal: (change): void => setDeleteAllModal(change, get, set),
   handleChatTypeChange: (type: string) => handleChatTypeChange(type, set),
   getDialogues: (id: string, shouldAddDivider = false): void =>
-    getDialogues(id, set, shouldAddDivider),
+    getDialogues(id, set, shouldAddDivider, get),
   clearNodeStatus: (): void => clearNodeStatus(get),
   handleSaveDialogue: (): void => handleSaveDialogue(get, set),
   handleResumeChat: (content): void => handleResumeChat(content, get, set),
@@ -51,19 +50,17 @@ const useChatStore = create<ChatStoreType>((set, get) => ({
     handleRunDebugger({ nodes, edges, get, set, inputs, regen }),
   clearData: (setOpen): void => clearData(setOpen, get),
   handleEnterKey: (e): void => handleEnterKey(e, get, set),
-  handleStopConversation: (): void => handleStopConversation(get),
+  handleStopConversation: (): void => handleStopConversation(get, set),
   deleteAllChat: (): void => deleteAllChat(get),
-  handleWorkflowDeleteComparisons: (): void =>
-    handleWorkflowDeleteComparisons(get),
   canRunDebugger: (): boolean => canRunDebugger(get),
   setWsMessageStatus: (status: string): void => setWsMessageStatus(status, set),
-  resetNodesAndEdges: (): { nodes: ReactFlowNode[]; edges: ReactFlowEdge[] } =>
+  resetNodesAndEdges: (): ReturnType<ChatStoreType['resetNodesAndEdges']> =>
     resetNodesAndEdges(get),
   setQueue: (number: number): void => setQueue(number, get, set),
   setUserInput: (value: string): void => setUserInput(value, set),
   getTextQueueContent: (): string => getTextQueueContent(get),
   isChatEnd: (): boolean => isChatEnd(get),
-  getChatKey: (): string => getChatKey(get),
+  getChatKey: (): ReturnType<ChatStoreType['getChatKey']> => getChatKey(get),
 }));
 
 export default useChatStore;

@@ -75,7 +75,6 @@ def test_workflow_dsl_passes_rerank_id_to_knowledge_client() -> None:
 
     with (
         patch.dict("os.environ", {"KNOWLEDGE_BASE_URL": "http://knowledge"}),
-        patch.object(KnowledgeNode, "_load_llm_config"),
         patch(
             "workflow.engine.nodes.knowledge.knowledge_node.KnowledgeClient"
         ) as client_class,

@@ -1,4 +1,85 @@
 const translation = {
+  authoring: {
+    retry: 'Retry generation',
+    noExecutionModel:
+      'No execution models are available in this space. Add a model or configure the draft later.',
+    askExecutionModel: 'Which model should run these steps?',
+    chooseExecutionModel: 'Choose an execution model',
+    confirmModels: 'Confirm execution models',
+    applyUnbound: 'Apply draft and configure later',
+    details: 'Full configuration',
+    rebind: 'Resource binding changed',
+    field: {
+      agent: 'Agent',
+      childWorkflow: 'Child workflow and version',
+      mcp: 'MCP tool and server',
+      robot: 'RPA robot and version',
+      table: 'Table and database',
+      code: 'Python code',
+      prompt: 'Text template',
+      topN: 'Retrieval limit',
+      score: 'Minimum relevance score',
+
+      name: 'Name',
+      source: 'Source',
+      target: 'Target',
+      branch: 'Branch',
+      model: 'Execution model',
+      knowledge: 'Knowledge base',
+      tool: 'Tool and version',
+      inputs: 'Input sources',
+      outputs: 'Output fields',
+      config: 'Node settings',
+    },
+    replaceQuestion:
+      'Discard unsaved canvas changes in this tab and load the latest draft?',
+    replace: 'Discard local edits and reload',
+    keep: 'Keep edits',
+
+    title: 'Natural language editor',
+    model: 'Authoring model',
+    chooseModel: 'Choose a model',
+    noModel: 'No models are available in this space.',
+    configure: 'Configure a model',
+    instruction: 'Describe your workflow',
+    followup: 'Refine this proposal',
+    placeholder:
+      'For example, summarize meeting decisions and group action items by owner.',
+    selected: 'Selected nodes',
+    generate: 'Generate preview',
+    revise: 'Refine proposal',
+    cancel: 'Cancel generation',
+    discard: 'Discard proposal',
+    preview: 'Workflow preview',
+    outline: 'Proposed workflow',
+    confirmation: 'Please confirm',
+    changes: 'View change details',
+    clarifyPlaceholder:
+      'Answer the question above or describe a change to the steps.',
+    revisePlaceholder:
+      'For example, add a step to polish the text before returning it.',
+    added: 'Added',
+    changed: 'Changed',
+    removed: 'Removed',
+    node: 'node',
+    edge: 'connection',
+    before: 'Before',
+    after: 'After',
+    needs_binding:
+      'You can apply this draft. Configure the resources below before running it.',
+    unchecked: 'Structure checked. Engine validation pending.',
+    unavailable: 'Validation service unavailable',
+    invalid: 'Validation failed',
+    validated: 'Engine validation passed',
+    apply: 'Apply to draft',
+    saved: 'Draft saved. You can undo this change on the canvas.',
+    validate: 'Retry validation',
+    conflict: 'The draft has changed. Start again from the latest draft.',
+    reload: 'Load latest draft',
+    failed: 'Authoring failed. Try again.',
+    superseded: 'A newer turn has replaced this proposal.',
+    cancelled: 'This turn was cancelled.',
+  },
   nodes: {
     startNode: {
       type: 'Start Node',
@@ -23,10 +104,6 @@ const translation = {
       userPrompt: 'User Prompt',
       chatHistory: 'Chat History',
       outputFormat: 'Output Format:',
-      systemPromptPlaceholder:
-        'Large model persona setting, combined with user input questions, define the type, scope, format, etc. of problems handled by the large model here, you can use {{variableName}} method for output',
-      userPromptPlaceholder:
-        'Large model persona setting, combined with user input questions, define the type, scope, format, etc. of problems handled by the large model here, you can use {{variableName}} method for output',
       newVersionUpdate: 'New version update',
       modelThinkingProcess: 'Model thinking process',
       multimedia: 'Multimedia',
@@ -484,6 +561,10 @@ const translation = {
       output: 'Output',
       reference: 'Reference',
       add: 'Add',
+      variableInput: 'Variable',
+      imageInput: 'Image',
+      audioInput: 'Audio',
+      unsupportedInput: 'Unsupported by the selected model',
       parameterName: 'Parameter Name',
       parameterValue: 'Parameter Value',
       variableName: 'Variable Name',
@@ -528,6 +609,10 @@ const translation = {
       cancel: 'Cancel',
     },
     modelSelect: {
+      loadFailed: 'Model list could not be loaded.',
+      retry: 'Retry',
+      unavailable: 'The previous model is unavailable. Select another model.',
+
       answerMode: 'Answer Mode',
       selectMoreModels: 'Select More Models',
       modelThinkingProcess: 'Model Thinking Process',
@@ -637,6 +722,8 @@ const translation = {
       nodeNotSatisfied:
         'Node validation failed, please check for empty values or naming rule violations',
       subNodeNotSatisfied: 'Child nodes contain unsatisfied requirements',
+      importDependencyUnresolved:
+        'This imported dependency is unresolved. Rebind it before debugging or publishing.',
       if: 'If',
       elseIf: 'Else if (priority {{priority}})',
       else: 'Else',
@@ -742,7 +829,7 @@ const translation = {
     chatDebugger: {
       dialogue: 'Debug and Preview',
       runResult: 'Run Result',
-      keepOnly10DialogueRecords: 'Currently only keeps 10 debug records',
+      debugHistory: 'Debug history',
       multiParamWorkflowOnlySupportDebugAndPublishAsAPI:
         'Multi-parameter workflows only support debugging and publishing as API, no user dialogue page',
       switchToUserDialoguePage: 'User Dialogue Page Preview',
@@ -920,6 +1007,84 @@ const translation = {
     pleaseUploadYmlYamlFormat: 'Please upload yml, yaml format files!',
     fileFormatYmlYaml:
       'File format is yml, yaml, file size does not exceed 20M',
+    importFailed: 'Import failed',
+    importResponseInvalid: 'The import result is invalid. Please try again.',
+    importReportTitle: 'Import dependency check',
+    importReportTotal: 'Total dependencies',
+    importReportMapped: 'Matched',
+    importReportAmbiguous: 'Ambiguous',
+    importReportUnresolved: 'Unresolved',
+    importReportUnknown: 'Needs review',
+    importReportWarning: 'Some nodes need attention',
+    importReportWarningDescription:
+      'The workflow was saved as a draft. Complete or rebind unresolved dependencies on the canvas before debugging or publishing.',
+    importReportSuccess: 'Dependency check complete',
+    importReportSuccessDescription:
+      'All dependencies were matched. You can continue configuring the workflow on the canvas.',
+    importReportOpenCanvas: 'Review on canvas',
+    importReportUnknownNode: 'Unknown node',
+    importReportNoReason:
+      'No usable dependency was found in the target environment',
+    importReportMappingType: 'Mapping: ',
+    importReportReason: 'Reason: ',
+    importReportPluginId: 'Plugin ID: ',
+    importReportDatabaseId: 'Database ID: ',
+    importReportWorkflowId: 'Workflow ID: ',
+    importReportKnowledgeId: 'Knowledge base ID: ',
+    importReportResourceId: 'Resource ID: ',
+    importReportOperationId: 'Operation ID: ',
+    importReportVersion: 'Version: ',
+    importReportCandidatePluginIds: 'Candidate plugin IDs: ',
+    importReportNotProvided: 'Not provided',
+    importMappingType_SOURCE_ID: 'Exact source ID match',
+    importMappingType_COMPATIBLE_NAME: 'Compatible name match',
+    importDependencyExecutionBlocked:
+      'This workflow has unresolved imported dependencies. Rebind them before debugging.',
+    importDependencyPublishBlocked:
+      'This workflow has unresolved imported dependencies. Rebind and debug them before publishing.',
+    nodeDebugCancelled: 'Node debugging was cancelled',
+    nodeDebugRequestFailed: 'The node debug request failed. Please try again.',
+    importReasonDatabaseMissing:
+      'No usable database was found in the target space',
+    importReasonContractIncompatible:
+      'The plugin operation or parameter schema is incompatible',
+    importReasonMultipleVersions:
+      'The source plugin ID matches multiple available versions',
+    importReasonDuplicateName:
+      'Multiple plugins have the same name in the target space',
+    importReasonSameNameIncompatible:
+      'The same-name plugin has an incompatible parameter schema',
+    importReasonToolMissing:
+      'The plugin was not found or is not accessible in the target space',
+    importReasonMultipleTools:
+      'Multiple plugins have the same identity in the target space',
+    importReasonWorkflowMissing:
+      'No usable nested workflow was found in the target space',
+    importReasonKnowledgeMissing:
+      'No usable knowledge base was found in the target space',
+    importReasonKnowledgeItemsMissing:
+      'One or more knowledge bases are unavailable in the target space',
+    importReasonCode_SOURCE_ID_MATCHED: 'Matched by source plugin ID',
+    importReasonCode_UNIQUE_COMPATIBLE_NAME_MATCHED:
+      'Matched the unique compatible plugin with the same name',
+    importReasonCode_TOOL_MISSING:
+      'The plugin was not found or is not accessible in the target space',
+    importReasonCode_CONTRACT_INCOMPATIBLE:
+      'The plugin operation or parameter schema is incompatible',
+    importReasonCode_SAME_NAME_CONTRACT_INCOMPATIBLE:
+      'The same-name plugin has an incompatible parameter schema',
+    importReasonCode_MULTIPLE_COMPATIBLE_TOOLS:
+      'Multiple compatible plugins have the same name',
+    importReasonCode_MULTIPLE_TOOL_VERSIONS:
+      'Multiple plugin versions cannot be resolved uniquely',
+    importReasonCode_DATABASE_MISSING:
+      'No usable database was found in the target space',
+    importReasonCode_WORKFLOW_MISSING:
+      'No usable nested workflow was found in the target space',
+    importReasonCode_KNOWLEDGE_MISSING:
+      'No usable knowledge base was found in the target space',
+    importReasonCode_KNOWLEDGE_ITEMS_MISSING:
+      'One or more knowledge bases are unavailable in the target space',
     // AddTool component translations
     updateConfig: 'Update Config',
     // FlowOperatorPanel component translations

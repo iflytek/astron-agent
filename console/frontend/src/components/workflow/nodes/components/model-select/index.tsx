@@ -1,17 +1,30 @@
-import React, { useState, useMemo, memo } from 'react';
+import type { TFunction } from 'i18next';
+import type {
+  WorkflowModel,
+  WorkflowNodeData,
+  WorkflowNodeParameters,
+} from '@/components/workflow/types/domain';
+import {
+  readModelSettings,
+  writeModelSetting,
+} from '@/components/workflow/nodes/model-settings';
+interface ModelDisplayProps {
+  model: WorkflowModel;
+  nodeParam: WorkflowNodeParameters;
+  t: TFunction;
+}
+
+import type { NodeComponentProps } from '@/components/workflow/nodes/types';
+import React, { useState, memo } from 'react';
 import { useMemoizedFn } from 'ahooks';
 import { cloneDeep } from 'lodash';
 import { Tooltip } from 'antd';
-import { v4 as uuid } from 'uuid';
+import { applyModelPorts } from '../../model-ports';
 import { useTranslation } from 'react-i18next';
 import { FlowSelect } from '@/components/workflow/ui';
 import useFlowsManager from '@/components/workflow/store/use-flows-manager';
 import ModelParams from '../model-params';
 import useUserStore from '@/store/user-store';
-import {
-  getCustomModelConfigDetail,
-  getModelConfigDetail,
-} from '@/services/common';
 import {
   checkedNodeOutputData,
   generateOrUpdateObject,
@@ -20,11 +33,17 @@ import { isJSON } from '@/utils';
 import { useNodeCommon } from '@/components/workflow/hooks/use-node-common';
 import dayjs from 'dayjs';
 
-import debuggerIcon from '@/assets/imgs/workflow/debugger-icon.png';
+import { Button } from 'antd';
+import { SlidersOutlined } from '@ant-design/icons';
+import { workflowModelAvatar } from '../../model-avatar';
 import inputErrorMsg from '@/assets/imgs/plugin/input_error_msg.svg';
 
 // 模型标签
-const ModelTags = ({ tags = [] }): React.ReactElement => {
+const ModelTags = ({
+  tags = [],
+}: {
+  tags?: string[];
+}): React.ReactElement | null => {
   if (!tags?.length) return null;
   return (
     <div className="text-sm flex items-center gap-2">
@@ -64,7 +83,11 @@ const ModelTags = ({ tags = [] }): React.ReactElement => {
 };
 
 // ========== 提取逻辑函数 ==========
-const getTooltipTitle = (model, nodeParam, t): string => {
+const getTooltipTitle = (
+  model: WorkflowModel,
+  nodeParam: WorkflowNodeParameters,
+  t: TFunction
+): string => {
   if (nodeParam?.modelEnabled === false && model?.llmId === nodeParam?.llmId) {
     return t('workflow.nodes.modelSelect.modelOffShelf');
   }
@@ -76,7 +99,11 @@ const getTooltipTitle = (model, nodeParam, t): string => {
   return '';
 };
 
-const ModelStatusBlock = ({ model, nodeParam, t }): React.ReactElement => {
+const ModelStatusBlock = ({
+  model,
+  nodeParam,
+  t,
+}: ModelDisplayProps): React.ReactElement | null => {
   const isOffShelf =
     model?.shelfStatus === 1 ||
     (nodeParam?.modelEnabled === false && model?.llmId === nodeParam?.llmId);
@@ -96,7 +123,11 @@ const ModelStatusBlock = ({ model, nodeParam, t }): React.ReactElement => {
 };
 
 // ========== 主渲染 ==========
-const ModelItem = ({ model, nodeParam, t }): React.ReactElement => (
+const ModelItem = ({
+  model,
+  nodeParam,
+  t,
+}: ModelDisplayProps): React.ReactElement => (
   <Tooltip
     title={getTooltipTitle(model, nodeParam, t)}
     overlayClassName="black-tooltip"
@@ -104,7 +135,10 @@ const ModelItem = ({ model, nodeParam, t }): React.ReactElement => (
     <div className="w-full flex items-start justify-between overflow-hidden">
       <div className="flex items-start gap-2 flex-1 overflow-hidden">
         <div className="flex items-center gap-2">
-          <img src={model.icon} className="w-[20px] h-[20px] flex-shrink-0" />
+          <img
+            src={workflowModelAvatar(model)}
+            className="w-[20px] h-[20px] flex-shrink-0"
+          />
           <span
             className="text-xs"
             style={{
@@ -125,10 +159,7 @@ const ModelItem = ({ model, nodeParam, t }): React.ReactElement => (
   </Tooltip>
 );
 
-const useModelSelect = (
-  id,
-  models
-): { handleModelChange: (data: unknown, value: unknown) => void } => {
+const useModelSelect = (id: string, models: WorkflowModel[]) => {
   const { currentNode } = useNodeCommon({
     id,
   });
@@ -138,121 +169,28 @@ const useModelSelect = (
   const autoSaveCurrentFlow = useFlowsManager(
     state => state.autoSaveCurrentFlow
   );
-  const updateNodeRef = currentStore(state => state.updateNodeRef);
   const setNode = currentStore(state => state.setNode);
-  const handleResetModelParams = useMemoizedFn(currentSelectModel => {
-    if (currentSelectModel?.llmSource === 0) {
-      getCustomModelConfigDetail(
-        currentSelectModel.id,
-        currentSelectModel.llmSource
-      ).then(data => {
-        setNode(id, old => {
-          const config = data?.filter(
-            (item: unknown) =>
-              item.constraintType === 'range' ||
-              item.constraintType === 'switch'
-          );
-          const extraParams = {};
-          config.forEach(item => {
-            extraParams[item?.key] = item?.default;
+  const handleResetModelParams = useMemoizedFn(
+    (currentSelectModel: WorkflowModel) => {
+      const configs = readModelSettings(currentSelectModel);
+      setNode(id, old => {
+        const extraParams: Record<string, number | boolean | null> = {};
+        configs.forEach(item => {
+          if (currentSelectModel.llmSource === 0) {
+            extraParams[item.key] = item.default;
             Reflect.deleteProperty(old.data.nodeParam, item.key);
-          });
-          old.data.nodeParam.extraParams = extraParams;
-          return {
-            ...cloneDeep(old),
-          };
+          } else {
+            writeModelSetting(old.data.nodeParam, item.key, item.default);
+          }
         });
-        autoSaveCurrentFlow();
+        old.data.nodeParam.extraParams = extraParams;
+        return cloneDeep(old);
       });
-    } else {
-      getModelConfigDetail(
-        currentSelectModel.llmId,
-        currentSelectModel.llmSource
-      ).then(modelDetail => {
-        const configs = (
-          modelDetail?.config?.serviceBlock?.[currentSelectModel.serviceId]?.[0]
-            ?.fields ||
-          modelDetail?.config?.serviceBlock?.['@@serviceId@@']?.[0]?.fields ||
-          []
-        )?.filter(
-          (item: unknown) =>
-            item.constraintType === 'range' || item.constraintType === 'switch'
-        );
-        setNode(id, old => {
-          configs.forEach(item => {
-            if (item.key === 'max_tokens') {
-              item.key = 'maxTokens';
-            }
-            if (item.key === 'top_k') {
-              item.key = 'topK';
-            }
-            if (item.key === 'search_disable') {
-              item.key = 'searchDisable';
-            }
-            old.data.nodeParam[item.key] = item.default;
-          });
-          return {
-            ...cloneDeep(old),
-          };
-        });
-        autoSaveCurrentFlow();
-      });
+      autoSaveCurrentFlow();
     }
-  });
-  const handleSparkLLMOutputs = useMemoizedFn((data, value) => {
-    if (
-      (data.nodeParam.serviceId === 'xdeepseekr1' ||
-        data?.nodeParam?.isThink) &&
-      !value?.isThink
-    ) {
-      data.outputs = data?.outputs?.filter(
-        (item: unknown) => item.customParameterType !== 'deepseekr1'
-      );
-    }
-
-    if (
-      !data?.nodeParam?.isThink &&
-      (value.serviceId === 'xdeepseekr1' || value?.isThink)
-    ) {
-      data.outputs = [
-        {
-          id: uuid(),
-          customParameterType: 'deepseekr1',
-          name: 'REASONING_CONTENT',
-          nameErrMsg: '',
-          required: false,
-          schema: {
-            default: t('workflow.nodes.modelSelect.modelThinkingProcess'),
-            type: 'string',
-          },
-        },
-        ...data.outputs,
-      ];
-    }
-  });
-
-  const handleSparkLLMInputs = useMemoizedFn((data, value) => {
-    if (value.serviceId === 'image_understanding' || value?.multiMode) {
-      data.inputs.unshift({
-        id: uuid(),
-        customParameterType: 'image_understanding',
-        name: 'SYSTEM_IMAGE',
-        schema: {
-          type: 'string',
-          value: { content: {}, type: 'ref' },
-        },
-      });
-    }
-    if (
-      data.nodeParam.serviceId === 'image_understanding' ||
-      data?.nodeParam?.multiMode
-    ) {
-      data.inputs.shift();
-    }
-  });
-
-  const handleRetryConfig = useMemoizedFn(data => {
-    if (data?.retryConfig?.errorStrategy !== 1) return;
+  );
+  const handleRetryConfig = useMemoizedFn((data: WorkflowNodeData) => {
+    if (data.retryConfig?.errorStrategy !== 1 || !currentNode) return;
 
     if (!checkedNodeOutputData(data?.outputs, currentNode)) {
       data.retryConfig.customOutput = JSON.stringify({ output: '' }, null, 2);
@@ -262,8 +200,8 @@ const useModelSelect = (
       data.retryConfig.customOutput = JSON.stringify(
         generateOrUpdateObject(
           data?.outputs,
-          isJSON(data?.retryConfig.customOutput)
-            ? JSON.parse(data?.retryConfig.customOutput)
+          isJSON(data.retryConfig.customOutput ?? '')
+            ? JSON.parse(data.retryConfig.customOutput ?? 'null')
             : null
         ),
         null,
@@ -273,59 +211,62 @@ const useModelSelect = (
     }
   });
 
-  const updateNodeParams = useMemoizedFn((data, value) => {
-    data.nodeParam.uid = user?.uid?.toString();
-    data.nodeParam.llmId = value.llmId;
-    data.nodeParam.domain = value.domain;
-    data.nodeParam.serviceId = value.serviceId;
-    data.nodeParam.patchId = value.patchId;
-    data.nodeParam.url = value.url;
-    data.nodeParam.modelId = value.id;
-    data.nodeParam.isThink = value.isThink;
-    data.nodeParam.multiMode = value.multiMode;
-    data.nodeParam.modelName = value.name;
-    data.nodeParam.modelEnabled = true;
-    data.nodeParam.llmIdErrMsg = '';
+  const updateNodeParams = useMemoizedFn(
+    (data: WorkflowNodeData, value: WorkflowModel) => {
+      data.nodeParam.uid = user?.uid?.toString();
+      data.nodeParam.llmId = value.llmId;
+      data.nodeParam.domain = value.domain;
+      data.nodeParam.serviceId = value.serviceId;
+      data.nodeParam.url = value.url;
+      data.nodeParam.modelId = value.id;
+      data.nodeParam.isThink = value.isThink;
+      data.nodeParam.multiMode =
+        value.capabilities?.imageInput === 'supported' || value.multiMode;
+      data.nodeParam.modelName = value.name;
+      data.nodeParam.modelEnabled = true;
+      data.nodeParam.llmIdErrMsg = '';
 
-    if (value.provider) {
-      data.nodeParam.source = value.provider;
-    } else if (value.llmSource === 0) {
-      data.nodeParam.source = 'openai';
-    } else {
-      Reflect.deleteProperty(data.nodeParam, 'source');
-      Reflect.deleteProperty(data.nodeParam, 'extraParams');
+      data.nodeParam.source = value.provider || 'openai';
     }
-  });
+  );
 
-  const handleModelChange = useMemoizedFn((data, value) => {
-    const currentModel = models.find(model => model.llmId === value);
-    if (id?.startsWith('spark-llm')) {
-      handleSparkLLMOutputs(data, currentModel);
-      handleSparkLLMInputs(data, currentModel);
-      handleRetryConfig(data);
-    }
-    if (data.nodeParam.isThink !== currentModel.isThink) {
-      updateNodeRef(id);
-    }
-    updateNodeParams(data, currentModel);
-    setNode(id, old => {
-      return {
-        ...cloneDeep({
-          ...old,
+  const handleModelChange = useMemoizedFn(
+    (data: WorkflowNodeData, value: number | string) => {
+      const currentModel = models.find(model => model.id === value);
+      if (!currentModel) return;
+      if (id?.startsWith('spark-llm')) {
+        applyModelPorts(
           data,
-        }),
-      };
-    });
-    handleResetModelParams(currentModel);
-  });
+          currentModel,
+          t('workflow.nodes.modelSelect.modelThinkingProcess')
+        );
+        handleRetryConfig(data);
+      }
+      updateNodeParams(data, currentModel);
+      setNode(id, old => {
+        return {
+          ...cloneDeep({
+            ...old,
+            data,
+          }),
+        };
+      });
+      handleResetModelParams(currentModel);
+    }
+  );
 
   return {
     handleModelChange,
   };
 };
 
-function index({ id, data }): React.ReactElement {
-  const { handleChangeNodeParam, nodeParam, models } = useNodeCommon({
+function index({ id, data }: NodeComponentProps): React.ReactElement {
+  const {
+    handleChangeNodeParam,
+    nodeParam,
+    models,
+    model: currentSelectModel,
+  } = useNodeCommon({
     id,
     data,
   });
@@ -334,9 +275,13 @@ function index({ id, data }): React.ReactElement {
   const canvasesDisabled = useFlowsManager(state => state.canvasesDisabled);
   const [showModelParmas, setShowModelParmas] = useState(false);
 
-  const currentSelectModel = useMemo(() => {
-    return models.find(model => model.llmId === nodeParam?.llmId);
-  }, [nodeParam, models]);
+  const catalog = useFlowsManager(state => state.modelCatalog);
+  const appId = useFlowsManager(state => state.currentFlow?.appId);
+  const reloadModels = useFlowsManager(state => state.setModels);
+  const catalogStatus = catalog?.appId === appId ? catalog?.status : undefined;
+  const hasReference = Boolean(nodeParam.modelId || nodeParam.llmId);
+  const missingModel =
+    catalogStatus === 'ready' && hasReference && !currentSelectModel;
 
   return (
     <div className="rounded-md relative">
@@ -344,29 +289,41 @@ function index({ id, data }): React.ReactElement {
         <div className="flex-1">
           <FlowSelect
             popupClassName="overscroll-contain flow-model-select-dropdown"
-            getPopupContainer={triggerNode => triggerNode.parentNode}
-            value={currentSelectModel ? nodeParam?.llmId : nodeParam?.modelName}
+            getPopupContainer={triggerNode =>
+              triggerNode.parentElement ?? document.body
+            }
+            disabled={canvasesDisabled || catalogStatus !== 'ready'}
+            loading={catalogStatus === 'loading'}
+            value={
+              currentSelectModel?.id ??
+              (hasReference
+                ? nodeParam.modelName ||
+                  String(nodeParam.modelId || nodeParam.llmId)
+                : undefined)
+            }
             onChange={value => handleModelChange(data, value)}
           >
             {models.map(model => (
-              <FlowSelect.Option key={model.llmId} value={model.llmId}>
+              <FlowSelect.Option key={model.id} value={model.id}>
                 <ModelItem model={model} nodeParam={nodeParam} t={t} />
               </FlowSelect.Option>
             ))}
           </FlowSelect>
         </div>
         {!canvasesDisabled && (
-          <div
-            className="relative p-1.5 mb-0.5 border border-[#f5f7fc] shadow-sm rounded-lg cursor-pointer bg-[#fff]"
+          <Button
+            type="text"
+            aria-label="模型参数"
+            title="模型参数"
+            disabled={!currentSelectModel}
+            icon={<SlidersOutlined />}
             onClick={e => {
               e.stopPropagation();
-              setShowModelParmas(true);
+              setShowModelParmas(value => !value);
             }}
-          >
-            <img src={debuggerIcon} className="w-4 h-4" alt="" />
-          </div>
+          />
         )}
-        {showModelParmas && (
+        {showModelParmas && currentSelectModel && (
           <ModelParams
             setShowModelParmas={setShowModelParmas}
             currentSelectModel={currentSelectModel}
@@ -375,7 +332,24 @@ function index({ id, data }): React.ReactElement {
           />
         )}
       </div>
-      {nodeParam?.llmIdErrMsg && (
+      {catalogStatus === 'error' && (
+        <p role="alert" className="text-xs">
+          {t('workflow.nodes.modelSelect.loadFailed')}
+          <Button
+            type="link"
+            size="small"
+            onClick={() => appId && reloadModels(appId)}
+          >
+            {t('workflow.nodes.modelSelect.retry')}
+          </Button>
+        </p>
+      )}
+      {missingModel && (
+        <p role="alert" className="text-xs text-[#F74E43]">
+          {t('workflow.nodes.modelSelect.unavailable')}
+        </p>
+      )}
+      {!missingModel && nodeParam?.llmIdErrMsg && (
         <p className="text-xs text-[#F74E43]">{nodeParam?.llmIdErrMsg}</p>
       )}
     </div>

@@ -182,6 +182,8 @@ class QuestionAnswerNode(BaseLLMNode):
     _private_config: PrivateConfig = PrivateAttr(
         default_factory=lambda: PrivateConfig(timeout=None)
     )
+    # Direct and option interviews only need an execution model for slot extraction.
+    domain: str = ""
     question: str = Field(...)
     answerType: Literal["option", "direct"] = Field(...)
     timeout: int = Field(..., ge=1, le=5)

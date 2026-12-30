@@ -81,13 +81,35 @@ jobs:
           echo "📤 Should push: $SHOULD_PUSH"
           echo "🏗️ Platforms: $PLATFORMS"
 
+  verify-compose-security-contract:
+    name: 🔐 Verify Compose Security Contract
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+      - name: Verify Python Console
+        working-directory: console/backend
+        run: |
+          uv sync --locked
+          uv run python manage.py test --settings=astron_console.settings_test
+
+      - name: Verify rendered sandbox credential contract
+        env:
+          CONSOLE_SECRET_KEY: test-only-compose-validation-key-not-for-deployment-123456789
+        run: python3 docker/astronAgent/scripts/verify_security_contract.py --exercise-credential-lifecycle
+
+      - name: Verify Helm internal credential contract
+        run: python3 helm/astron-agent/tests/verify_tenant_bootstrap.py
+
   # ============================================================================
   # Stage 2: Build astron Agent Docker Images (Parallel Jobs)
   # ============================================================================
   build-core-tenant:
     name: 🏢 Build Core Tenant
     runs-on: ubuntu-latest
-    needs: detect-and-prepare
+    needs: [detect-and-prepare, verify-compose-security-contract]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -133,7 +155,7 @@ jobs:
   build-core-database:
     name: 🧠 Build Core Database
     runs-on: ubuntu-latest
-    needs: detect-and-prepare
+    needs: [detect-and-prepare, verify-compose-security-contract]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -179,7 +201,7 @@ jobs:
   build-core-rpa:
     name: 🤖 Build Core RPA
     runs-on: ubuntu-latest
-    needs: detect-and-prepare
+    needs: [detect-and-prepare, verify-compose-security-contract]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -225,7 +247,7 @@ jobs:
   build-core-link:
     name: 🔗 Build Core Link
     runs-on: ubuntu-latest
-    needs: detect-and-prepare
+    needs: [detect-and-prepare, verify-compose-security-contract]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -271,7 +293,7 @@ jobs:
   build-core-aitools:
     name: 🛠️ Build Core AI Tools
     runs-on: ubuntu-latest
-    needs: detect-and-prepare
+    needs: [detect-and-prepare, verify-compose-security-contract]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -317,7 +339,7 @@ jobs:
   build-core-agent:
     name: 🤖 Build Core Agent
     runs-on: ubuntu-latest
-    needs: detect-and-prepare
+    needs: [detect-and-prepare, verify-compose-security-contract]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -363,7 +385,7 @@ jobs:
   build-core-knowledge:
     name: 📚 Build Core Knowledge
     runs-on: ubuntu-latest
-    needs: detect-and-prepare
+    needs: [detect-and-prepare, verify-compose-security-contract]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -409,7 +431,7 @@ jobs:
   build-core-workflow:
     name: ⚡ Build Core Workflow
     runs-on: ubuntu-latest
-    needs: detect-and-prepare
+    needs: [detect-and-prepare, verify-compose-security-contract]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -455,7 +477,7 @@ jobs:
   build-console-frontend:
     name: 🌐 Build Console Frontend
     runs-on: ubuntu-latest
-    needs: detect-and-prepare
+    needs: [detect-and-prepare, verify-compose-security-contract]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -503,7 +525,7 @@ jobs:
   build-console-hub:
     name: 🎯 Build Console Hub
     runs-on: ubuntu-latest
-    needs: detect-and-prepare
+    needs: [detect-and-prepare, verify-compose-security-contract]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -535,7 +557,7 @@ jobs:
         uses: docker/build-push-action@v5
         with:
           context: .
-          file: ./console/backend/hub/Dockerfile
+          file: ./console/backend/Dockerfile
           platforms: ${{ needs.detect-and-prepare.outputs.platforms }}
           push: ${{ needs.detect-and-prepare.outputs.should-push }}
           tags: ${{ steps.meta.outputs.tags }}
@@ -548,6 +570,33 @@ jobs:
           provenance: false
           sbom: false
 
+  build-local-sandbox:
+    name: Build Local Sandbox ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    needs: [detect-and-prepare, verify-compose-security-contract]
+    strategy:
+      matrix:
+        target: [runner, runtime]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Login to GitHub Container Registry
+        if: needs.detect-and-prepare.outputs.should-push == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY_GHCR }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build sandbox image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./docker/astronAgent/local-sandbox
+          target: ${{ matrix.target }}
+          platforms: ${{ needs.detect-and-prepare.outputs.platforms }}
+          push: ${{ needs.detect-and-prepare.outputs.should-push }}
+          tags: ${{ env.REGISTRY_GHCR }}/${{ github.repository }}/console-hub:local-sandbox-${{ matrix.target }}-${{ needs.detect-and-prepare.outputs.version }}
+
   # ============================================================================
   # Stage 3: Summary and Notifications
   # ============================================================================
@@ -556,6 +605,7 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - detect-and-prepare
+      - verify-compose-security-contract
       - build-core-tenant
       - build-core-database
       - build-core-rpa
@@ -566,13 +616,24 @@ jobs:
       - build-core-workflow
       - build-console-frontend
       - build-console-hub
+      - build-local-sandbox
     if: always()
     steps:
+      - name: Verify public sandbox images
+        if: needs.detect-and-prepare.outputs.should-push == 'true' && needs.build-local-sandbox.result == 'success'
+        env:
+          VERSION: ${{ needs.detect-and-prepare.outputs.version }}
+        run: |
+          for target in runner runtime; do
+            docker manifest inspect "${REGISTRY_GHCR}/${GITHUB_REPOSITORY}/console-hub:local-sandbox-${target}-${VERSION}" >/dev/null
+          done
+
       - name: Generate build summary
         run: |
           echo "=== 🐳 astron Agent Multi-Service Docker Build Summary ==="
           echo ""
           echo "🔍 Project Detection: ${{ needs.detect-and-prepare.result }}"
+          echo "🔐 Compose Security Contract: ${{ needs.verify-compose-security-contract.result }}"
           echo "📊 Version: ${{ needs.detect-and-prepare.outputs.version }}"
           echo "📤 Push to Registry: ${{ needs.detect-and-prepare.outputs.should-push }}"
           echo "🏗️ Target Platforms: ${{ needs.detect-and-prepare.outputs.platforms }}"
@@ -589,11 +650,12 @@ jobs:
           echo "  ⚡ Core Workflow: ${{ needs.build-core-workflow.result }}"
           echo "  🌐 Console Frontend: ${{ needs.build-console-frontend.result }}"
           echo "  🎯 Console Hub: ${{ needs.build-console-hub.result }}"
+          echo "Local Sandbox Runner and Runtime: ${{ needs.build-local-sandbox.result }}"
           echo ""
 
           # Count successful builds
           SUCCESS_COUNT=0
-          TOTAL_COUNT=10
+          TOTAL_COUNT=12
 
           [[ "${{ needs.build-core-tenant.result }}" == "success" ]] && SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
           [[ "${{ needs.build-core-database.result }}" == "success" ]] && SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
@@ -605,6 +667,7 @@ jobs:
           [[ "${{ needs.build-core-workflow.result }}" == "success" ]] && SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
           [[ "${{ needs.build-console-frontend.result }}" == "success" ]] && SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
           [[ "${{ needs.build-console-hub.result }}" == "success" ]] && SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
+          [[ "${{ needs.build-local-sandbox.result }}" == "success" ]] && SUCCESS_COUNT=$((SUCCESS_COUNT + 2))
 
           echo "📊 Build Success Rate: $SUCCESS_COUNT/$TOTAL_COUNT images built successfully"
 
@@ -621,6 +684,11 @@ jobs:
             [[ "${{ needs.build-core-workflow.result }}" == "success" ]] && echo "  ⚡ ${{ env.REGISTRY_GHCR }}/${{ github.repository }}/core-workflow:${{ needs.detect-and-prepare.outputs.version }}"
             [[ "${{ needs.build-console-frontend.result }}" == "success" ]] && echo "  🌐 ${{ env.REGISTRY_GHCR }}/${{ github.repository }}/console-frontend:${{ needs.detect-and-prepare.outputs.version }}"
             [[ "${{ needs.build-console-hub.result }}" == "success" ]] && echo "  🎯 ${{ env.REGISTRY_GHCR }}/${{ github.repository }}/console-hub:${{ needs.detect-and-prepare.outputs.version }}"
+            if [[ "${{ needs.build-local-sandbox.result }}" == "success" ]]; then
+              for target in runner runtime; do
+                echo "${{ env.REGISTRY_GHCR }}/${{ github.repository }}/console-hub:local-sandbox-$target-${{ needs.detect-and-prepare.outputs.version }}"
+              done
+            fi
           fi
 
           if [[ "$SUCCESS_COUNT" == "$TOTAL_COUNT" ]]; then
