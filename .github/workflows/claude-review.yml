@@ -51,6 +51,7 @@ jobs:
           persist-credentials: false
 
       - name: Run Claude Review
+        id: review
         if: steps.gate.outputs.eligible == 'true'
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
         env:
@@ -72,3 +73,32 @@ jobs:
           claude_args: |
             --model claude-opus-4-6
             --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr diff:*),Bash(gh pr view:*)"
+
+      - name: Classify review failures without publishing model output
+        if: failure() && steps.review.outcome == 'failure'
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+
+          log = Path(os.environ["RUNNER_TEMP"]) / "claude-execution-output.json"
+          if not log.is_file():
+              print("::error::Review failed before Claude produced a result.")
+              raise SystemExit(0)
+          text = log.read_text(errors="replace")
+          for pattern, reason in [
+              (r"insufficient|balance|credits?|quota|余额|额度", "Provider billing or quota"),
+              (r"invalid.api.key|authentication_error|unauthorized|\b401\b|令牌无效", "Provider authentication"),
+              (r"permission_error|forbidden|\b403\b", "Provider access denied"),
+              (r"model_not_found|not_found_error|\b404\b|模型不存在|无可用渠道", "Model or endpoint unavailable"),
+              (r"overloaded|rate_limit|\b(429|529)\b", "Provider rate limit or overload"),
+              (r"invalid_request|\b(400|422)\b", "Unsupported request or model configuration"),
+              (r"connection|timeout|certificate|ENOTFOUND|ECONN|\b50[0-4]\b", "Provider connection or server error"),
+          ]:
+              if re.search(pattern, text, re.I):
+                  print(f"::error::{reason}. Check the configured Claude service.")
+                  break
+          else:
+              print("::error::Review failed with an unclassified result.")
+          PY
