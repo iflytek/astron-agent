@@ -1576,3 +1576,27 @@ async def test_console_code_node_dispatches_to_docker_with_workflow_scope(
     assert request.await_args is not None
     assert request.await_args.kwargs["pythonCode"] == "print('ok')"
     assert request.await_args.kwargs["timeout"] == 30
+
+
+@pytest.mark.parametrize(
+    "port",
+    ["", "0", "65536", "port", "1:2"],
+    ids=["empty", "zero", "too-high", "not-a-number", "two-ports"],
+)
+def test_e2b_domain_rejects_invalid_ports(port: str) -> None:
+    from workflow.engine.nodes.code.executor.e2b.e2b_executor import (
+        _normalize_e2b_domain,
+    )
+
+    with pytest.raises(ValueError):
+        _normalize_e2b_domain(f"sandbox.example.com:{port}")
+
+
+@pytest.mark.parametrize("port", [1, 65535])
+def test_e2b_domain_accepts_port_boundaries(port: int) -> None:
+    from workflow.engine.nodes.code.executor.e2b.e2b_executor import (
+        _normalize_e2b_domain,
+    )
+
+    domain = f"sandbox.example.com:{port}"
+    assert _normalize_e2b_domain(domain) == domain

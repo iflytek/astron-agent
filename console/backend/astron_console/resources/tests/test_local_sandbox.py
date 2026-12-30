@@ -19,7 +19,7 @@ from astron_console.agents.models import Agent, AgentRun, AgentSession
 from astron_console.resources.e2b_files import workspace_metadata
 from astron_console.resources.local_sandbox import purge_deleted_resources
 from astron_console.resources.models import SandboxConfig
-from astron_console.resources.sandbox import agent_sandbox_selection
+from astron_console.resources.sandbox import agent_sandbox_selection, normalize_e2b_domain
 from astron_console.spaces.models import Space, SpaceMember, SpacePermission
 from astron_console.spaces.permissions import ResourceScope
 from astron_console.workflows.models import Workflow
@@ -690,7 +690,11 @@ class LocalSandboxTests(TestCase):
             "user:pass@sandbox.example.com",
             "127.0.0.1",
             "bad host",
-            "sandbox.example.com:99999",
+            "sandbox.example.com:",
+            "sandbox.example.com:0",
+            "sandbox.example.com:65536",
+            "sandbox.example.com:port",
+            "sandbox.example.com:1:2",
             123,
         ):
             with self.subTest(bad_domain=bad_domain):
@@ -734,20 +738,20 @@ class LocalSandboxTests(TestCase):
         self.assertEqual(restored.status_code, 200, restored.content)
         self.assertEqual(restored.json()["data"]["domain"], "sandbox.example.com")
 
-        # Test probe passes custom domain to E2B SDK.
+        # Test probe passes a fresh key and custom domain to E2B SDK.
         probe = self.client.post(
             "/skill-sandbox/test",
             {
                 "provider": "e2b",
                 "enabled": True,
-                "apiKeyMasked": True,
+                "apiKey": "probe-key",
                 "domain": "probe.example.com:8443",
             },
             content_type="application/json",
         )
         self.assertEqual(probe.status_code, 200, probe.content)
         create.assert_called_once_with(
-            api_key="test-key",
+            api_key="probe-key",
             timeout=60,
             allow_internet_access=False,
             domain="probe.example.com:8443",
@@ -805,7 +809,7 @@ class LocalSandboxTests(TestCase):
         # Clearing domain reverts to omitting domain from runtime config.
         cleared = self.client.put(
             "/skill-sandbox/config",
-            {"provider": "e2b", "enabled": True, "apiKeyMasked": True, "domain": ""},
+            {"provider": "e2b", "enabled": True, "apiKey": "default-key", "domain": ""},
             content_type="application/json",
         )
         self.assertEqual(cleared.status_code, 200, cleared.content)
@@ -848,3 +852,127 @@ class LocalSandboxTests(TestCase):
         override_res = self.client.get(RUNTIME, {"uid": self.owner.pk}, **TOKEN_HEADER)
         self.assertEqual(override_res.status_code, 200, override_res.content)
         self.assertEqual(override_res.json()["data"]["domain"], "override.example.com")
+
+    def test_e2b_domain_accepts_port_boundaries(self):
+        for domain in ("sandbox.example.com:1", "sandbox.example.com:65535"):
+            with self.subTest(domain=domain):
+                self.assertEqual(normalize_e2b_domain(domain), domain)
+
+    @patch("e2b.Sandbox.create")
+    def test_masked_key_is_never_reused_for_a_changed_endpoint(self, create):
+        row = SandboxConfig.objects.create(
+            uid=self.owner.pk, enabled=True, provider="e2b", api_key="saved-key"
+        )
+        cases = (
+            # deployment default, saved domain, requested domain
+            ("", "a.example.com", "b.example.com"),
+            ("", "a.example.com", "a.example.com:8443"),
+            ("", "a.example.com", ""),
+            ("", "", "b.example.com"),
+            ("env.example.com", "a.example.com", ""),
+            ("env.example.com", "", "e2b.app"),
+            ("https://invalid", "a.example.com", ""),
+        )
+        for default, saved, requested in cases:
+            SandboxConfig.objects.filter(pk=row.pk).update(domain=saved)
+            before = SandboxConfig.objects.filter(pk=row.pk).values().get()
+            for method, path in (("post", "test"), ("put", "config")):
+                for enabled in (True, False):
+                    with (
+                        self.subTest(
+                            default=default,
+                            saved=saved,
+                            requested=requested,
+                            path=path,
+                            enabled=enabled,
+                        ),
+                        override_settings(E2B_DOMAIN=default),
+                    ):
+                        result = getattr(self.client, method)(
+                            f"/skill-sandbox/{path}",
+                            {
+                                "provider": "e2b",
+                                "enabled": enabled,
+                                "apiKey": "********",
+                                "apiKeyMasked": True,
+                                "domain": requested,
+                            },
+                            content_type="application/json",
+                        )
+                        self.assertEqual(result.status_code, 400, result.content)
+                        self.assertNotIn(b"saved-key", result.content)
+                        create.assert_not_called()
+                        self.assertEqual(
+                            SandboxConfig.objects.filter(pk=row.pk).values().get(), before
+                        )
+
+    @patch("e2b.Sandbox.create")
+    def test_masked_key_is_reused_for_the_same_normalized_endpoint(self, create):
+        row = SandboxConfig.objects.create(
+            uid=self.owner.pk, enabled=True, provider="e2b", api_key="saved-key"
+        )
+        for default, saved, requested in (
+            ("", "a.example.com:8443", "  A.Example.COM:8443 "),
+            ("", "", "e2b.app"),
+            ("env.example.com", "", "ENV.example.com"),
+            ("env.example.com", "env.example.com", ""),
+        ):
+            with (
+                self.subTest(default=default, saved=saved, requested=requested),
+                override_settings(E2B_DOMAIN=default),
+            ):
+                SandboxConfig.objects.filter(pk=row.pk).update(
+                    domain=saved, last_test_status="success"
+                )
+                payload = {
+                    "provider": "e2b",
+                    "enabled": True,
+                    "apiKeyMasked": True,
+                    "domain": requested,
+                }
+                create.reset_mock()
+                probe = self.client.post(
+                    "/skill-sandbox/test", payload, content_type="application/json"
+                )
+                self.assertEqual(probe.status_code, 200, probe.content)
+                self.assertEqual(create.call_args.kwargs["api_key"], "saved-key")
+                result = self.client.put(
+                    "/skill-sandbox/config", payload, content_type="application/json"
+                )
+                self.assertEqual(result.status_code, 200, result.content)
+                self.assertEqual(result.json()["data"]["lastTestStatus"], "success")
+                row.refresh_from_db()
+                self.assertEqual(row.api_key, "saved-key")
+
+    @patch("e2b.Sandbox.create")
+    def test_changed_connection_discards_the_saved_test_result(self, create):
+        row = SandboxConfig.objects.create(uid=self.owner.pk, provider="e2b")
+        endpoint_a = {"domain": "a.example.com", "apiKey": "key-a"}
+        for changed in (
+            {"domain": "b.example.com", "apiKey": "key-b"},
+            {"domain": "a.example.com", "apiKey": "key-b"},
+        ):
+            with self.subTest(changed=changed):
+                SandboxConfig.objects.filter(pk=row.pk).update(
+                    domain="a.example.com",
+                    api_key="key-a",
+                    last_test_status="success",
+                    last_test_message="ok",
+                    last_test_time=timezone.now(),
+                )
+                base = {"provider": "e2b", "enabled": True}
+                probe = self.client.post(
+                    "/skill-sandbox/test", base | endpoint_a, content_type="application/json"
+                )
+                self.assertEqual(probe.json()["data"]["lastTestStatus"], "success")
+                saved = self.client.put(
+                    "/skill-sandbox/config", base | changed, content_type="application/json"
+                )
+                self.assertEqual(saved.status_code, 200, saved.content)
+                reopened = self.client.get("/skill-sandbox/config")
+                for result in (saved, reopened):
+                    data = result.json()["data"]
+                    self.assertEqual(data["domain"], changed["domain"])
+                    self.assertIsNone(data["lastTestStatus"])
+                    self.assertIsNone(data["lastTestMessage"])
+                    self.assertIsNone(data["lastTestTime"])

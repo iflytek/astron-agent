@@ -1234,3 +1234,23 @@ class TestSkillSandbox:
             RuntimeError, match="Artifact upload credential is missing or invalid"
         ):
             await uploader.upload("result.txt", b"done", "text/plain")
+
+
+@pytest.mark.parametrize(
+    "port",
+    ["", "0", "65536", "port", "1:2"],
+    ids=["empty", "zero", "too-high", "not-a-number", "two-ports"],
+)
+def test_e2b_domain_rejects_invalid_ports(port: str) -> None:
+    from agent.service.plugin.skill_sandbox import _normalize_e2b_domain
+
+    with pytest.raises(ValueError):
+        _normalize_e2b_domain(f"sandbox.example.com:{port}")
+
+
+@pytest.mark.parametrize("port", [1, 65535])
+def test_e2b_domain_accepts_port_boundaries(port: int) -> None:
+    from agent.service.plugin.skill_sandbox import _normalize_e2b_domain
+
+    domain = f"sandbox.example.com:{port}"
+    assert _normalize_e2b_domain(domain) == domain

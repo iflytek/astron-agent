@@ -31,6 +31,7 @@ READ = "ToolBoxController_getDetail_GET"
 WRITE = "ToolBoxController_updateTool_PUT"
 DOMAIN_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 INVALID_DOMAIN_MESSAGE = "E2B 域名格式无效，请仅填写主机名（例如 e2b.example.com）"
+E2B_SDK_DOMAIN = "e2b.app"
 
 
 def normalize_e2b_domain(value):
@@ -44,6 +45,7 @@ def normalize_e2b_domain(value):
     if (
         len(candidate) > 253
         or "://" in candidate
+        or candidate.endswith(":")  # urlsplit reports an empty port as no port
         or any(char.isspace() or ord(char) < 32 for char in candidate)
         or any(char in candidate for char in "/?#@\\[]")
     ):
@@ -85,6 +87,19 @@ def default_e2b_domain(*, strict=True):
 def effective_e2b_domain(row):
     domain = normalize_e2b_domain(getattr(row, "domain", ""))
     return domain or default_e2b_domain()
+
+
+def e2b_endpoint_changed(previous, current):
+    """Whether a saved API key would be sent to a different endpoint; unknown counts as changed."""
+    if previous == current:
+        return False
+    try:
+        default = default_e2b_domain() or E2B_SDK_DOMAIN
+        return (normalize_e2b_domain(previous) or default) != (
+            normalize_e2b_domain(current) or default
+        )
+    except ValidationError:
+        return True
 
 
 def sandbox_config(scope):
@@ -208,6 +223,7 @@ def validated_config(request):
     row.timeout_seconds = number(
         payload.get("timeoutSeconds"), 60, 600 if provider == "docker" else 3600
     )
+    connection_changed = row.provider != provider
     row.enabled = payload.get("enabled", False)
     if not isinstance(row.enabled, bool):
         raise ValidationError("enabled格式无效")
@@ -215,15 +231,20 @@ def validated_config(request):
         row.allow_internet_access = payload.get("allowInternetAccess", row.allow_internet_access)
         if not isinstance(row.allow_internet_access, bool):
             raise ValidationError("allowInternetAccess格式无效")
-        if payload.get("apiKeyMasked") is not True:
-            row.api_key = text(payload, "apiKey", limit=1024)
+        saved_key, saved_domain = row.api_key, row.domain
         if "domain" in payload:
             row.domain = normalize_e2b_domain(payload.get("domain"))
+        endpoint_changed = e2b_endpoint_changed(saved_domain, row.domain)
+        if payload.get("apiKeyMasked") is not True:
+            row.api_key = text(payload, "apiKey", limit=1024)
+        elif endpoint_changed and saved_key:
+            raise ValidationError("E2B 接入地址已更改，请重新输入 API Key")
+        connection_changed |= endpoint_changed or (row.api_key or "") != (saved_key or "")
         if row.enabled and not row.api_key:
             raise ValidationError("启用沙箱需要 API Key")
     elif row.enabled and not available():
         raise ValidationError("本地 Docker 沙箱未配置")
-    if row.provider != provider:
+    if connection_changed:
         row.last_test_status = row.last_test_message = row.last_test_time = None
     row.provider = provider
     return row

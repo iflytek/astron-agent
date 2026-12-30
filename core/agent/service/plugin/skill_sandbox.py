@@ -317,6 +317,8 @@ async def _fetch_runtime_policy(
 def _is_valid_e2b_domain(candidate: str) -> bool:
     if len(candidate) > 253 or "://" in candidate:
         return False
+    if candidate.endswith(":"):  # urlsplit reports an empty port as no port
+        return False
     if any(ch.isspace() or ord(ch) < 32 or ch in "/?#@\\[]" for ch in candidate):
         return False
     try:
