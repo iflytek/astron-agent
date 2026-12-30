@@ -51,6 +51,10 @@ test('switching knowledge strategies clears only the new node reranker', () => {
   const next = toggleKnowledgeSelection(node, repo, false);
   assert.equal(next.data.nodeParam.rerankId, undefined);
   assert.equal(node.data.nodeParam.rerankId, 'reranker');
-  const same = toggleKnowledgeSelection(node, { ...repo, tag: 'Ragflow-RAG' }, false);
+  const same = toggleKnowledgeSelection(
+    node,
+    { ...repo, tag: 'Ragflow-RAG' },
+    false
+  );
   assert.equal(same.data.nodeParam.rerankId, 'reranker');
 });
