@@ -580,6 +580,11 @@ def _sanitize_payload(value: Any, depth: int = 0) -> Any:
     return str(value)
 
 
+def sanitize_trace_payload(value: Any) -> Any:
+    """Return structured, credential-redacted data without applying a transport size limit."""
+    return _sanitize_payload(value)
+
+
 def serialize_langfuse_value(
     value: Any, max_length: Optional[int] = None
 ) -> Optional[str]:

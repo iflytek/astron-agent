@@ -15,7 +15,14 @@ import type {
 import React from 'react';
 
 // 开始节点参数类型定义
+export interface UploadPolicy {
+  extensions: string[];
+  maxMiB: number;
+  error: string;
+}
+
 export interface StartNodeType {
+  uploadPolicy?: UploadPolicy;
   name: string;
   type: string;
   allowedFileType?: string;
@@ -73,8 +80,12 @@ export interface ChatInfoType {
 
 // 聊天列表项类型定义
 export interface ChatListItem {
+  answerItem?: string;
   id: string;
   type: 'ask' | 'answer' | 'divider';
+  runId?: string;
+  status?: string;
+  resolvedAgents?: Record<string, { agentId: number; versionId: number }>;
   inputs?: StartNodeType[];
   messageContent?: string;
   reasoningContent?: string;
@@ -164,12 +175,14 @@ export interface WorkflowChatParams {
   inputs: Record<string, unknown>;
   chatId: string;
   regen?: boolean;
+  debug?: boolean;
   version?: string;
   promptDebugger?: boolean;
 }
 
 // 恢复聊天参数类型定义
 export interface ResumeChatParams {
+  runId?: string;
   flow_id?: string;
   eventId: string;
   eventType: 'resume' | 'ignore' | 'abort';
@@ -285,6 +298,7 @@ export interface FileUploadResponse {
 
 // 文件上传项扩展类型
 export interface FileUploadItem extends FileItem {
+  localFile?: File;
   id: string;
   name: string;
   size: number;
@@ -371,6 +385,7 @@ export interface CodeRunParams {
   uid?: string;
   flow_id?: string;
   node_id?: string;
+  version?: string;
 }
 
 export interface CodeRunResponse {
@@ -528,6 +543,7 @@ export interface SingleNodeDebuggingProps {
 }
 
 export interface RefInput {
+  uploadPolicy?: UploadPolicy;
   id: string;
   name: string;
   type: string;
@@ -538,6 +554,7 @@ export interface RefInput {
 }
 
 export interface UploadFileItem {
+  localFile?: File;
   id: string;
   name: string;
   size: number;

@@ -11,6 +11,8 @@ from mcp import ClientSession
 from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
 from plugin.link.api.schemas.community.tools.mcp.mcp_tools_schema import MCPTransport
+from plugin.link.infra.tool_exector.resource_access import permits
+from plugin.link.infra.tool_exector.ssrf_guard import BoundMcpTransport, OutboundPolicy
 
 _FALLBACK_HTTP_STATUSES = frozenset({404, 405})
 _AUTH_HTTP_STATUSES = frozenset({401, 403})
@@ -26,6 +28,11 @@ class MCPTransportError(Exception):
         self.phase = phase
         self.transport = transport
         self.cause = cause
+        self.authorization_denied = any(
+            isinstance(exc, httpx.HTTPStatusError)
+            and exc.response.status_code in _AUTH_HTTP_STATUSES
+            for exc in _walk_exceptions(cause)
+        )
 
 
 def _walk_exceptions(error: BaseException) -> Iterator[BaseException]:
@@ -116,20 +123,34 @@ async def initialized_mcp_session(
             nonlocal response_status
             response_status = response.status_code
 
+        def create_client(
+            headers: dict[str, str] | None = None,
+            timeout: httpx.Timeout | None = None,
+            auth: httpx.Auth | None = None,
+        ) -> httpx.AsyncClient:
+            policy = OutboundPolicy.from_environment(registered=permits("mcp", url))
+            return httpx.AsyncClient(
+                headers=headers,
+                auth=auth,
+                timeout=timeout,
+                follow_redirects=False,
+                trust_env=False,
+                transport=BoundMcpTransport(url, policy),
+                event_hooks={"response": [capture_response]},
+            )
+
         try:
             async with AsyncExitStack() as stack:
                 if candidate is MCPTransport.STREAMABLE_HTTP:
-                    http_client = httpx.AsyncClient(
-                        follow_redirects=False,
-                        timeout=httpx.Timeout(30.0, read=300.0),
-                        event_hooks={"response": [capture_response]},
-                    )
+                    http_client = create_client(timeout=httpx.Timeout(30.0, read=300.0))
                     await stack.enter_async_context(http_client)
                     streams = await stack.enter_async_context(
                         streamable_http_client(url, http_client=http_client)
                     )
                 else:
-                    streams = await stack.enter_async_context(sse_client(url=url))
+                    streams = await stack.enter_async_context(
+                        sse_client(url=url, httpx_client_factory=create_client)
+                    )
 
                 read, write = streams[:2]
                 phase = "session creation"

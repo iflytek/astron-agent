@@ -129,3 +129,43 @@ async def test_llm_uses_fresh_authorized_config_only_in_client(
     assert "apiKey" not in node.model_dump()
     assert "current-key" not in repr(node)
     assert "current-key" not in repr(pool)
+
+
+@pytest.mark.asyncio
+async def test_anonymous_broker_model_reaches_agent_completion(
+    broker: dict[str, Any],
+) -> None:
+    from unittest.mock import MagicMock
+
+    broker.update(authMode="none", apiKey="")
+    with mock_broker(httpx.Response(200, json={"code": 0, "data": broker})):
+        config = await resolve_model_config("group", "42")
+    node = SparkLLMNode(
+        node_id="spark-llm::1",
+        node_type="spark-llm",
+        alias_name="Model",
+        input_identifier=[],
+        output_identifier=[],
+        appId="app",
+        domain="stale",
+        modelId=42,
+        apiKey="untrusted-key",
+        url="http://stale",
+        source="google",
+    )
+    pool = VariablePool(protocol=[])
+    pool.system_params.set(ParamKey.ModelFlowId, "group")
+    with patch(
+        "workflow.engine.nodes.base_node.resolve_model_config",
+        new_callable=AsyncMock,
+        return_value=config,
+    ):
+        client = await node._get_runtime_chat_ai(pool)
+    body = client._request_body([], [], {}, 30, "group", MagicMock())
+    assert body["model_config"] == {
+        "provider": "openai",
+        "domain": "chat",
+        "api": "http://model/v1",
+        "api_key": "",
+        "auth_mode": "none",
+    }

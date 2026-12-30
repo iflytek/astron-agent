@@ -55,7 +55,7 @@ class OpenAIChatAI(ChatAI):
         :return: Validated API URL
         :raises CustomException: If the URL is empty or invalid
         """
-        model_url = self.model_url.rsplit("/", 2)[0]
+        model_url = self.model_url.rstrip("/").removesuffix("/chat/completions")
         if not model_url:
             raise CustomException(
                 err_code=CodeEnum.OPEN_AI_REQUEST_ERROR,
@@ -112,12 +112,20 @@ class OpenAIChatAI(ChatAI):
         :raises CustomException: If request times out or fails
         """
         # Initialize OpenAI async client
+        import httpx
+        from common.utils.model_auth import AnonymousModelAuth
         from openai import AsyncOpenAI  # type: ignore
 
-        aclient = AsyncOpenAI(
-            api_key=self.api_key,
-            base_url=url,
-        )
+        if self.auth_mode == "none":
+            aclient = AsyncOpenAI(
+                api_key="unused",
+                base_url=url,
+                http_client=httpx.AsyncClient(
+                    auth=AnonymousModelAuth(), trust_env=False
+                ),
+            )
+        else:
+            aclient = AsyncOpenAI(api_key=self.api_key, base_url=url)
         stream = None
         try:
             # Create streaming chat completion

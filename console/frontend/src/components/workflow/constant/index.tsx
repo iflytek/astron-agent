@@ -1,3 +1,4 @@
+import { GenerationDetail } from '@/components/workflow/nodes/generation';
 import React from 'react';
 import { StartDetail } from '@/components/workflow/nodes/start';
 import { EndDetail } from '@/components/workflow/nodes/end';
@@ -37,6 +38,8 @@ export const nodeTypeComponentMap: Record<
   'node-start': StartDetail,
   'iteration-node-start': StartDetail,
   'loop-node-start': StartDetail,
+  'image-generation': GenerationDetail,
+  'speech-generation': GenerationDetail,
   'spark-llm': LargeModelDetail,
   'ifly-code': CodeDetail,
   'knowledge-base': KnowledgeDetail,

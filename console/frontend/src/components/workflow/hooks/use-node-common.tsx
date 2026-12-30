@@ -1,6 +1,12 @@
+import { workflowNodeIconSource } from '../nodes/node-icon-source';
 import { syncIteratorEndInputs } from '../utils/iterator-outputs';
 import type { CheckboxProps } from 'antd';
 import React, { useCallback, useMemo, useState } from 'react';
+import {
+  newNodeInput,
+  type MediaInputKind,
+  selectedWorkflowModel,
+} from '../nodes/model-ports';
 import type { WorkflowNode, WorkflowNodeData } from '../types/domain';
 import { cloneDeep } from 'lodash';
 import { useMemoizedFn } from 'ahooks';
@@ -28,7 +34,6 @@ import { isJSON } from '@/utils';
 import { originOutputTypeList } from '@/components/workflow/constant';
 import { useTranslation } from 'react-i18next';
 import {
-  AgentNodeOneClickUpdate,
   ToolNodeOneClickUpdate,
   FlowNodeOneClickUpdate,
   RpaNodeOneClickUpdate,
@@ -214,21 +219,8 @@ const useNodeInfo = ({
   }, [data?.nodeParam]);
 
   const nodeIcon = useMemo(() => {
-    let nodeFinallyType = '';
-    if (['iteration-node-start', 'loop-node-start'].includes(nodeType)) {
-      nodeFinallyType = 'node-start';
-    } else if (
-      ['iteration-node-end', 'loop-node-end', 'loop-exit'].includes(nodeType)
-    ) {
-      nodeFinallyType = 'node-end';
-    } else {
-      nodeFinallyType = nodeType;
-    }
-    const currentNode = nodeList
-      ?.flatMap(item => item?.nodes)
-      ?.find(item => item?.idType === nodeFinallyType);
-    return currentNode?.data?.icon;
-  }, [nodeList, nodeType]);
+    return workflowNodeIconSource(nodeType, data.icon);
+  }, [nodeType, data.icon]);
 
   const nodeDesciption = useMemo(() => {
     //工具节点需要特判一下，使用工具本身的描述
@@ -773,7 +765,6 @@ const useNodeModels = ({
   id,
   data,
 }: Required<NodeCommonProps>): UseNodeModelsReturn => {
-  const agentModels = useFlowsManager(state => state.agentModels);
   const sparkLlmModels = useFlowsManager(state => state.sparkLlmModels);
   const questionAnswerModels = useFlowsManager(
     state => state.questionAnswerModels
@@ -784,10 +775,9 @@ const useNodeModels = ({
   const extractorParameterModels = useFlowsManager(
     state => state.extractorParameterModels
   );
+  const knowledgeProModels = useFlowsManager(state => state.knowledgeProModels);
   const models = useMemo(() => {
-    if (id?.startsWith('agent')) {
-      return agentModels;
-    }
+    if (id?.startsWith('knowledge-pro-base')) return knowledgeProModels;
     if (id?.startsWith('spark-llm')) {
       return sparkLlmModels;
     }
@@ -801,10 +791,18 @@ const useNodeModels = ({
       return extractorParameterModels;
     }
     return [];
-  }, [id, agentModels, sparkLlmModels, questionAnswerModels]);
-  const model = useMemo(() => {
-    return models?.find(item => item?.llmId === data?.nodeParam?.llmId);
-  }, [data?.nodeParam?.llmId, models]);
+  }, [
+    id,
+    sparkLlmModels,
+    questionAnswerModels,
+    decisionMakingModels,
+    extractorParameterModels,
+    knowledgeProModels,
+  ]);
+  const model = useMemo(
+    () => selectedWorkflowModel(models, data?.nodeParam?.modelId),
+    [models, data?.nodeParam?.modelId]
+  );
   const isThinkModel = useMemo(() => {
     return model?.isThink === true || data?.nodeParam?.isThink === true;
   }, [model?.isThink, data?.nodeParam?.isThink]);
@@ -1157,20 +1155,10 @@ const useNodeInputRender = ({
       canPublishSetNot,
     ]
   );
-  const handleAddInputLine = useMemoizedFn(() => {
+  const handleAddInputLine = useMemoizedFn((kind?: MediaInputKind) => {
     takeSnapshot();
     setNode(id, old => {
-      old.data.inputs.push({
-        id: uuid(),
-        name: '',
-        schema: {
-          type: 'string',
-          value: {
-            type: 'ref',
-            content: {},
-          },
-        },
-      });
+      old.data.inputs.push(newNodeInput(old.data.inputs, kind));
       return {
         ...cloneDeep(old),
       };
@@ -1268,9 +1256,7 @@ export const useNodeCommon = ({
 
   const renderTypeOneClickUpdate = (): React.ReactElement | null => {
     const { nodeType } = useNodeInfo({ id, data });
-    if (nodeType === 'agent') {
-      return <AgentNodeOneClickUpdate id={id} data={data} />;
-    } else if (nodeType === 'plugin') {
+    if (nodeType === 'plugin') {
       return <ToolNodeOneClickUpdate id={id} data={data} />;
     } else if (nodeType === 'flow') {
       return <FlowNodeOneClickUpdate id={id} data={data} />;

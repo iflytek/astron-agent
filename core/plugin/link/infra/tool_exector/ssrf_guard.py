@@ -9,6 +9,7 @@ from typing import Callable, Sequence, Tuple, Union
 from urllib.parse import SplitResult, urlsplit
 
 import aiohttp
+import httpx
 from plugin.link.consts import const
 from yarl import URL
 
@@ -56,8 +57,10 @@ class OutboundPolicy:
     blocked_domains: Tuple[str, ...]
     allowed_private_endpoints: Tuple[Endpoint, ...]
 
+    business_networks: Tuple[IpNetwork, ...] = ()
+
     @classmethod
-    def from_environment(cls) -> "OutboundPolicy":
+    def from_environment(cls, *, registered: bool = False) -> "OutboundPolicy":
         """Load and strictly parse the current outbound security configuration."""
         blocked_networks = _parse_networks(
             os.getenv(const.SEGMENT_BLACK_LIST_KEY, ""),
@@ -79,6 +82,7 @@ class OutboundPolicy:
             allowed_literal_networks,
             blocked_domains,
             allowed_private_endpoints,
+            _business_networks() if registered else (),
         )
 
     def validate_url(self, url: str) -> SplitResult:
@@ -123,7 +127,7 @@ class OutboundPolicy:
             return
         if _is_never_connect_address(address):
             raise OutboundPolicyError("Outbound address is unsafe")
-        if allow_private_endpoint:
+        if allow_private_endpoint or _matches_any(address, self.business_networks):
             return
         if not _canonical_address(address).is_global:
             raise OutboundPolicyError("Outbound address is not globally routable")
@@ -194,14 +198,7 @@ def validate_resolved_destination(
     url: str,
     policy: Union[OutboundPolicy, None] = None,
 ) -> SplitResult:
-    """Validate a URL and every current DNS result before an outbound connect.
-
-    Residual: this checks the answers from this lookup only. httpx (MCP
-    transport) resolves again on connect, so a short-TTL rebind can pass
-    here and then reach a private address. The HTTP executor binds the
-    check to the connected sockaddr via create_socket_factory. MCP cannot
-    inject that factory yet.
-    """
+    """Validate a URL and all current DNS answers before attempting discovery."""
     if policy is None:
         policy = OutboundPolicy.from_environment()
     parsed = policy.validate_url(url)
@@ -228,7 +225,9 @@ async def validate_resolved_destination_async(
     MCP requests on the same worker.
     """
     if policy is None:
-        policy = OutboundPolicy.from_environment()
+        from plugin.link.infra.tool_exector.resource_access import permits
+
+        policy = OutboundPolicy.from_environment(registered=permits("mcp", url))
     parsed = policy.validate_url(url)
     hostname = _normalize_hostname(parsed.hostname or "")
     if _parse_ip(hostname) is not None:
@@ -241,6 +240,49 @@ async def validate_resolved_destination_async(
     except socket.gaierror as exc:
         raise OutboundPolicyError("Outbound hostname could not be resolved") from exc
     return _check_resolved_addresses(parsed, policy, results)
+
+
+class BoundMcpTransport(httpx.AsyncHTTPTransport):
+    """Connect only to a checked address, retaining the configured TLS name and Host."""
+
+    def __init__(self, endpoint: str, policy: OutboundPolicy) -> None:
+        super().__init__(trust_env=False)
+        self.endpoint = endpoint
+        self.policy = policy
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        ensure_same_origin(self.endpoint, url)
+        parsed = self.policy.validate_url(url)
+        hostname = _normalize_hostname(parsed.hostname or "")
+        if _parse_ip(hostname) is not None:
+            return await super().handle_async_request(request)
+        try:
+            results = await asyncio.get_running_loop().getaddrinfo(
+                hostname,
+                request.url.port or (443 if parsed.scheme == "https" else 80),
+                type=socket.SOCK_STREAM,
+            )
+        except socket.gaierror as exc:
+            raise OutboundPolicyError(
+                "Outbound hostname could not be resolved"
+            ) from exc
+        _check_resolved_addresses(parsed, self.policy, results)
+        # Retrying another address is safe only on a connection failure before a write.
+        for index, result in enumerate(results):
+            pinned = httpx.Request(
+                request.method,
+                request.url.copy_with(host=result[4][0]),
+                headers=request.headers,
+                stream=request.stream,
+                extensions={**request.extensions, "sni_hostname": hostname},
+            )
+            try:
+                return await super().handle_async_request(pinned)
+            except httpx.ConnectError:
+                if index + 1 == len(results):
+                    raise
+        raise OutboundPolicyError("Outbound hostname could not be resolved")
 
 
 def _origin(url: str) -> Tuple[str, str, int]:
@@ -303,6 +345,28 @@ def _parse_networks(raw_value: str, setting_name: str) -> Tuple[IpNetwork, ...]:
         except ValueError as exc:
             raise OutboundPolicyError(f"Invalid {setting_name} entry") from exc
     return tuple(networks)
+
+
+def _business_networks() -> Tuple[IpNetwork, ...]:
+    # This is the deployment's isolated business LAN, excluding platform services.
+    networks = _parse_networks(
+        os.getenv("TOOL_BUSINESS_NETWORKS", ""), "TOOL_BUSINESS_NETWORKS"
+    )
+    private = tuple(
+        ipaddress.ip_network(net)
+        for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+    )
+    for network in networks:
+        if not any(
+            network.version == lan.version
+            and network.prefixlen >= lan.prefixlen
+            and network.network_address in lan
+            for lan in private
+        ):
+            raise OutboundPolicyError(
+                "TOOL_BUSINESS_NETWORKS must contain private business subnets"
+            )
+    return networks
 
 
 def _parse_domains(raw_value: str) -> Tuple[str, ...]:

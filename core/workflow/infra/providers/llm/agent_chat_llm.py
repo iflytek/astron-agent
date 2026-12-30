@@ -1,28 +1,45 @@
 """Workflow transport for the Agent service's single-completion API."""
 
 import asyncio
+import base64
 import copy
 import json
 import math
 import os
+import re
 from contextlib import aclosing
 from typing import Any, AsyncGenerator, Literal
 from urllib.parse import urlsplit
 
+import aiohttp
 import httpx
 from common.otlp.trace.langfuse import (
     AGENT_TRACE_AUDIENCE,
     inject_trusted_langfuse_context,
 )
 from httpx_sse import aconnect_sse
+from yarl import URL
 
+from workflow.engine.entities.file import File
 from workflow.engine.nodes.entities.llm_response import LLMResponse
 from workflow.exception.e import CustomException
 from workflow.exception.errors.err_code import CodeEnum
 from workflow.extensions.otlp.log_trace.node_log import NodeLog
 from workflow.extensions.otlp.trace.span import Span
+from workflow.infra import console_runtime
 from workflow.infra.providers.llm.chat_ai import ChatAI
 from workflow.utils.credentials import credential_from_env_or_file
+
+_UPLOAD_MEDIA_MIME = {
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "png": "image/png",
+    "wav": "audio/wav",
+    "mp3": "audio/mpeg",
+    "mp4": "video/mp4",
+}
+_UPLOAD_MEDIA_LIMIT = 19 * 1024 * 1024
+_HTTP_URL = re.compile(r"https?://[a-zA-Z0-9.:[\]_-]+/[a-zA-Z0-9._~:/?&=+%#@-]*")
 
 
 def _request_error(message: str) -> CustomException:
@@ -43,13 +60,39 @@ def _http_endpoint(value: str) -> str:
     return value.rstrip("/")
 
 
+def _hide_uploaded_links(text: str) -> str:
+    def replace(match: re.Match[str]) -> str:
+        matched = match.group()
+        url = matched.rstrip(".")
+        if File.is_console_input_url(url):
+            return "[uploaded file]" + matched[len(url) :]
+        return matched
+
+    return _HTTP_URL.sub(replace, text)
+
+
+def _prepare_message(message: dict[str, Any]) -> None:
+    content_type = message.pop("content_type", "text")
+    content = message["content"]
+    if content_type in {"image", "audio", "video"}:
+        message["content"] = [{"type": content_type, "url": content}]
+    elif isinstance(content, str):
+        message["content"] = _hide_uploaded_links(content)
+    elif isinstance(content, list):
+        for block in content:
+            if (
+                isinstance(block, dict)
+                and block.get("type") == "text"
+                and isinstance(block.get("text"), str)
+            ):
+                block["text"] = _hide_uploaded_links(block["text"])
+
+
 def _completion_messages(messages: list, media: list) -> list[dict[str, Any]]:
     """Preserve message order and translate Workflow media to standard blocks."""
     result = copy.deepcopy(messages)
     for message in result:
-        content_type = message.pop("content_type", "text")
-        if content_type in {"image", "audio", "video"}:
-            message["content"] = [{"type": content_type, "url": message["content"]}]
+        _prepare_message(message)
     if media:
         user = next((msg for msg in reversed(result) if msg["role"] == "user"), None)
         if user is None:
@@ -58,13 +101,89 @@ def _completion_messages(messages: list, media: list) -> list[dict[str, Any]]:
         if isinstance(content, str):
             content = [{"type": "text", "text": content}]
         for item in media:
-            if item.get("type") not in {"image", "audio", "video"} or not item.get(
-                "url"
-            ):
+            if item.get("type") not in {"image", "audio", "video"}:
                 raise _request_error("Invalid multimodal input")
-            content.append({"type": item["type"], "url": item["url"]})
+            if "base64" in item:
+                content.append(item)
+            elif item.get("url"):
+                content.append({"type": item["type"], "url": item["url"]})
+            else:
+                raise _request_error("Invalid multimodal input")
         user["content"] = content
     return result
+
+
+def media_references(
+    value: Any, kind: str, context: Any, *, private_only: bool = False
+) -> list[dict]:
+    """Normalize single and multiple typed file inputs in their original order."""
+    if value in (None, ""):
+        return []
+    files = []
+    for item in value if isinstance(value, list) else [value]:
+        if isinstance(item, dict) and item.get("artifactId"):
+            identity = console_runtime.validate_context(context)
+            files.append(
+                {
+                    "type": kind,
+                    "artifactId": item["artifactId"],
+                    "runId": identity["run_id"],
+                    "rootId": identity["root_id"],
+                }
+            )
+            continue
+        url = (item.get("url") or item.get("link")) if isinstance(item, dict) else item
+        if (
+            not isinstance(url, str)
+            or not url
+            or (private_only and not File.is_console_input_url(url))
+        ):
+            raise _request_error("工作流媒体输入缺少有效的文件引用")
+        files.append({"type": kind, "url": url})
+    return files
+
+
+def inline_size(block: dict, remaining: int) -> int:
+    encoded = block.get("base64")
+    if (
+        not isinstance(encoded, str)
+        or not encoded
+        or len(encoded) > 4 * ((remaining + 2) // 3)
+    ):
+        raise _request_error(
+            "Workflow media exceed the model request limit or are empty"
+        )
+    try:
+        size = len(base64.b64decode(encoded, validate=True))
+    except ValueError:
+        raise _request_error("Invalid workflow media encoding") from None
+    if size > remaining:
+        raise _request_error("Workflow media exceed the model request limit")
+    return size
+
+
+async def read_uploaded_media(
+    client: aiohttp.ClientSession, url: str, remaining: int
+) -> bytearray:
+    data = bytearray()
+    try:
+        async with client.get(
+            URL(url, encoded=True), allow_redirects=False
+        ) as response:
+            if response.status != 200:
+                raise _request_error("Unable to read the uploaded workflow media")
+            async for chunk in response.content.iter_chunked(65536):
+                remaining -= len(chunk)
+                if remaining < 0:
+                    raise _request_error(
+                        "Uploaded media exceed the model request limit"
+                    )
+                data.extend(chunk)
+    except (aiohttp.ClientError, TimeoutError):
+        raise _request_error("Unable to read the uploaded workflow media") from None
+    if not data:
+        raise _request_error("Uploaded workflow media is empty")
+    return data
 
 
 class AgentChatAI(ChatAI):
@@ -139,6 +258,7 @@ class AgentChatAI(ChatAI):
                 "domain": self.model_name,
                 "api": _http_endpoint(self.model_url),
                 "api_key": self.api_key,
+                **({"auth_mode": "none"} if self.auth_mode == "none" else {}),
             },
             "messages": _completion_messages(messages, media),
             "parameters": effective,
@@ -160,6 +280,76 @@ class AgentChatAI(ChatAI):
             timeout=httpx.Timeout(timeout, connect=min(30, timeout)),
             follow_redirects=False,
         )
+
+    @staticmethod
+    def _upload_client(timeout: float) -> aiohttp.ClientSession:
+        return aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=min(timeout, 10)),
+            trust_env=False,
+        )
+
+    @staticmethod
+    def _upload_mime_type(provider: str, url: str, kind: str) -> str:
+        extension = urlsplit(url).path.rsplit(".", 1)[-1]
+        mime_type = _UPLOAD_MEDIA_MIME.get(extension, "")
+        if (
+            not mime_type
+            or kind != mime_type.split("/", 1)[0]
+            or (provider == "anthropic" and kind != "image")
+            or (provider == "openai" and kind == "video")
+        ):
+            raise _request_error(
+                "Uploaded media format is unsupported by the model protocol"
+            )
+        if provider == "openai" and extension == "mp3":
+            # Chat Completions requires format=mp3. LangChain uses the MIME subtype.
+            return "audio/mp3"
+        return mime_type
+
+    @classmethod
+    async def inline_uploaded_media(
+        cls, media: list, timeout: float, provider: str
+    ) -> list:
+        if not media:
+            return []
+
+        result = []
+        remaining = _UPLOAD_MEDIA_LIMIT
+        async with cls._upload_client(timeout) as client:
+            for item in media:
+                if "artifactId" in item:
+                    response = await console_runtime.request(
+                        "generated-content",
+                        {
+                            "runId": item["runId"],
+                            "rootId": item["rootId"],
+                            "artifactId": item["artifactId"],
+                            "maxBytes": remaining,
+                        },
+                    )
+                    if response.get("type") != item["type"]:
+                        raise _request_error("生成文件与节点输入类型不匹配")
+                    item = response
+                if "base64" in item:
+                    remaining -= inline_size(item, remaining)
+                    result.append(item)
+                    continue
+                url = item.get("url", "")
+                if not File.is_console_input_url(url):
+                    result.append(item)
+                    continue
+                kind = item.get("type", "")
+                mime_type = cls._upload_mime_type(provider, url, kind)
+                data = await read_uploaded_media(client, url, remaining)
+                remaining -= len(data)
+                result.append(
+                    {
+                        "type": kind,
+                        "base64": base64.b64encode(data).decode("ascii"),
+                        "mime_type": mime_type,
+                    }
+                )
+        return result
 
     async def _events(
         self,
@@ -227,9 +417,6 @@ class AgentChatAI(ChatAI):
             )
         url = await self.assemble_url(span)
         headers = self._headers()
-        body = self._request_body(
-            user_message, multimodal_inputs, extra_params, budget, flow_id, span
-        )
         if event_log_node_trace:
             event_log_node_trace.append_config_data(
                 {
@@ -241,6 +428,12 @@ class AgentChatAI(ChatAI):
             )
         try:
             async with asyncio.timeout(budget + 5):
+                media = await self.inline_uploaded_media(
+                    multimodal_inputs, budget, self.provider
+                )
+                body = self._request_body(
+                    user_message, media, extra_params, budget, flow_id, span
+                )
                 async with aclosing(
                     self._events(url, headers, body, budget + 5)
                 ) as stream:

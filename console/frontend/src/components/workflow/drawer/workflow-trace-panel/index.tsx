@@ -1,3 +1,4 @@
+import { WorkflowMedia } from '@/components/workflow/workflow-media';
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppstoreOutlined,
@@ -977,20 +978,24 @@ function WorkflowTracePanel(): React.ReactElement {
             <div className={styles.ioGrid}>
               <div className={styles.ioCard}>
                 <div className={styles.sectionTitle}>输入</div>
-                <pre className={styles.ioContent}>
-                  {stringifyData(selectedNode?.input)}
-                </pre>
+                <WorkflowMedia value={selectedNode?.input}>
+                  <pre className={styles.ioContent}>
+                    {stringifyData(selectedNode?.input)}
+                  </pre>
+                </WorkflowMedia>
               </div>
               <div className={styles.ioCard}>
                 <div className={styles.sectionTitle}>输出</div>
-                <pre className={styles.ioContent}>
-                  {stringifyData(
-                    buildOutputDisplayData(
-                      selectedNode?.output,
-                      selectedNode?.rawStatus
-                    )
-                  )}
-                </pre>
+                <WorkflowMedia value={selectedNode?.output}>
+                  <pre className={styles.ioContent}>
+                    {stringifyData(
+                      buildOutputDisplayData(
+                        selectedNode?.output,
+                        selectedNode?.rawStatus
+                      )
+                    )}
+                  </pre>
+                </WorkflowMedia>
               </div>
             </div>
           </div>

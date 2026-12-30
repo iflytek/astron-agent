@@ -1044,6 +1044,7 @@ class BaseLLMNode(BaseNode):
     domain: str = Field(...)
     appId: str = Field(...)
     modelId: str | int = Field(default="")
+    authMode: Literal["api_key", "none"] = Field(default="api_key", exclude=True)
     apiKey: str = Field(default="", exclude=True, repr=False)
     apiSecret: str = Field(default="", exclude=True, repr=False)
 
@@ -1082,6 +1083,7 @@ class BaseLLMNode(BaseNode):
             temperature=self.temperature if hasattr(self, "temperature") else None,
             app_id=self.appId,
             api_key=self.apiKey,
+            auth_mode=self.authMode,
             api_secret=self.apiSecret,
             max_tokens=self.maxTokens if hasattr(self, "maxTokens") else None,
             top_k=self.topK if hasattr(self, "topK") else None,
@@ -1098,6 +1100,7 @@ class BaseLLMNode(BaseNode):
         runtime_node = self.model_copy(
             update={
                 "apiKey": config["apiKey"],
+                "authMode": config.get("authMode", "api_key"),
                 "apiSecret": "",
                 "source": config["provider"],
                 "url": config["api"],

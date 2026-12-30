@@ -17,6 +17,7 @@ from common.otlp.trace.langfuse import (
 from common.otlp.trace.trace import Trace
 from langchain_core.messages import AIMessageChunk, BaseMessageChunk
 from loguru import logger
+from openai import BadRequestError
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 
@@ -25,6 +26,26 @@ from agent.domain.models.providers import ModelHandle, create_provider_model
 from agent.service.anthropic_completion import anthropic_completion
 
 _END = object()
+
+
+def unsupported_input(exc: Exception) -> str | None:
+    """Distinguish explicit modality refusal from authentication, invalid bytes or availability."""
+    if not isinstance(exc, BadRequestError) or not isinstance(exc.body, dict):
+        return None
+    for kind in ("image", "audio"):
+        if exc.code in {f"unsupported_{kind}_input", f"{kind}_input_not_supported"}:
+            return kind
+        message = str(exc.body.get("message", "")).lower()
+        if any(
+            phrase in message
+            for phrase in (
+                f"model does not support {kind}",
+                f"model doesn't support {kind}",
+                f"{kind} input is not supported by this model",
+            )
+        ):
+            return kind
+    return None
 
 
 def _finish_reason(chunk: AIMessageChunk) -> str | None:
@@ -110,13 +131,16 @@ class LLMCompletion:
             )
             return
         handle: ModelHandle | None = None
-        client = httpx.AsyncClient(timeout=self.inputs.timeout)
+        client = httpx.AsyncClient(
+            timeout=self.inputs.timeout, trust_env=config.auth_mode != "none"
+        )
         try:
             handle = await create_provider_model(
                 model_name=config.domain,
                 base_url=config.api,
                 provider=config.provider,
                 api_key=config.api_key,
+                auth_mode=config.auth_mode,
                 http_client=client,
                 parameters=self.inputs.parameters.model_dump(exclude_none=True),
                 timeout=self.inputs.timeout,
@@ -163,7 +187,10 @@ class LLMCompletion:
                     if finish_reason:
                         raise ValueError("Content received after model completion")
                     has_content = has_content or bool(delta.get("content"))
-                    if config.capture_input_output:
+                    if (
+                        config.capture_input_output
+                        and self.inputs.meta_data.caller != "workflow-authoring"
+                    ):
                         text = delta.get("content", "")
                         remaining = max(
                             0, config.max_attribute_length - captured_length
@@ -205,9 +232,19 @@ class LLMCompletion:
 
     async def _produce(self, queue: asyncio.Queue[object]) -> None:
         config = self.inputs.model_config_inputs
+        trace_messages = [message.model_dump() for message in self.inputs.messages]
+        for message in trace_messages:
+            if isinstance(message["content"], list):
+                for block in message["content"]:
+                    if block.get("type") in {"image", "audio", "video"}:
+                        block.pop("base64", None)
         attributes = langfuse_observation_attributes(
             "generation",
-            input_value=[message.model_dump() for message in self.inputs.messages],
+            input_value=(
+                None
+                if self.inputs.meta_data.caller == "workflow-authoring"
+                else trace_messages
+            ),
             model=config.domain,
             model_parameters=self.inputs.parameters.model_dump(exclude_none=True),
             metadata={
@@ -247,11 +284,15 @@ class LLMCompletion:
                     config.provider,
                     type(exc).__name__,
                 )
+                unsupported = unsupported_input(exc)
                 await queue.put(
                     "data: "
                     + json.dumps(
                         {
                             "code": 1,
+                            **(
+                                {"unsupportedInput": unsupported} if unsupported else {}
+                            ),
                             "message": "Model completion failed",
                             "id": self.request_id,
                         }
