@@ -10,10 +10,7 @@ concurrency:
 
 jobs:
   claude-review:
-    if: >-
-      !github.event.pull_request.draft &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      contains(fromJSON('["MEMBER","OWNER","COLLABORATOR"]'), github.event.pull_request.author_association)
+    if: github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -21,13 +18,35 @@ jobs:
       pull-requests: write
 
     steps:
+      # Re-check the current PR with the repository token before giving the reviewer a key.
+      - name: Check review eligibility
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" > "$RUNNER_TEMP/pr.json"
+          if jq -e --arg sha "$HEAD_SHA" '
+            .state == "open" and .draft == false and .head.sha == $sha and
+            .head.repo.id == .base.repo.id and
+            (.author_association == "MEMBER" or .author_association == "OWNER" or .author_association == "COLLABORATOR")
+          ' "$RUNNER_TEMP/pr.json" > /dev/null; then
+            echo "eligible=true" >> "$GITHUB_OUTPUT"
+          else
+            jq '{state, draft, author_association, head: .head.sha}' "$RUNNER_TEMP/pr.json"
+            echo "Review skipped for a stale or ineligible PR."
+          fi
+
       # Read changes via gh pr diff. Keep PR-provided scripts and settings out of the workspace.
       - uses: actions/checkout@v4
+        if: steps.gate.outputs.eligible == 'true'
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
 
       - name: Run Claude Review
+        if: steps.gate.outputs.eligible == 'true'
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
         env:
           ANTHROPIC_BASE_URL: https://subus.imds.ai/
