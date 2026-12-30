@@ -319,10 +319,34 @@ class TestMySQLAdapter:
         result = self.adapter.set_search_path_sql("my_schema")
         assert "USE" in result
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("prefix", ["prod", "test"])
+    async def test_uuid_database_name_is_quoted_throughout_lifecycle(
+        self, prefix: str
+    ) -> None:
+        """Console UUIDs survive database creation, selection, and deletion."""
+        uid = "5917d9bd-884c-458e-a168-814ba1832024"
+        name = f"{prefix}_{uid}_7542930819278811136"
+        quoted = f"`{name}`"
+        assert self.adapter.safe_create_schema_sql(name).text.startswith(
+            f"CREATE DATABASE IF NOT EXISTS {quoted} "
+        )
+        assert self.adapter.set_search_path_sql(name) == f"USE {quoted}"
+        assert (
+            self.adapter.safe_drop_schema_sql(name).text
+            == f"DROP DATABASE IF EXISTS {quoted}"
+        )
+
+        session = AsyncMock()
+        session._current_schema = name
+        await self.adapter.restore_search_path(session)
+        session.execute.assert_awaited_once()
+        assert session.execute.await_args.args[0].text == f"USE {quoted}"
+
     def test_set_search_path_sql_rejects_invalid_identifier(self) -> None:
         """set_search_path_sql rejects identifiers containing unsafe characters."""
         with pytest.raises(ValueError):
-            self.adapter.set_search_path_sql("my-schema")
+            self.adapter.set_search_path_sql("my`schema")
 
     def test_set_search_path_sql_rejects_non_ascii_identifier(self) -> None:
         """set_search_path_sql rejects non-ASCII identifiers."""
