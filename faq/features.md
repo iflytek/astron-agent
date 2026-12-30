@@ -246,7 +246,13 @@ Console 与工作流使用各自的数据库（`astron_console` 和 `workflow`�
 
 ## Agent 怎么调用 RPA？
 
-RPA 使用外部平台既有 API Key 接入资源管理和工作流执行。外部 RPA 独立部署与登录，Astron Agent 不提供联合登录，也不修改外部 RPA 源码、镜像和部署。
+Astron Agent 通过 API Key 调用独立部署的 Astron RPA。已有 RPA 平台时可以直接复用。
+
+1. 在 Astron RPA 平台配置机器人和执行任务的桌面客户端，先在平台上跑通一次任务。
+2. 在 Astron Agent 的资源管理中添加 RPA 资源，填写平台提供的 API Key 和任务信息。两个平台分别登录。
+3. 在工作流中选择该资源并调试。若任务未启动，先核对服务地址和权限，再到 RPA 平台查看任务是否已分配给在线客户端。
+
+部署说明见[外部 RPA 集成](../docs/zh/DEPLOYMENT_GUIDE_WITH_AUTH_RPA.md)。
 
 ## Agent 有几种接入 RAG（知识库）的方式？
 
