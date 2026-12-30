@@ -1,3 +1,25 @@
+import type {
+  NodeComponentProps,
+  ChangeInputParameter,
+} from '@/components/workflow/nodes/types';
+import { inputReference } from '@/components/workflow/nodes/types';
+import type {
+  WorkflowInput,
+  WorkflowNode,
+  WorkflowReference,
+} from '@/components/workflow/types/domain';
+type MemoryInputContext = NodeComponentProps & {
+  item: WorkflowInput;
+  currentNodes: WorkflowNode[];
+  references: WorkflowReference[];
+  handleChangeParam: ChangeInputParameter;
+  updateVariableMemoryNodeRef: () => void;
+};
+type MemoryInputPropsFor<Key extends keyof MemoryInputContext> = Pick<
+  MemoryInputContext,
+  Key
+>;
+
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -6,6 +28,7 @@ import {
   FlowCascader,
 } from '@/components/workflow/ui';
 import useFlowsManager from '@/components/workflow/store/use-flows-manager';
+import { ValidationField } from '@/components/workflow/nodes/components/validation-indicator';
 import { useNodeCommon } from '@/components/workflow/hooks/use-node-common';
 import { useVariableMemoryHandlers } from '@/components/workflow/hooks/use-variable-memory-handlers';
 
@@ -17,7 +40,9 @@ const NameInput = ({
   item,
   handleChangeParam,
   updateVariableMemoryNodeRef,
-}): React.ReactElement => {
+}: MemoryInputPropsFor<
+  'id' | 'item' | 'handleChangeParam' | 'updateVariableMemoryNodeRef'
+>): React.ReactElement => {
   const currentStore = useFlowsManager(state => state.getCurrentStore());
   const delayCheckNode = currentStore(state => state.delayCheckNode);
 
@@ -37,7 +62,10 @@ const NameInput = ({
   );
 };
 
-const TypeSelect = ({ item, handleChangeParam }): React.ReactElement => {
+const TypeSelect = ({
+  item,
+  handleChangeParam,
+}: MemoryInputPropsFor<'item' | 'handleChangeParam'>): React.ReactElement => {
   const { t } = useTranslation();
 
   return (
@@ -51,8 +79,10 @@ const TypeSelect = ({ item, handleChangeParam }): React.ReactElement => {
         handleChangeParam(
           item?.id,
           (data, value) => {
-            data.schema.value.type = value;
-            data.schema.value.content = value === 'literal' ? '' : {};
+            data.schema.value =
+              value === 'literal'
+                ? { ...data.schema.value, type: 'literal', content: '' }
+                : { ...data.schema.value, type: 'ref', content: {} };
           },
           value
         )
@@ -66,10 +96,17 @@ const LiteralInput = ({
   item,
   handleChangeParam,
   updateVariableMemoryNodeRef,
-}): React.ReactElement => (
+}: MemoryInputPropsFor<
+  'id' | 'item' | 'handleChangeParam' | 'updateVariableMemoryNodeRef'
+>): React.ReactElement => (
   <FlowNodeInput
     nodeId={id}
-    value={item?.schema?.value?.content}
+    value={
+      item.schema.value.type === 'literal' &&
+      typeof item.schema.value.content === 'string'
+        ? item.schema.value.content
+        : ''
+    }
     onChange={value =>
       handleChangeParam(
         item?.id,
@@ -87,18 +124,22 @@ const RefInput = ({
   references,
   handleChangeParam,
   updateVariableMemoryNodeRef,
-}): React.ReactElement => {
+}: MemoryInputPropsFor<
+  | 'id'
+  | 'item'
+  | 'references'
+  | 'handleChangeParam'
+  | 'updateVariableMemoryNodeRef'
+>): React.ReactElement => {
   const currentStore = useFlowsManager(state => state.getCurrentStore());
   const checkNode = currentStore(state => state.checkNode);
+  const reference = inputReference(item);
 
   return (
     <FlowCascader
       value={
-        item?.schema?.value?.content?.nodeId
-          ? [
-              item?.schema?.value?.content?.nodeId,
-              item?.schema?.value?.content?.name,
-            ]
+        reference?.nodeId && reference.name
+          ? [reference.nodeId, reference.name]
           : []
       }
       options={references}
@@ -107,7 +148,7 @@ const RefInput = ({
           item?.id,
           (data, value) => {
             data.schema.value.content = value.content;
-            data.schema.type = value.type;
+            data.schema.type = value.type ?? data.schema.type;
             data.fileType = value.fileType;
           },
           {
@@ -135,7 +176,13 @@ const ValueInput = ({
   references,
   handleChangeParam,
   updateVariableMemoryNodeRef,
-}): React.ReactElement => {
+}: MemoryInputPropsFor<
+  | 'id'
+  | 'item'
+  | 'references'
+  | 'handleChangeParam'
+  | 'updateVariableMemoryNodeRef'
+>): React.ReactElement => {
   if (item?.schema?.value?.type === 'literal') {
     return (
       <LiteralInput
@@ -163,7 +210,9 @@ export const InputItem = ({
   currentNodes,
   id,
   data,
-}): React.ReactElement => {
+}: MemoryInputPropsFor<
+  'item' | 'currentNodes' | 'id' | 'data'
+>): React.ReactElement => {
   const { references, inputs } = useNodeCommon({ id, data });
   const {
     handleChangeParam,
@@ -176,12 +225,14 @@ export const InputItem = ({
       <div className="flex items-center gap-3 overflow-hidden">
         {/* 名称输入 */}
         <div className="flex flex-col w-1/4 flex-shrink-0">
-          <NameInput
-            id={id}
-            item={item}
-            handleChangeParam={handleChangeParam}
-            updateVariableMemoryNodeRef={updateVariableMemoryNodeRef}
-          />
+          <ValidationField error={item?.nameErrMsg}>
+            <NameInput
+              id={id}
+              item={item}
+              handleChangeParam={handleChangeParam}
+              updateVariableMemoryNodeRef={updateVariableMemoryNodeRef}
+            />
+          </ValidationField>
         </div>
 
         {/* 类型选择 */}
@@ -191,13 +242,18 @@ export const InputItem = ({
 
         {/* 值输入 */}
         <div className="flex flex-col flex-1 overflow-hidden">
-          <ValueInput
-            id={id}
-            item={item}
-            references={references}
-            handleChangeParam={handleChangeParam}
-            updateVariableMemoryNodeRef={updateVariableMemoryNodeRef}
-          />
+          <ValidationField
+            error={item?.schema?.value?.contentErrMsg}
+            hasArrow={item?.schema?.value?.type !== 'literal'}
+          >
+            <ValueInput
+              id={id}
+              item={item}
+              references={references}
+              handleChangeParam={handleChangeParam}
+              updateVariableMemoryNodeRef={updateVariableMemoryNodeRef}
+            />
+          </ValidationField>
         </div>
 
         {/* 删除按钮 */}
@@ -210,20 +266,15 @@ export const InputItem = ({
           />
         )}
       </div>
-
-      {/* 错误信息 */}
-      <div className="flex items-center gap-3 text-xs text-[#F74E43]">
-        <div className="flex flex-col w-1/4">{item?.nameErrMsg}</div>
-        <div className="flex flex-col w-1/4"></div>
-        <div className="flex flex-col flex-1">
-          {item?.schema?.value?.contentErrMsg}
-        </div>
-      </div>
     </div>
   );
 };
 
-function index({ id, data, currentNodes }): React.ReactElement {
+function index({
+  id,
+  data,
+  currentNodes,
+}: MemoryInputPropsFor<'id' | 'data' | 'currentNodes'>): React.ReactElement {
   const { inputs, handleAddInputLine } = useNodeCommon({
     id,
     data,

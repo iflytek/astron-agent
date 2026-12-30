@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { fetchEventSource } from '@microsoft/fetch-event-source';
 import { isJSON } from '@/utils';
 import { Button, Spin, Input } from 'antd';
-import { getFixedUrl, getAuthorization } from '@/components/workflow/utils';
+import { getFixedUrl, getCsrfToken } from '@/components/workflow/utils';
 
 import reTry from '@/assets/imgs/knowledge/bnt_zhishi_restart.png';
 
@@ -13,6 +13,11 @@ function OpeningRemarksModal({
   setConversationStarter,
   currentRobot,
   isFlow = false,
+}: {
+  setOpeningRemarksModal: (open: boolean) => void;
+  setConversationStarter: (text: string) => void;
+  currentRobot: { id?: string | number };
+  isFlow?: boolean;
 }): React.ReactElement {
   const controllerRef = useRef<AbortController | null>(null);
   const textQueue = useRef<string[]>([]);
@@ -41,7 +46,7 @@ function OpeningRemarksModal({
       headers: {
         'Content-Type': 'application/json',
         Accept: 'text/event-stream',
-        Authorization: getAuthorization(),
+        'X-CSRFToken': getCsrfToken(),
       },
       signal: controllerRef.current.signal,
       body: JSON.stringify({
@@ -107,7 +112,9 @@ function OpeningRemarksModal({
       textQueue.current = [];
     }
 
-    return (): void => clearInterval(timer);
+    return (): void => {
+      if (timer) clearInterval(timer);
+    };
   }, [optimizationOpeningRemarks, isReciving]);
 
   function handleOk(): void {

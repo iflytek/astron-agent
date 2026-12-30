@@ -1,5 +1,17 @@
 # 故障排查 FAQ
 
+## 工作流运行异常时，怎样对照代码节点、Trace 和服务日志？
+
+在画布打开「运行追踪」，从同一次执行的 Trace 日志中找到首个异常节点，核对输入、输出和执行时间。代码节点遇到多行文本时，先用包含换行和引号的固定样例调试，直接读取输入变量，避免把文本拼进 Python 源码。再检查下游节点绑定的输出字段名和类型。
+
+若运行已经结束但页面缺少记录，在 `docker/astronAgent` 目录按相同时间段排查：
+
+```bash
+docker compose logs --since 15m nginx console-hub core-workflow
+```
+
+先看网关是否收到请求，再核对 Console 执行记录和 Workflow 节点日志。Kafka 执行日志默认关闭。仅在启用了 Kafka 且出现 `MSG_SIZE_TOO_LARGE` 时，才需要进一步核对消息大小限制和上报内容。对外反馈时请提供版本、时间和脱敏的节点错误。
+
 ## 数据库报错 "PostgreSQL node request error", "SQLSyntaxErrorException" 或 SQL 语法错误？
 
 1. 检查 SQL: 确认生成的 SQL 语句是否合法，字段是否匹配。
@@ -9,16 +21,14 @@ compose up -d atlas  或手动执行 SQL 补全字段。
 的 SQL 错误，手动在数据库执行缺少的字段添加操作。
 4. 字段名限制: 数据库节点的表字段名只能使用字母和下划线；传入的需是完整合法的 SQL 语句。若 SQL 由大模型生成，常因语句不合法（如表单/表处理模式下生成了不完整语句）而报错（如 err code 25030），可在提示词中加强约束或检查生成结果。
 
-## 数据库迁移失败 "Validate failed: Migrations have failed validation"？
+## Console 数据库迁移失败？
 
-这是 Flyway 版本控制冲突。
-- 测试环境: docker compose down -v  清空数据重置。
-- 生产环境: 手动修复 flyway_schema_history  表。
+检查 Console 日志、数据库连接和迁移错误，确认镜像与当前分支一致。已有数据库使用 Django 迁移接管业务表；保留原 UID、配置、凭据和数据卷，不重放旧初始化 SQL。不要通过清空数据解决迁移冲突。详见 [Python Console](../console/backend/README.md)。
 
 ## 接口报错 "auth name: Authorization, auth value: None"？
 
 1. Token 丢失: 请求头未携带有效的 Authorization Token。
-2. 配置错误: 检查 Casdoor Client ID/Secret 是否与 .env  一致。
+2. 区分调用路径：Console 浏览器登录使用同源会话 Cookie 和 CSRF，不使用 Bearer Token；第三方/服务接口按其各自鉴权契约配置。
 
 ## 调用第三方工具报错 SSL 错误？
 
@@ -89,27 +99,3 @@ RUN pip install json5
 ```
 
 然后修改 `docker-compose.yaml` 使用该镜像，并重新构建：`docker compose up -d --build`。
-
-## 代码节点偶发报错 `SyntaxError: unterminated string literal`，或下游代码节点拿不到入参？
-
-**现象：** 同一个工作流有时运行正常、有时失败；在调试面板里看到代码节点报 `SyntaxError: unterminated string literal`，或上游大模型节点输出正常、下游代码节点入参却为空。
-
-**原因：** 当代码节点的字符串入参里含有换行（最常见的是大模型输出的 JSON 字符串带换行），旧版工作流服务把参数传给 Pyodide 执行器时，换行转义会被改写，生成的代码因此出现语法错误。模型输出是否带换行并不固定，所以表现为"偶发"。
-
-**解决方法：**
-
-1. 该问题已在 [#1671](https://github.com/iflytek/astron-agent/pull/1671)（合入 `main`：[#1672](https://github.com/iflytek/astron-agent/pull/1672)）修复。修复晚于 `v1.1.2` 合并，请重新拉取 `core-workflow` 服务的 `latest` 镜像（`ghcr.io/iflytek/astron-agent/core-workflow:latest`）并重建容器，或升级到包含该修复的后续版本。
-2. 升级前的临时规避：在大模型节点的提示词里要求输出**不换行**的 JSON。
-
-## 多轮对话跑完了，但最后一轮（或长回复）的 Trace 日志不见了？
-
-**现象：** 调试或多轮问询时，流程已正常结束，但 Trace 里缺少最后一轮的记录；workflow 日志中出现：
-
-```text
-Failed to produce message: KafkaError{code=MSG_SIZE_TOO_LARGE,...}
-```
-
-**原因：** 长回复（尤其是流式输出）产生的 Trace 负载超过 Kafka 消息大小上限，整条 Trace 上报失败。只调大 Broker 端的 `message.max.bytes` 并不能解决，生产者端同样有消息大小限制。
-
-**解决方法：** 该问题已在 [#1673](https://github.com/iflytek/astron-agent/pull/1673)（合入 `main`：[#1675](https://github.com/iflytek/astron-agent/pull/1675)）修复：流式响应不再逐帧写入 Trace，超长字符串先转存对象存储再上报。修复晚于 `v1.1.2` 合并，请重新拉取 `core-workflow` 服务的 `latest` 镜像（`ghcr.io/iflytek/astron-agent/core-workflow:latest`）并重建容器，或升级到包含该修复的后续版本。若升级后仍出现，请参考[功能与使用 FAQ](features.md)中的「workflow 服务的日志在哪里看？」收集日志后提交 issue。
-

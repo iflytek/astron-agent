@@ -11,7 +11,7 @@ from workflow.engine.entities.chains import Chains
 from workflow.engine.entities.node_entities import NodeType
 from workflow.engine.entities.node_running_status import NodeRunningStatus
 from workflow.engine.entities.private_config import PrivateConfig
-from workflow.engine.entities.variable_pool import VariablePool
+from workflow.engine.entities.variable_pool import ParamKey, VariablePool
 from workflow.engine.nodes.base_node import BaseNode
 from workflow.engine.nodes.entities.node_run_result import (
     NodeRunResult,
@@ -234,7 +234,13 @@ class IterationNode(BaseNode):
         temp_variable_pool = copy.deepcopy(variable_pool)
         canonical_keys = set(self.output_identifier)
 
-        for batch_data in batch_datas:
+        for index, batch_data in enumerate(batch_datas):
+            parent = variable_pool.system_params.get(
+                ParamKey.GenerationBranch, default="root"
+            )
+            temp_variable_pool.system_params.set(
+                ParamKey.GenerationBranch, f"{parent}/{index}"
+            )
             try:
                 res = await self._process_single_batch(
                     batch_data,
@@ -527,6 +533,12 @@ class IterationNode(BaseNode):
             iteration_one_engine.engine_ctx.qa_node_lock or asyncio.Lock()
         )
         child_engine.engine_ctx.variable_pool = copy.deepcopy(variable_pool)
+        parent = variable_pool.system_params.get(
+            ParamKey.GenerationBranch, default="root"
+        )
+        child_engine.engine_ctx.variable_pool.system_params.set(
+            ParamKey.GenerationBranch, f"{parent}/{iteration_index}"
+        )
         self._annotate_iteration_child_logs(
             child_engine=child_engine,
             iteration_index=iteration_index,

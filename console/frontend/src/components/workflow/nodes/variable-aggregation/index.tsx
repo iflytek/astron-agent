@@ -11,6 +11,7 @@ import {
 } from '@/components/workflow/ui';
 import useFlowsManager from '@/components/workflow/store/use-flows-manager';
 import { useNodeCommon } from '@/components/workflow/hooks/use-node-common';
+import { ValidationField } from '@/components/workflow/nodes/components/validation-indicator';
 import { NodeCommonProps } from '@/components/workflow/types/hooks';
 import {
   createVariableAggregationInput,
@@ -53,12 +54,14 @@ function FallbackInput({
     return (
       <FlowSelect
         disabled={disabled}
-        value={fallbackValue}
+        value={
+          typeof fallbackValue === 'boolean' ? String(fallbackValue) : undefined
+        }
         options={[
-          { label: 'true', value: true },
-          { label: 'false', value: false },
+          { label: 'true', value: 'true' },
+          { label: 'false', value: 'false' },
         ]}
-        onChange={(value: any) => updateFallbackValue(value)}
+        onChange={(value: string) => updateFallbackValue(value === 'true')}
       />
     );
   }
@@ -315,11 +318,16 @@ export const VariableAggregationDetail = memo(
                     </h4>
                   </div>
                   <div className="flex items-start gap-3">
-                    <Input
-                      disabled={canvasesDisabled}
-                      value={output?.name}
-                      onChange={event => updateOutputName(event.target.value)}
-                    />
+                    <ValidationField
+                      error={String(output?.nameErrMsg || '')}
+                      className="flex-1 min-w-0"
+                    >
+                      <Input
+                        disabled={canvasesDisabled}
+                        value={output?.name}
+                        onChange={event => updateOutputName(event.target.value)}
+                      />
+                    </ValidationField>
                     <div className="w-1/3">
                       <FlowSelect
                         disabled={canvasesDisabled}
@@ -328,9 +336,6 @@ export const VariableAggregationDetail = memo(
                         onChange={updateOutputType}
                       />
                     </div>
-                  </div>
-                  <div className="text-xs text-[#F74E43]">
-                    {String(output?.nameErrMsg || '')}
                   </div>
                 </div>
               }
@@ -373,13 +378,20 @@ export const VariableAggregationDetail = memo(
                             )}
                           </div>
                           <div className="flex-[2]">
-                            <FlowCascader
-                              value={cascaderValue}
-                              options={compatibleReferences}
-                              handleTreeSelect={(node: any) =>
-                                updateCandidateReference(input.id, node)
-                              }
-                            />
+                            <ValidationField
+                              error={String(
+                                input?.schema?.value?.contentErrMsg || ''
+                              )}
+                              hasArrow
+                            >
+                              <FlowCascader
+                                value={cascaderValue}
+                                options={compatibleReferences}
+                                handleTreeSelect={(node: any) =>
+                                  updateCandidateReference(input.id, node)
+                                }
+                              />
+                            </ValidationField>
                           </div>
                           <div className="w-[120px] flex items-center justify-end gap-1">
                             <Button
@@ -424,9 +436,6 @@ export const VariableAggregationDetail = memo(
                             />
                           </div>
                         </div>
-                        <div className="text-xs text-[#F74E43]">
-                          {String(input?.schema?.value?.contentErrMsg || '')}
-                        </div>
                       </div>
                     );
                   })}
@@ -461,17 +470,16 @@ export const VariableAggregationDetail = memo(
                     {t('workflow.nodes.variableAggregationNode.enableFallback')}
                   </Checkbox>
                   {nodeParam?.fallbackEnabled && (
-                    <>
+                    <ValidationField
+                      error={String(nodeParam?.fallbackValueErrMsg || '')}
+                    >
                       <FallbackInput
                         outputType={outputType}
                         fallbackValue={nodeParam?.fallbackValue}
                         updateFallbackValue={updateFallbackValue}
                         disabled={canvasesDisabled}
                       />
-                      <div className="text-xs text-[#F74E43]">
-                        {String(nodeParam?.fallbackValueErrMsg || '')}
-                      </div>
-                    </>
+                    </ValidationField>
                   )}
                 </div>
               }

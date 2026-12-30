@@ -22,6 +22,7 @@ from pydantic import ConfigDict
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
+from agent.api.schemas.llm_message import trace_message
 from agent.api.schemas.workflow_agent_inputs import CustomCompletionInputs
 from agent.api.v1.base_api import CompletionBase
 from agent.infra.workflow_internal_auth import require_workflow_internal_api_key
@@ -37,7 +38,9 @@ _STREAM_END = object()
 
 
 def _serialize_workflow_agent_inputs(inputs: CustomCompletionInputs) -> str:
-    return serialize_langfuse_value(inputs.model_dump(by_alias=True)) or "{}"
+    data = inputs.model_dump(by_alias=True)
+    data["messages"] = [trace_message(msg) for msg in data["messages"]]
+    return serialize_langfuse_value(data) or "{}"
 
 
 def _chunk_content(response: str) -> str:
@@ -154,7 +157,7 @@ class CustomChatCompletion(CompletionBase):
                 }
             )
             sp.add_info_events(
-                {"workflow-agent-inputs": _serialize_workflow_agent_inputs(self.inputs)}
+                {"agent-id": self.bot_id, "caller": self.inputs.meta_data.caller}
             )
             node_trace = await self.build_node_trace(bot_id=self.bot_id, span=sp)
             meter = await self.build_meter(sp)
@@ -264,7 +267,7 @@ async def custom_chat_completions(
         inputs=completion_inputs,
         log_caller=completion_inputs.meta_data.caller,
         span=span,
-        bot_id="",
+        bot_id=completion_inputs.meta_data.agent_id,
         uid=completion_inputs.uid,
         question=completion_inputs.get_last_message_content(),
     )
