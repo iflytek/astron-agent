@@ -22,7 +22,7 @@ RUN npm run build-prod
 #############################################
 # 2) Runtime：按目标平台各自封装 Nginx 镜像
 #############################################
-FROM nginx:1.15-alpine
+FROM nginx:1.30.7-alpine
 
 # 接收来自 GitHub Actions 的构建参数（可用于打标）
 ARG VERSION
@@ -56,11 +56,6 @@ http { \
     index index.html; \
     root /var/www; \
     access_log off; \
-    location = /runtime-config.js { \
-      expires -1; \
-      add_header Cache-Control \"no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0\"; \
-      add_header Pragma \"no-cache\"; \
-    } \
     location / { \
       try_files \$uri \$uri/ /index.html; \
       expires -1; \

@@ -51,6 +51,11 @@ class ErrCode(Enum):
     MCP_SERVER_CALL_TOOL_ERR = (30707, "MCP client tool call failed")
     MCP_SERVER_URL_EMPTY_ERR = (30708, "MCP server URL is empty")
     MCP_SERVER_LOCAL_URL_ERR = (30709, "MCP server is loopback address")
+    MCP_SERVER_DNS_ERR = (30711, "MCP hostname could not be resolved")
+    MCP_SERVER_AUTH_ERR = (30712, "MCP service denied authentication")
+    HTTP_SERVER_DNS_ERR = (30404, "Tool hostname could not be resolved")
+    HTTP_SERVER_AUTH_ERR = (30405, "Tool service denied authentication")
+    HTTP_SERVER_CONNECT_ERR = (30406, "Could not connect to the tool service")
     MCP_SERVER_BLACKLIST_URL_ERR = (30710, "MCP server URL is blacklisted")
 
     @property
