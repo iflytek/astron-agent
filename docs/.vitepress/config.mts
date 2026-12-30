@@ -40,6 +40,7 @@ export default defineConfig({
               { text: "Project Overview", link: "/README" },
               { text: "Quick Start", link: "/guide/quick-start" },
               { text: "Integrate Into Your App", link: "/guide/integration" },
+              { text: "Optional: Screwtape.ai Example", link: "/guide/screwtape-example" },
               { text: "FAQ", link: "/faq" }
             ]
           },
@@ -130,6 +131,7 @@ export default defineConfig({
               { text: "项目概览", link: "/zh/README" },
               { text: "快速开始", link: "/zh/guide/quick-start" },
               { text: "集成到现有项目", link: "/zh/guide/integration" },
+              { text: "可选：Screwtape.ai 示例", link: "/zh/guide/screwtape-example" },
               { text: "FAQ", link: "/zh/faq" }
             ]
           },
