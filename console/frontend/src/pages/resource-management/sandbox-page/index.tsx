@@ -4,6 +4,7 @@ import {
   Button,
   Card,
   Form,
+  Input,
   InputNumber,
   message,
   Modal,
@@ -31,6 +32,13 @@ import SavedCredentialInput from '@/components/saved-credential-input';
 import useSpaceStore from '@/store/space-store';
 import type { SkillSandboxConfig } from '@/types/sandbox';
 import type { RuleObject } from 'rc-field-form/es/interface';
+import {
+  apiKeyForDomain,
+  currentTestResult,
+  needsFreshKey,
+  isValidE2BDomain,
+  type ProbeResult,
+} from './connection';
 import styles from './index.module.scss';
 
 const DEFAULT_CONFIG: SkillSandboxConfig = {
@@ -38,6 +46,7 @@ const DEFAULT_CONFIG: SkillSandboxConfig = {
   enabled: false,
   apiKey: '',
   apiKeyMasked: false,
+  domain: '',
   timeoutSeconds: 300,
   allowInternetAccess: false,
 };
@@ -86,6 +95,8 @@ interface ConfigModalProps {
   form: FormInstance<SkillSandboxConfig>;
   provider: ConfigurableProvider;
   localAvailable: boolean;
+  defaultDomain?: string;
+  apiKeyRequired: boolean;
   open: boolean;
   loading: boolean;
   saving: boolean;
@@ -94,6 +105,7 @@ interface ConfigModalProps {
   lastTestMessage?: string;
   actionError?: string;
   statusTag: React.ReactNode;
+  onValuesChange: (changed: Partial<SkillSandboxConfig>) => void;
   onCancel: () => void;
   onSave: () => Promise<void>;
   onTest: () => Promise<void>;
@@ -151,6 +163,8 @@ function SandboxConfigModal({
   form,
   provider,
   localAvailable,
+  defaultDomain,
+  apiKeyRequired,
   open,
   loading,
   saving,
@@ -159,6 +173,7 @@ function SandboxConfigModal({
   lastTestMessage,
   actionError,
   statusTag,
+  onValuesChange,
   onCancel,
   onSave,
   onTest,
@@ -205,6 +220,7 @@ function SandboxConfigModal({
         form={form}
         layout="vertical"
         initialValues={DEFAULT_CONFIG}
+        onValuesChange={onValuesChange}
         disabled={loading || saving || testing}
       >
         <Alert
@@ -250,29 +266,64 @@ function SandboxConfigModal({
           </Form.Item>
         </div>
         {!local && (
-          <Form.Item
-            label="API Key"
-            name="apiKey"
-            rules={[
-              ({ getFieldValue }): RuleObject => ({
-                validator(_, value): Promise<void> {
-                  if (!getFieldValue('enabled') || value) {
-                    return Promise.resolve();
-                  }
-                  return Promise.reject(
-                    new Error('启用脚本沙箱后需要填写 E2B API Key')
-                  );
+          <>
+            <Form.Item
+              label="API Key"
+              name="apiKey"
+              extra={
+                apiKeyRequired
+                  ? 'E2B 接入地址已更改，请重新输入该地址的 API Key'
+                  : undefined
+              }
+              rules={[
+                ({ getFieldValue }): RuleObject => ({
+                  validator(_, value): Promise<void> {
+                    if (!getFieldValue('enabled') || value) {
+                      return Promise.resolve();
+                    }
+                    return Promise.reject(
+                      new Error('启用脚本沙箱后需要填写 E2B API Key')
+                    );
+                  },
+                }),
+              ]}
+            >
+              <SavedCredentialInput
+                placeholder="输入 E2B API Key"
+                disabled={!open || loading || saving || testing}
+                maskedValue="********"
+                loadSaved={open ? revealSandboxCredential : undefined}
+              />
+            </Form.Item>
+            <Form.Item
+              label="E2B Domain"
+              name="domain"
+              rules={[
+                {
+                  validator(_, value: string | undefined): Promise<void> {
+                    if (!value || isValidE2BDomain(value)) {
+                      return Promise.resolve();
+                    }
+                    return Promise.reject(
+                      new Error(
+                        '域名格式无效，请仅填写主机名（例如 e2b.example.com）'
+                      )
+                    );
+                  },
                 },
-              }),
-            ]}
-          >
-            <SavedCredentialInput
-              placeholder="输入 E2B API Key"
-              disabled={!open || loading || saving || testing}
-              maskedValue="********"
-              loadSaved={open ? revealSandboxCredential : undefined}
-            />
-          </Form.Item>
+              ]}
+            >
+              <Input
+                allowClear
+                maxLength={253}
+                placeholder={
+                  defaultDomain
+                    ? '留空默认使用 ' + defaultDomain
+                    : '留空默认使用 e2b.app'
+                }
+              />
+            </Form.Item>
+          </>
         )}
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -334,11 +385,11 @@ function SandboxConfiguration(): React.ReactElement {
   const pendingAction = useRef(false);
   const [testing, setTesting] = useState(false);
   const [editing, setEditing] = useState<ConfigurableProvider | null>(null);
-  const [probeResult, setProbeResult] = useState<SkillSandboxConfig | null>(
-    null
-  );
+  const [probeResult, setProbeResult] = useState<ProbeResult | null>(null);
   const [loadedConfig, setLoadedConfig] =
     useState<SkillSandboxConfig>(DEFAULT_CONFIG);
+  const domain = Form.useWatch('domain', form);
+  const apiKey = Form.useWatch('apiKey', form) ?? '';
 
   const loadConfig = useCallback(async () => {
     setLoading(true);
@@ -371,6 +422,7 @@ function SandboxConfiguration(): React.ReactElement {
       provider === 'e2b' &&
       Boolean(loadedConfig.apiKeyMasked) &&
       values.apiKey === loadedConfig.apiKey,
+    domain: provider === 'e2b' ? (values.domain ?? '').trim() : '',
     allowInternetAccess:
       provider === 'e2b' && Boolean(values.allowInternetAccess),
   });
@@ -379,6 +431,7 @@ function SandboxConfiguration(): React.ReactElement {
     if (!loaded || loading) return;
     form.setFieldsValue({
       ...loadedConfig,
+      apiKey: apiKeyForDomain(loadedConfig, loadedConfig),
       ...(provider === 'e2b' && {
         allowInternetAccess:
           loadedConfig.e2bAllowInternetAccess ??
@@ -392,6 +445,15 @@ function SandboxConfiguration(): React.ReactElement {
     setActionError('');
     setProbeResult(null);
     setEditing(provider);
+  };
+
+  const handleValuesChange = (changed: Partial<SkillSandboxConfig>): void => {
+    if (!('domain' in changed) && !('apiKey' in changed)) return;
+    setActionError('');
+    if ('domain' in changed) {
+      const values = form.getFieldsValue();
+      form.setFieldsValue({ apiKey: apiKeyForDomain(values, loadedConfig) });
+    }
   };
 
   const handleSave = async (): Promise<void> => {
@@ -430,7 +492,7 @@ function SandboxConfiguration(): React.ReactElement {
       const data = await testSkillSandboxConfig(
         normalizeSubmitConfig(values, editing)
       );
-      setProbeResult(data);
+      setProbeResult({ connection: values, result: data });
       if (data.lastTestStatus === 'success') {
         message.success(data.lastTestMessage || '脚本沙箱配置可用');
       } else {
@@ -446,15 +508,24 @@ function SandboxConfiguration(): React.ReactElement {
     }
   };
 
-  const activeStatus = loadedConfig.enabled ? (
+  const staleKey =
+    loadedConfig.provider === 'e2b' &&
+    needsFreshKey(loadedConfig.domain, loadedConfig);
+  const activeStatus = !loadedConfig.enabled ? (
+    <Tag>未启用</Tag>
+  ) : staleKey ? (
+    <Tag color="warning">需重新输入 API Key</Tag>
+  ) : (
     <Tag color="success" icon={<CheckCircleOutlined />}>
       已启用
     </Tag>
-  ) : (
-    <Tag>未启用</Tag>
   );
-  const modalResult =
-    probeResult ?? (editing === loadedConfig.provider ? loadedConfig : null);
+  const modalResult = currentTestResult(
+    editing,
+    { domain, apiKey },
+    loadedConfig,
+    probeResult
+  );
 
   return (
     <div className={styles.page}>
@@ -526,6 +597,8 @@ function SandboxConfiguration(): React.ReactElement {
         form={form}
         provider={editing ?? 'e2b'}
         localAvailable={Boolean(loadedConfig.localAvailable)}
+        defaultDomain={loadedConfig.defaultDomain}
+        apiKeyRequired={!apiKey && needsFreshKey(domain, loadedConfig)}
         open={editing !== null}
         loading={loading}
         saving={saving}
@@ -536,6 +609,7 @@ function SandboxConfiguration(): React.ReactElement {
         statusTag={
           editing === loadedConfig.provider ? activeStatus : <Tag>未选择</Tag>
         }
+        onValuesChange={handleValuesChange}
         onCancel={() => setEditing(null)}
         onSave={handleSave}
         onTest={handleTest}

@@ -189,7 +189,13 @@ def resource_files(request, resource, kind, scope, *, download=False, write_perm
                 else {"entries": [], "truncated": False}
             )
         current = enabled_sandbox(scope)
-        if not current or current.provider != "e2b" or current.api_key != config.api_key:
+        if (
+            not current
+            or current.provider != "e2b"
+            or current.api_key != config.api_key
+            or current.domain != config.domain
+            or current.api_key_domain != config.api_key_domain
+        ):
             return inactive_listing(current.provider if current else None)
         if download:
             return download_response(contents, path)

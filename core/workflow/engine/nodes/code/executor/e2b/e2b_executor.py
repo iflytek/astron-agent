@@ -5,6 +5,7 @@ import json
 import mimetypes
 import os
 import posixpath
+import re
 import shlex
 import uuid
 from pathlib import Path
@@ -45,6 +46,8 @@ RUNTIME_CREDENTIAL_TOKEN_FILE_ENV = "SKILL_SANDBOX_RUNTIME_CREDENTIAL_TOKEN_FILE
 RUNTIME_CREDENTIAL_HEADER = "X-Skill-Sandbox-Runtime-Credential-Token"
 MIN_RUNTIME_CREDENTIAL_TOKEN_LENGTH = 32
 RUNTIME_CONFIG_PATH = "/skill-sandbox/internal-runtime-config"
+E2B_SDK_DOMAIN = "e2b.app"
+_DOMAIN_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 SANDBOX_RUNTIME_CONFIG_ERROR = "Sandbox runtime configuration is unavailable"
 SANDBOX_INITIALIZATION_ERROR = "Sandbox initialization failed"
 RUNTIME_CONFIG_REQUEST_TIMEOUT_SECONDS = 10
@@ -282,13 +285,53 @@ async def _fetch_runtime_policy(
         raise RuntimeError(SANDBOX_RUNTIME_CONFIG_ERROR) from None
 
 
+def _is_valid_e2b_domain(candidate: str) -> bool:
+    if len(candidate) > 253 or "://" in candidate:
+        return False
+    if candidate.endswith(":"):  # urlsplit reports an empty port as no port
+        return False
+    if any(ch.isspace() or ord(ch) < 32 or ch in "/?#@\\[]" for ch in candidate):
+        return False
+    try:
+        parsed = urlsplit(f"https://{candidate}")
+        port = parsed.port
+    except ValueError:
+        return False
+    host = parsed.hostname or ""
+    labels = host.split(".")
+    return (
+        parsed.netloc == candidate
+        and not (parsed.path or parsed.query or parsed.fragment)
+        and parsed.username is None
+        and parsed.password is None
+        and (port is None or 1 <= port <= 65535)
+        and bool(host)
+        and len(host) <= 253
+        and not all(label.isdigit() for label in labels)
+        and all(_DOMAIN_LABEL_RE.match(label) for label in labels)
+    )
+
+
+def _normalize_e2b_domain(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError
+    candidate = value.strip().lower()
+    if not candidate:
+        return None
+    if not _is_valid_e2b_domain(candidate):
+        raise ValueError
+    return candidate
+
+
 async def _fetch_e2b_runtime_config(
     sandbox_config: dict[str, Any],
-) -> tuple[str, int, bool]:
+) -> tuple[str, int, bool, str]:
     return _e2b_policy(await _fetch_runtime_policy(sandbox_config))
 
 
-def _e2b_policy(data: dict[str, Any]) -> tuple[str, int, bool]:
+def _e2b_policy(data: dict[str, Any]) -> tuple[str, int, bool, str]:
     try:
         provider = data.get("provider")
         api_key = data.get("apiKey")
@@ -306,7 +349,10 @@ def _e2b_policy(data: dict[str, Any]) -> tuple[str, int, bool]:
             raise ValueError
         if not isinstance(allow_internet_access, bool):
             raise ValueError
-        return api_key.strip(), timeout_seconds, allow_internet_access
+        # Console decides which endpoint the key is for. A Console that names none
+        # only has keys for the official one; this process's E2B_DOMAIN must not apply.
+        domain = _normalize_e2b_domain(data.get("domain")) or E2B_SDK_DOMAIN
+        return api_key.strip(), timeout_seconds, allow_internet_access, domain
     except Exception:
         raise RuntimeError(SANDBOX_RUNTIME_CONFIG_ERROR) from None
 
@@ -496,7 +542,7 @@ async def _create_e2b_sandbox(
     from e2b import AsyncSandbox
 
     try:
-        api_key, execution_timeout, allow_internet_access = (
+        api_key, execution_timeout, allow_internet_access, domain = (
             _e2b_policy(policy)
             if policy is not None
             else await _fetch_e2b_runtime_config(sandbox_config)
@@ -506,17 +552,19 @@ async def _create_e2b_sandbox(
             err_code=CodeEnum.CODE_EXECUTION_ERROR,
             err_msg=SANDBOX_RUNTIME_CONFIG_ERROR,
         ) from None
+    create_kwargs: dict[str, Any] = {
+        "api_key": api_key,
+        "domain": domain,
+        "timeout": execution_timeout,
+        "allow_internet_access": allow_internet_access,
+        "metadata": {
+            "workflow_id": str(sandbox_config.get("workflow_id") or ""),
+            "node_id": str(sandbox_config.get("node_id") or ""),
+            **(policy.get("workspaceMetadata", {}) if policy else {}),
+        },
+    }
     try:
-        sandbox = await AsyncSandbox.create(
-            api_key=api_key,
-            timeout=execution_timeout,
-            allow_internet_access=allow_internet_access,
-            metadata={
-                "workflow_id": str(sandbox_config.get("workflow_id") or ""),
-                "node_id": str(sandbox_config.get("node_id") or ""),
-                **(policy.get("workspaceMetadata", {}) if policy else {}),
-            },
-        )
+        sandbox = await AsyncSandbox.create(**create_kwargs)
     except Exception:
         raise CustomException(
             err_code=CodeEnum.CODE_EXECUTION_ERROR,
@@ -524,6 +572,7 @@ async def _create_e2b_sandbox(
         ) from None
     finally:
         api_key = ""
+        create_kwargs.pop("api_key", None)
     return sandbox, execution_timeout
 
 

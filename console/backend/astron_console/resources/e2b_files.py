@@ -49,6 +49,12 @@ def workspace_metadata(resource, kind):
     return {METADATA_KEY: identity}
 
 
+def _e2b_options(config, timeout=REQUEST_TIMEOUT):
+    from .sandbox import e2b_connection
+
+    return {**e2b_connection(config), "request_timeout": timeout}
+
+
 def list_files(resource, kind, config, after):
     metadata = workspace_metadata(resource, kind)
     salt = CURSOR_SALT + metadata[METADATA_KEY]
@@ -60,7 +66,7 @@ def list_files(resource, kind, config, after):
     truncated = False
     partial = False
     deadline = monotonic() + LIST_BUDGET
-    options = {"api_key": config.api_key, "request_timeout": REQUEST_TIMEOUT}
+    options = _e2b_options(config)
     try:
         paginator = Sandbox.list(
             SandboxQuery(metadata=metadata, state=[SandboxState.RUNNING]),
@@ -97,8 +103,7 @@ def list_files(resource, kind, config, after):
                 try:
                     sandbox = Sandbox.connect(
                         sandbox_id,
-                        api_key=config.api_key,
-                        request_timeout=min(REQUEST_TIMEOUT, remaining),
+                        **_e2b_options(config, min(REQUEST_TIMEOUT, remaining)),
                     )
                     remaining = deadline - monotonic()
                     if remaining <= 0:
@@ -199,7 +204,7 @@ def download_file(resource, kind, config, path, file_ref):
         raise Http404 from None
     if signed_path != path:
         raise Http404
-    options = {"api_key": config.api_key, "request_timeout": REQUEST_TIMEOUT}
+    options = _e2b_options(config)
     try:
         info = Sandbox.get_info(sandbox_id, **options)
         if not owns_sandbox(info, metadata):

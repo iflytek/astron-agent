@@ -6,6 +6,7 @@ import asyncio
 import json
 import shlex
 import uuid
+from typing import Any
 
 from deepagents.backends import StateBackend
 from deepagents.backends.protocol import (
@@ -82,21 +83,23 @@ class E2BAgentSandbox(StateBackend, SandboxBackendProtocol):
         metadata = {}
         if self._config.console:
             policy = await _fetch_runtime_policy(self._config)
-            api_key, timeout, allow_internet = e2b_runtime_config(policy)
+            api_key, timeout, allow_internet, domain = e2b_runtime_config(policy)
             metadata = policy.get("workspaceMetadata", {})
         else:
-            api_key, timeout, allow_internet = await _fetch_e2b_runtime_config(
+            api_key, timeout, allow_internet, domain = await _fetch_e2b_runtime_config(
                 self._config
             )
+        create_kwargs: dict[str, Any] = {
+            "api_key": api_key,
+            "domain": domain,
+            # Keep the workspace across model decisions. The configured
+            # timeout still bounds each command. Browsable instances expire in E2B.
+            "timeout": MAX_SANDBOX_TIMEOUT_SECONDS,
+            "allow_internet_access": allow_internet,
+            "metadata": metadata or None,
+        }
         try:
-            sandbox = await AsyncSandbox.create(
-                api_key=api_key,
-                # Keep the workspace across model decisions. The configured
-                # timeout still bounds each command. Browsable instances expire in E2B.
-                timeout=MAX_SANDBOX_TIMEOUT_SECONDS,
-                allow_internet_access=allow_internet,
-                metadata=metadata or None,
-            )
+            sandbox = await AsyncSandbox.create(**create_kwargs)
             self._sandbox = sandbox
             self._timeout = timeout
             if self._files:

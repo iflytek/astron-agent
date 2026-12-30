@@ -552,6 +552,8 @@ consoleHub:
     skillSandboxArtifactMaxActiveFilesPerWorkflow: 1000
     skillSandboxArtifactMaxActiveTotalSizePerWorkflow: 1GB
     skillSandboxArtifactAllowedExtensions: "txt,md,csv,json,pdf,png,jpg,jpeg,gif,webp,doc,docx,xls,xlsx,ppt,pptx,zip"
+    # Optional custom E2B sandbox domain for self-hosted or E2B-compatible services (empty defaults to e2b.app).
+    e2bDomain: ""
     # Service URLs
     # Empty uses the core-agent Service name and port from this release.
     agentUrl: ""

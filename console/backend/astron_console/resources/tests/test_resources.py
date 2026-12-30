@@ -443,7 +443,9 @@ class ResourceTests(TransactionTestCase):
                     editor.delete_model(WorkflowScope)
 
     def test_sandbox_secret_requires_explicit_scope(self):
-        SandboxConfig.objects.create(uid=self.user.pk, enabled=True, api_key="sandbox-secret")
+        SandboxConfig.objects.create(
+            uid=self.user.pk, enabled=True, api_key="sandbox-secret", api_key_domain="e2b.app"
+        )
         result = self.client.get("/skill-sandbox/config")
         self.assertEqual(result.status_code, 200)
         self.assertNotIn(b"sandbox-secret", result.content)
@@ -464,7 +466,9 @@ class ResourceTests(TransactionTestCase):
         )
 
     def test_sandbox_credential_read_checks_scope_and_keeps_masked_save(self):
-        personal = SandboxConfig.objects.create(uid=self.user.pk, api_key="personal-key")
+        personal = SandboxConfig.objects.create(
+            uid=self.user.pk, api_key="personal-key", api_key_domain="e2b.app"
+        )
         space = Space.objects.create(name="Shared", uid=self.other.pk)
         SpaceMember.objects.create(space_id=space.pk, uid=self.user.pk, role=3)
         SpacePermission.objects.update_or_create(
