@@ -379,3 +379,94 @@ async def test_async_resolved_hostname_is_rejected_when_restricted(
     with pytest.raises(OutboundPolicyError) as error:
         await validate_resolved_destination_async("https://public.example/mcp", policy)
     assert error.value.blocked is False
+
+
+@pytest.mark.asyncio
+async def test_registered_business_lan_requires_valid_scoped_grant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Inspect destinations under two scoped requests without making network calls."""
+    import hashlib
+    import json
+    import time
+    from contextlib import asynccontextmanager
+
+    import jwt
+    from fastapi import HTTPException
+    from plugin.link.infra.tool_exector.resource_access import permits, resource_access
+    from starlette.requests import Request
+
+    key = "test-deployment-secret-with-32-bytes"
+    target = "http://10.71.2.4/business"
+    monkeypatch.setenv("LINK_RESOURCE_KEY", key)
+    monkeypatch.setenv("TOOL_BUSINESS_NETWORKS", "10.71.2.0/24")
+    now = int(time.time())
+    claims = {
+        "iss": "astron-console",
+        "aud": "astron-link",
+        "iat": now,
+        "exp": now + 60,
+        "resources": [
+            hashlib.sha256(json.dumps(["http", "POST", target]).encode()).hexdigest()
+        ],
+    }
+
+    def request(token: str) -> Request:
+        return Request(
+            {"type": "http", "headers": [(b"x-astron-link-grant", token.encode())]}
+        )
+
+    context = asynccontextmanager(resource_access)
+    async with context(request(jwt.encode(claims, key, algorithm="HS256"))):
+        assert permits("http", "POST", target)
+        assert not permits("mcp", target)
+        assert not permits("http", "GET", target)
+        policy = OutboundPolicy.from_environment(
+            registered=permits("http", "POST", target)
+        )
+        assert policy.validate_url(target).hostname == "10.71.2.4"
+        with pytest.raises(OutboundPolicyError):
+            policy.validate_url("http://10.73.2.4/test")
+    assert not permits("http", "POST", target)
+    with pytest.raises(OutboundPolicyError):
+        OutboundPolicy.from_environment().validate_url(target)
+    with pytest.raises(HTTPException) as error:
+        async with context(
+            request(jwt.encode({**claims, "exp": now - 1}, key, algorithm="HS256"))
+        ):
+            pytest.fail("expired registration")
+    assert error.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_registered_mcp_uses_checked_ip_and_original_tls_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    import httpx
+    from plugin.link.infra.tool_exector.ssrf_guard import BoundMcpTransport
+
+    async def resolve(host: str, port: int, **_kwargs: object) -> list[tuple]:
+        assert (host, port) == ("tool.business", 443)
+        return [ipv4_addr_info("10.71.2.4", 443)]
+
+    async def send(
+        _self: httpx.AsyncHTTPTransport, request: httpx.Request
+    ) -> httpx.Response:
+        assert request.url.host == "10.71.2.4"
+        assert request.headers["Host"] == "tool.business"
+        assert request.extensions["sni_hostname"] == "tool.business"
+        return httpx.Response(200)
+
+    monkeypatch.setenv("TOOL_BUSINESS_NETWORKS", "10.71.2.0/24")
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    endpoint = "https://tool.business/mcp"
+    transport = BoundMcpTransport(
+        endpoint, OutboundPolicy.from_environment(registered=True)
+    )
+    async with httpx.AsyncClient(transport=transport) as client:
+        assert (await client.get(endpoint)).status_code == 200
+        with pytest.raises(OutboundPolicyError, match="origin"):
+            await client.get("https://other.business/mcp")

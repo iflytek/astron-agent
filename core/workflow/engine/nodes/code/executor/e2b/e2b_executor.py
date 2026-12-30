@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import mimetypes
 import os
 import posixpath
+import re
 import shlex
 import uuid
 from pathlib import Path
@@ -11,6 +13,12 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import aiohttp
+from common.utils.local_sandbox import (
+    LocalSandbox,
+    LocalSandboxError,
+    LocalSandboxPolicy,
+    sandbox_bytes,
+)
 from loguru import logger
 
 from workflow.engine.nodes.code.executor.base_executor import BaseExecutor
@@ -38,6 +46,8 @@ RUNTIME_CREDENTIAL_TOKEN_FILE_ENV = "SKILL_SANDBOX_RUNTIME_CREDENTIAL_TOKEN_FILE
 RUNTIME_CREDENTIAL_HEADER = "X-Skill-Sandbox-Runtime-Credential-Token"
 MIN_RUNTIME_CREDENTIAL_TOKEN_LENGTH = 32
 RUNTIME_CONFIG_PATH = "/skill-sandbox/internal-runtime-config"
+E2B_SDK_DOMAIN = "e2b.app"
+_DOMAIN_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 SANDBOX_RUNTIME_CONFIG_ERROR = "Sandbox runtime configuration is unavailable"
 SANDBOX_INITIALIZATION_ERROR = "Sandbox initialization failed"
 RUNTIME_CONFIG_REQUEST_TIMEOUT_SECONDS = 10
@@ -237,9 +247,18 @@ def _runtime_config_query(sandbox_config: dict[str, Any]) -> dict[str, str]:
     return query
 
 
-async def _fetch_e2b_runtime_config(
-    sandbox_config: dict[str, Any],
-) -> tuple[str, int, bool]:
+async def _fetch_runtime_policy(
+    sandbox_config: dict[str, Any], *, local_available: bool = False
+) -> dict[str, Any]:
+    query = _runtime_config_query(sandbox_config)
+    if local_available or sandbox_config.get("console"):
+        context = sandbox_config["artifact_context"]
+        query.update(
+            purpose="workflow",
+            rootId=context["root_id"],
+            runId=sandbox_config["run_id"],
+            nodeId=sandbox_config["node_id"],
+        )
     try:
         runtime_config_url = _load_runtime_config_url()
         credential_token = _load_runtime_credential_token()
@@ -248,7 +267,7 @@ async def _fetch_e2b_runtime_config(
             async with session.get(
                 runtime_config_url,
                 headers={RUNTIME_CREDENTIAL_HEADER: credential_token},
-                params=_runtime_config_query(sandbox_config),
+                params=query,
                 allow_redirects=False,
             ) as response:
                 if not 200 <= response.status < 300:
@@ -258,13 +277,66 @@ async def _fetch_e2b_runtime_config(
         code = payload.get("code") if isinstance(payload, dict) else None
         if isinstance(code, bool) or not isinstance(code, int) or code != 0:
             raise ValueError
-        data = payload.get("data") if isinstance(payload, dict) else None
-        provider = data.get("provider") if isinstance(data, dict) else None
-        api_key = data.get("apiKey") if isinstance(data, dict) else None
-        timeout_seconds = data.get("timeoutSeconds") if isinstance(data, dict) else None
-        allow_internet_access = (
-            data.get("allowInternetAccess") if isinstance(data, dict) else None
-        )
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            raise ValueError
+        return data
+    except Exception:
+        raise RuntimeError(SANDBOX_RUNTIME_CONFIG_ERROR) from None
+
+
+def _is_valid_e2b_domain(candidate: str) -> bool:
+    if len(candidate) > 253 or "://" in candidate:
+        return False
+    if candidate.endswith(":"):  # urlsplit reports an empty port as no port
+        return False
+    if any(ch.isspace() or ord(ch) < 32 or ch in "/?#@\\[]" for ch in candidate):
+        return False
+    try:
+        parsed = urlsplit(f"https://{candidate}")
+        port = parsed.port
+    except ValueError:
+        return False
+    host = parsed.hostname or ""
+    labels = host.split(".")
+    return (
+        parsed.netloc == candidate
+        and not (parsed.path or parsed.query or parsed.fragment)
+        and parsed.username is None
+        and parsed.password is None
+        and (port is None or 1 <= port <= 65535)
+        and bool(host)
+        and len(host) <= 253
+        and not all(label.isdigit() for label in labels)
+        and all(_DOMAIN_LABEL_RE.match(label) for label in labels)
+    )
+
+
+def _normalize_e2b_domain(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError
+    candidate = value.strip().lower()
+    if not candidate:
+        return None
+    if not _is_valid_e2b_domain(candidate):
+        raise ValueError
+    return candidate
+
+
+async def _fetch_e2b_runtime_config(
+    sandbox_config: dict[str, Any],
+) -> tuple[str, int, bool, str]:
+    return _e2b_policy(await _fetch_runtime_policy(sandbox_config))
+
+
+def _e2b_policy(data: dict[str, Any]) -> tuple[str, int, bool, str]:
+    try:
+        provider = data.get("provider")
+        api_key = data.get("apiKey")
+        timeout_seconds = data.get("timeoutSeconds")
+        allow_internet_access = data.get("allowInternetAccess")
         if not isinstance(provider, str) or provider.strip().lower() != "e2b":
             raise ValueError
         if not isinstance(api_key, str) or not api_key.strip():
@@ -277,7 +349,10 @@ async def _fetch_e2b_runtime_config(
             raise ValueError
         if not isinstance(allow_internet_access, bool):
             raise ValueError
-        return api_key.strip(), timeout_seconds, allow_internet_access
+        # Console decides which endpoint the key is for. A Console that names none
+        # only has keys for the official one; this process's E2B_DOMAIN must not apply.
+        domain = _normalize_e2b_domain(data.get("domain")) or E2B_SDK_DOMAIN
+        return api_key.strip(), timeout_seconds, allow_internet_access, domain
     except Exception:
         raise RuntimeError(SANDBOX_RUNTIME_CONFIG_ERROR) from None
 
@@ -461,28 +536,35 @@ def _require_sandbox_config(language: str, value: Any) -> dict[str, Any]:
     return value
 
 
-async def _create_e2b_sandbox(sandbox_config: dict[str, Any]) -> tuple[Any, int]:
+async def _create_e2b_sandbox(
+    sandbox_config: dict[str, Any], policy: dict[str, Any] | None = None
+) -> tuple[Any, int]:
     from e2b import AsyncSandbox
 
     try:
-        api_key, execution_timeout, allow_internet_access = (
-            await _fetch_e2b_runtime_config(sandbox_config)
+        api_key, execution_timeout, allow_internet_access, domain = (
+            _e2b_policy(policy)
+            if policy is not None
+            else await _fetch_e2b_runtime_config(sandbox_config)
         )
     except RuntimeError:
         raise CustomException(
             err_code=CodeEnum.CODE_EXECUTION_ERROR,
             err_msg=SANDBOX_RUNTIME_CONFIG_ERROR,
         ) from None
+    create_kwargs: dict[str, Any] = {
+        "api_key": api_key,
+        "domain": domain,
+        "timeout": execution_timeout,
+        "allow_internet_access": allow_internet_access,
+        "metadata": {
+            "workflow_id": str(sandbox_config.get("workflow_id") or ""),
+            "node_id": str(sandbox_config.get("node_id") or ""),
+            **(policy.get("workspaceMetadata", {}) if policy else {}),
+        },
+    }
     try:
-        sandbox = await AsyncSandbox.create(
-            api_key=api_key,
-            timeout=execution_timeout,
-            allow_internet_access=allow_internet_access,
-            metadata={
-                "workflow_id": str(sandbox_config.get("workflow_id") or ""),
-                "node_id": str(sandbox_config.get("node_id") or ""),
-            },
-        )
+        sandbox = await AsyncSandbox.create(**create_kwargs)
     except Exception:
         raise CustomException(
             err_code=CodeEnum.CODE_EXECUTION_ERROR,
@@ -490,6 +572,7 @@ async def _create_e2b_sandbox(sandbox_config: dict[str, Any]) -> tuple[Any, int]
         ) from None
     finally:
         api_key = ""
+        create_kwargs.pop("api_key", None)
     return sandbox, execution_timeout
 
 
@@ -505,7 +588,22 @@ class E2BExecutor(BaseExecutor):
         self, language: str, code: str, timeout: int, span: Span, **kwargs: Any
     ) -> str:
         sandbox_config = _require_sandbox_config(language, kwargs.get("sandbox") or {})
-        sandbox, execution_timeout = await _create_e2b_sandbox(sandbox_config)
+        policy = None
+        if sandbox_config.get("console"):
+            try:
+                policy = await _fetch_runtime_policy(
+                    sandbox_config, local_available=bool(os.getenv("LOCAL_SANDBOX_URL"))
+                )
+                if policy.get("provider") == "docker":
+                    return await self._execute_in_local(
+                        code, span, sandbox_config, policy
+                    )
+            except RuntimeError as exc:
+                raise CustomException(
+                    CodeEnum.CODE_EXECUTION_ERROR, err_msg=str(exc)
+                ) from None
+        sandbox, execution_timeout = await _create_e2b_sandbox(sandbox_config, policy)
+        keep_workspace = bool(policy and policy.get("workspaceMetadata"))
         workspace = "/home/user/code"
         main_path = f"{workspace}/main.py"
         try:
@@ -520,12 +618,83 @@ class E2BExecutor(BaseExecutor):
             )
         except CustomException:
             raise
+        except asyncio.CancelledError:
+            keep_workspace = False
+            raise
         except Exception as err:
             raise CustomException(
                 err_code=CodeEnum.CODE_EXECUTION_ERROR, cause_error=err
             ) from err
         finally:
-            await _kill_sandbox(sandbox)
+            if not keep_workspace:
+                await _kill_sandbox(sandbox)
+
+    async def _execute_in_local(
+        self,
+        code: str,
+        span: Span,
+        sandbox_config: dict[str, Any],
+        policy_data: dict[str, Any],
+    ) -> str:
+        policy = LocalSandboxPolicy.from_response(policy_data, "workflow")
+        sandbox = LocalSandbox("workflow", policy, _load_runtime_credential_token())
+        result = await sandbox.request(
+            "execute",
+            pythonCode=code,
+            timeout=policy.timeout,
+            outputLimit=MAX_SANDBOX_COMMAND_OUTPUT_BYTES,
+            collectArtifacts=".",
+        )
+        if result.get("timedOut"):
+            raise CustomException(
+                CodeEnum.CODE_EXECUTION_TIMEOUT_ERROR,
+                err_msg="Local sandbox execution timed out",
+            )
+        await self._upload_local_artifacts(result, sandbox_config, span)
+        if result["exitCode"] != 0:
+            raise CustomException(
+                CodeEnum.CODE_EXECUTION_ERROR,
+                err_msg=result.get("stderr")
+                or result.get("stdout")
+                or "Local sandbox command failed",
+            )
+        if result["truncated"]:
+            raise LocalSandboxError("Local sandbox output exceeded the size limit")
+        return result["stdout"].removesuffix("\n")
+
+    async def _upload_local_artifacts(
+        self,
+        result: dict[str, Any],
+        sandbox_config: dict[str, Any],
+        span: Span,
+    ) -> None:
+        uploader = CodeArtifactUploader(sandbox_config)
+        artifacts = []
+        if uploader.is_configured():
+            for item in result.get("changedFiles", []):
+                path = item["path"]
+                if self._should_skip_artifact(path):
+                    continue
+                name = posixpath.basename(path)
+                try:
+                    artifacts.append(
+                        await uploader.upload(
+                            name, sandbox_bytes(item), self._guess_content_type(name)
+                        )
+                    )
+                except (RuntimeError, aiohttp.ClientError) as exc:
+                    logger.warning(
+                        "Docker code artifact upload failed: {}", type(exc).__name__
+                    )
+        if result.get("artifactsTruncated"):
+            logger.warning(
+                "Some Docker code artifacts exceeded the per-command attachment limit"
+            )
+            await span.add_info_events_async({"docker_code_artifacts_truncated": True})
+        if artifacts:
+            await span.add_info_events_async(
+                {"docker_code_artifacts": json.dumps(artifacts, ensure_ascii=False)}
+            )
 
     async def _execute_in_sandbox(
         self,
@@ -735,7 +904,26 @@ class CodeArtifactUploader:
     def __init__(self, sandbox_config: dict[str, Any]) -> None:
         self.sandbox_config = sandbox_config
 
+    def _console_identity(self) -> dict[str, Any] | None:
+        if not self.sandbox_config.get("console"):
+            return None
+        context = self.sandbox_config.get("artifact_context")
+        if (
+            not isinstance(context, dict)
+            or any(
+                not isinstance(context.get(key), str) or not context[key]
+                for key in ("root_id", "uid")
+            )
+            or any(
+                not self.sandbox_config.get(key)
+                for key in ("run_id", "node_id", "workflow_id")
+            )
+        ):
+            raise RuntimeError(SANDBOX_RUNTIME_CONFIG_ERROR)
+        return context
+
     def is_configured(self) -> bool:
+        self._console_identity()
         if not self.sandbox_config.get("workflow_id") or not self.sandbox_config.get(
             "uid"
         ):
@@ -751,9 +939,20 @@ class CodeArtifactUploader:
     ) -> dict[str, Any]:
         artifact_upload_url = _load_artifact_upload_url()
         artifact_upload_token = _load_artifact_upload_token()
+        context = self._console_identity()
         form = aiohttp.FormData()
+        if context is not None:
+            artifact_upload_url = (
+                urlsplit(artifact_upload_url)
+                ._replace(path="/workflow/artifacts/console-upload")
+                .geturl()
+            )
+            form.add_field("rootId", context["root_id"])
         form.add_field("flowId", str(self.sandbox_config.get("workflow_id") or ""))
-        form.add_field("uid", str(self.sandbox_config.get("uid") or ""))
+        form.add_field(
+            "uid",
+            context["uid"] if context else str(self.sandbox_config.get("uid") or ""),
+        )
         if self.sandbox_config.get("space_id"):
             form.add_field("spaceId", str(self.sandbox_config["space_id"]))
         if self.sandbox_config.get("run_id"):

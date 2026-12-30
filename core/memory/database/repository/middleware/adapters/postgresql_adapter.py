@@ -163,6 +163,8 @@ _PGSQL_DANGEROUS_FUNCTIONS = [
     # The SQL inside the string is invisible to AST table checks, so these would
     # bypass the schema-qualifier restriction (cross-space data access).
     "query_to_xml",
+    "ts_stat",
+    "ts_rewrite",
     "query_to_xmlschema",
     "query_to_xml_and_xmlschema",
     "cursor_to_xml",

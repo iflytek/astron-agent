@@ -1,3 +1,5 @@
+import { WorkflowNodeIcon } from '@/components/workflow/nodes/node-icon';
+import { workflowModelAvatar } from '../model-avatar';
 import type { ChangeNodeParameter } from '@/components/workflow/nodes/types';
 import type {
   WorkflowInput,
@@ -49,9 +51,7 @@ import { Agent } from '@/components/workflow/nodes/agent';
 import Remark from '@/components/workflow/nodes/components/remark';
 import NodeOperation from '@/components/workflow/nodes/components/node-operation';
 import ModelSelect from '@/components/workflow/nodes/components/model-select';
-import { Icons } from '@/components/workflow/icons';
-import { typeList } from '@/constants';
-import { convertToKBMB } from '@/components/workflow/utils/reactflowUtils';
+import { AgentMedia } from '@/components/agent-media';
 import JsonMonacoEditor from '@/components/monaco-editor/JsonMonacoEditor';
 import { generateUploadType } from '@/components/workflow/utils/reactflowUtils';
 
@@ -71,27 +71,67 @@ export const Inputs = memo(
       size: 'xs' | 'base';
     }): React.ReactElement => {
       const hasError = item?.nameErrMsg || item?.schema?.value?.contentErrMsg;
+      const mediaKind =
+        item?.fileType === 'image' ||
+        (item as { customParameterType?: string })?.customParameterType ===
+          'image_understanding' ||
+        item?.name === 'SYSTEM_IMAGE'
+          ? 'image'
+          : item?.fileType === 'audio' ||
+              (item as { customParameterType?: string })
+                ?.customParameterType === 'audio_input' ||
+              item?.name === 'SYSTEM_AUDIO'
+            ? 'audio'
+            : null;
 
-      const containerStyle = {
-        backgroundColor: hasError ? '#F0AE784D' : '#F2F5FE',
-        color: hasError ? '#ff7300' : '',
-      };
+      const containerStyle: React.CSSProperties = hasError
+        ? {
+            backgroundColor: '#fff5f5',
+            border: '1px solid #f5b4b8',
+            color: '#c93545',
+          }
+        : mediaKind === 'image'
+          ? {
+              backgroundColor: '#eef3ff',
+              border: '1px solid #d5e2ff',
+              color: '#1f42b6',
+            }
+          : mediaKind === 'audio'
+            ? {
+                backgroundColor: '#e8f7f1',
+                border: '1px solid #c4ebd9',
+                color: '#156643',
+              }
+            : {
+                backgroundColor: '#f2f5fe',
+                border: '1px solid transparent',
+                color: '#18243d',
+              };
 
-      const labelStyle = {
-        color: hasError ? '#f4c69e' : '#7F7F7F',
+      const labelStyle: React.CSSProperties = {
+        color: hasError
+          ? '#c93545'
+          : mediaKind === 'image'
+            ? '#315ff4'
+            : mediaKind === 'audio'
+              ? '#19714a'
+              : '#607089',
+        display: 'inline-flex',
+        alignItems: 'center',
       };
 
       const displayName = item?.name?.trim()
         ? item?.name
         : t('workflow.nodes.common.undefined');
+      const typeIcon = useFlowTypeRender(item);
 
       return (
         <div
           key={item?.id}
-          className={`flex items-center gap-0.5 px-1 py-0.5 rounded text-${size} font-medium`}
+          className={`flex items-center gap-1 px-1.5 py-0.5 rounded-md text-${size} font-medium`}
           style={containerStyle}
         >
-          <span style={labelStyle}>{useFlowTypeRender(item)}</span>
+          {typeIcon && <span style={labelStyle}>{typeIcon}</span>}
           <span className="whitespace-nowrap">{displayName}</span>
         </div>
       );
@@ -407,7 +447,11 @@ export const Model = memo(({ model }: NodePropsFor<'model'>) => {
         {t('workflow.nodes.largeModelNode.model')}
       </div>
       <div className="flex items-center gap-1">
-        <img src={model?.icon} className="w-[14px] h-[14px]" alt="" />
+        <img
+          src={workflowModelAvatar(model)}
+          className="w-[14px] h-[14px]"
+          alt=""
+        />
         <span>{model?.name}</span>
       </div>
     </>
@@ -461,7 +505,11 @@ export const NodeHeader = memo<NodeHeaderProps>(
     return (
       <div className="w-full flex items-center justify-between px-[14px] relative pt-[14px]">
         <div className="flex items-center gap-3">
-          <img src={nodeIcon} className="w-[18px] h-[18px]" alt="" />
+          <WorkflowNodeIcon
+            nodeType={id.split('::')[0] || ''}
+            src={nodeIcon}
+            className="w-[18px] h-[18px]"
+          />
           <Label id={id} data={data} />
           {renderTypeOneClickUpdate()}
         </div>
@@ -601,6 +649,14 @@ type DebugInputActions = Pick<
   UseSingleNodeDebuggingReturn,
   'uploadComplete' | 'handleFileUpload' | 'handleDeleteFile'
 > & {
+  nodeId?: string;
+  uploadFile?: (
+    file: File,
+    field: string,
+    index: number,
+    fileId: string
+  ) => Promise<void>;
+  disabled?: boolean;
   handleChangeParam: <Value>(
     index: number,
     update: (data: { default?: unknown }, value: Value) => void,
@@ -623,51 +679,6 @@ function isUploadFileItem(value: unknown): value is UploadFileItem {
   );
 }
 
-const UploadedFile = ({
-  params,
-  file,
-  index,
-  handleDeleteFile,
-}: {
-  params: DebugInputParameter;
-  file: UploadFileItem;
-  index: number;
-  handleDeleteFile: DebugInputActions['handleDeleteFile'];
-}): React.ReactElement => {
-  return (
-    <div
-      key={file?.id}
-      className="bg-[#EBF4FD] rounded-lg p-1 pr-4 flex items-center justify-between gap-2"
-    >
-      <div className="flex items-center gap-3">
-        <div className="flex items-center w-[28px] h-[28px] bg-[#fff] justify-center">
-          {file.loading ? (
-            <img
-              src={Icons.singleNodeDebugging.chatLoading}
-              className="w-3 h-3 flow-rotate-center"
-              alt=""
-            />
-          ) : (
-            <img
-              src={typeList.get(params?.fileType || '') || ''}
-              className="w-[16px] h-[13px]"
-              alt=""
-            />
-          )}
-        </div>
-        <span>{file?.name}</span>
-        <span className="text-desc">{convertToKBMB(file.size)}</span>
-      </div>
-      <img
-        src={Icons.singleNodeDebugging.remove}
-        className="w-[16px] h-[17px] mt-1.5 opacity-50 cursor-pointer"
-        onClick={() => handleDeleteFile(index, file?.id || '')}
-        alt=""
-      />
-    </div>
-  );
-};
-
 const getMaxSize = (fileType: string | undefined): number => {
   if (fileType === 'image') return 3;
   if (fileType === 'video') return 500;
@@ -677,36 +688,68 @@ const getMaxSize = (fileType: string | undefined): number => {
 const renderFileUpload = (
   params: DebugInputParameter,
   index: number,
-  uploadComplete: DebugInputActions['uploadComplete'],
-  handleFileUpload: DebugInputActions['handleFileUpload'],
-  handleDeleteFile: DebugInputActions['handleDeleteFile']
+  {
+    uploadComplete,
+    handleFileUpload,
+    handleDeleteFile,
+    uploadFile,
+    nodeId,
+    disabled,
+  }: DebugInputActions
 ): React.ReactElement => {
-  const multiple = params?.schema?.type === 'array-string';
+  const multiple = ['array-string', 'array'].includes(
+    params.schema?.type || params.type || ''
+  );
+  const configuredMaxSize = getMaxSize(params.fileType);
+  const uploadedFiles = Array.isArray(params.default)
+    ? params.default.filter(isUploadFileItem)
+    : [];
+  const showDropzone = multiple || uploadedFiles.length === 0;
+
   return (
-    <>
-      <FlowUpload
-        {...{
-          multiple,
-          uploadType: generateUploadType(params.fileType ?? ''),
-          uploadComplete: (event, fileId) =>
-            uploadComplete(event, index, fileId),
-          handleFileUpload: (file, fileId) =>
-            handleFileUpload(file, index, multiple, fileId),
-          maxSize: getMaxSize(params?.fileType),
-        }}
-      />
-      {(Array.isArray(params.default)
-        ? params.default.filter(isUploadFileItem)
-        : []
-      ).map(file => (
-        <UploadedFile
-          params={params}
-          file={file}
-          index={index}
-          handleDeleteFile={handleDeleteFile}
+    <div className="flow-upload-field">
+      <div hidden={!showDropzone}>
+        <FlowUpload
+          {...{
+            multiple,
+            field: params.name,
+            nodeId,
+            publicPolicy: params.uploadPolicy,
+            removeFile: fileId => handleDeleteFile(index, fileId),
+            uploadType: generateUploadType(params.fileType ?? ''),
+            uploadComplete: (event, fileId) =>
+              uploadComplete(event, index, fileId),
+            handleFileUpload: (file, fileId) =>
+              handleFileUpload(file, index, multiple, fileId),
+            uploadFile: uploadFile
+              ? (file, fileId) => uploadFile(file, params.name, index, fileId)
+              : undefined,
+            disabled,
+            maxSize: uploadFile
+              ? Math.min(configuredMaxSize, 19)
+              : configuredMaxSize,
+          }}
         />
-      ))}
-    </>
+      </div>
+      {uploadedFiles.length > 0 && (
+        <div className="attachment-strip attachment-strip--draft">
+          {uploadedFiles.map(file => (
+            <AgentMedia
+              key={file.id}
+              file={{
+                id: file.id,
+                name: file.name,
+                size: file.size,
+                contentType: file.localFile?.type,
+              }}
+              localFile={file.localFile}
+              uploading={file.loading}
+              onRemove={() => handleDeleteFile(index, file.id)}
+            />
+          ))}
+        </div>
+      )}
+    </div>
   );
 };
 
@@ -824,21 +867,9 @@ export const renderParamInput = (
   index: number,
   fnc: DebugInputActions
 ): React.ReactElement | null => {
-  const {
-    handleChangeParam,
-    uploadComplete,
-    handleFileUpload,
-    handleDeleteFile,
-  } = fnc;
+  const { handleChangeParam } = fnc;
   const type = params?.schema?.type || params?.type;
-  if (params?.fileType)
-    return renderFileUpload(
-      params,
-      index,
-      uploadComplete,
-      handleFileUpload,
-      handleDeleteFile
-    );
+  if (params?.fileType) return renderFileUpload(params, index, fnc);
 
   switch (type) {
     case 'string':

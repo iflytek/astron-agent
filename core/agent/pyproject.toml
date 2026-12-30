@@ -46,6 +46,15 @@ dependencies = [
     "deepagents==0.7.29",
     "langchain-openai==1.7.2",
     "langchain-anthropic==1.7.6",
+    "anthropic==1.17.0",
     "langchain-google-genai==4.4.2",
     "jsonschema>=4.25,<5",
+    "httpx-sse==0.4.3",
+    "pyyaml>=6,<7",
+    "tavily-python>=0.7,<1",
+]
+
+[dependency-groups]
+dev = [
+    "types-pyyaml>=6.0.12.20261122",
 ]

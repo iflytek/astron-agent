@@ -6,6 +6,7 @@ authors = ["iflytek"]
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "PyJWT>=2.10,<3",
     "fastapi>=0.111.0",
     "jsonschema>=4.22.0",
     "anyio>=4.5,<5",

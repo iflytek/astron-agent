@@ -1,7 +1,40 @@
+import { AudioOutlined, PictureOutlined } from '@ant-design/icons';
 import { ItemType } from '@/components/workflow/types/hooks';
 import React from 'react';
 
+function resolveMediaKind(item: ItemType): 'image' | 'audio' | null {
+  const fileType = item?.fileType;
+  const typed = item as ItemType & {
+    customParameterType?: string;
+    name?: string;
+  };
+  const customType = typed?.customParameterType;
+  const name = typed?.name;
+  if (
+    fileType === 'image' ||
+    customType === 'image_understanding' ||
+    name === 'SYSTEM_IMAGE'
+  ) {
+    return 'image';
+  }
+  if (
+    fileType === 'audio' ||
+    customType === 'audio_input' ||
+    name === 'SYSTEM_AUDIO'
+  ) {
+    return 'audio';
+  }
+  return null;
+}
+
 export const useFlowTypeRender = (item: ItemType): React.ReactNode => {
+  const mediaKind = resolveMediaKind(item);
+  if (mediaKind === 'image') {
+    return <PictureOutlined aria-hidden="true" />;
+  }
+  if (mediaKind === 'audio') {
+    return <AudioOutlined aria-hidden="true" />;
+  }
   const isFile = item?.fileType;
   const type = item?.type || item?.schema?.type;
   if (
