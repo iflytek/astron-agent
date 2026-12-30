@@ -955,7 +955,11 @@ class RuntimeTests(TransactionTestCase):
 
     def test_workflow_code_defaults_to_enabled_sandbox_and_keeps_explicit_selection(self):
         config = SandboxConfig.objects.create(
-            uid=self.user.pk, enabled=True, provider="e2b", api_key="test-key"
+            uid=self.user.pk,
+            enabled=True,
+            provider="e2b",
+            api_key="test-key",
+            api_key_domain="e2b.app",
         )
         self.graph["nodes"].extend(
             {

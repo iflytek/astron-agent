@@ -142,7 +142,7 @@ class TestSkillSandbox:
         )
         monkeypatch.setenv(RUNTIME_CREDENTIAL_TOKEN_ENV, deployment_token)
         monkeypatch.delenv(RUNTIME_CREDENTIAL_TOKEN_FILE_ENV, raising=False)
-        monkeypatch.delenv("E2B_DOMAIN", raising=False)
+        monkeypatch.setenv("E2B_DOMAIN", "ignored.example.com")
         monkeypatch.setattr(
             "agent.service.plugin.skill_sandbox.aiohttp.ClientSession", FakeSession
         )
@@ -151,7 +151,7 @@ class TestSkillSandbox:
             ephemeral_api_key,
             77,
             True,
-            None,
+            "e2b.app",
         )
         assert request == {
             "url": "http://console-hub:8080/skill-sandbox/internal-runtime-config",
@@ -354,7 +354,7 @@ class TestSkillSandbox:
         )
         monkeypatch.setattr(
             "agent.service.plugin.skill_sandbox._fetch_e2b_runtime_config",
-            AsyncMock(return_value=(ephemeral_api_key, 12, False, None)),
+            AsyncMock(return_value=(ephemeral_api_key, 12, False, "e2b.app")),
         )
         monkeypatch.setattr(
             E2BSandboxProvider, "_stage_resources", AsyncMock(return_value=None)
@@ -379,11 +379,11 @@ class TestSkillSandbox:
         assert create_kwargs["api_key"] == ephemeral_api_key
         assert create_kwargs["timeout"] == 12
         assert create_kwargs["allow_internet_access"] is False
-        assert "domain" not in create_kwargs
+        assert create_kwargs["domain"] == "e2b.app"
         assert "api_key" not in config.model_dump()
 
     @pytest.mark.asyncio
-    async def test_provider_passes_custom_domain_and_env_fallback(
+    async def test_provider_passes_console_domain_and_ignores_env(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from agent.service.plugin.skill_sandbox import e2b_runtime_config
@@ -396,7 +396,7 @@ class TestSkillSandbox:
                 "timeoutSeconds": 30,
                 "allowInternetAccess": False,
             }
-        ) == ("ephemeral-key", 30, False, "env.example.com")
+        ) == ("ephemeral-key", 30, False, "e2b.app")
         assert e2b_runtime_config(
             {
                 "provider": "e2b",

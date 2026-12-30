@@ -1,9 +1,13 @@
 import base64
 import hashlib
 from datetime import timedelta
+from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from django.apps import apps
+from django.core.exceptions import ValidationError
+from django.db import connection
 from django.test import Client, TestCase, override_settings
 from django.utils import timezone
 from e2b import (
@@ -19,7 +23,11 @@ from astron_console.agents.models import Agent, AgentRun, AgentSession
 from astron_console.resources.e2b_files import workspace_metadata
 from astron_console.resources.local_sandbox import purge_deleted_resources
 from astron_console.resources.models import SandboxConfig
-from astron_console.resources.sandbox import agent_sandbox_selection, normalize_e2b_domain
+from astron_console.resources.sandbox import (
+    agent_sandbox_selection,
+    e2b_connection,
+    normalize_e2b_domain,
+)
 from astron_console.spaces.models import Space, SpaceMember, SpacePermission
 from astron_console.spaces.permissions import ResourceScope
 from astron_console.workflows.models import Workflow
@@ -66,7 +74,11 @@ class LocalSandboxTests(TestCase):
 
     def test_local_probe_does_not_change_active_cloud_config(self):
         row = SandboxConfig.objects.create(
-            uid=self.owner.pk, enabled=True, api_key="cloud-key", allow_internet_access=True
+            uid=self.owner.pk,
+            enabled=True,
+            api_key="cloud-key",
+            api_key_domain="e2b.app",
+            allow_internet_access=True,
         )
         with patch(
             "astron_console.resources.sandbox.request_runner", return_value={"status": "ok"}
@@ -111,7 +123,9 @@ class LocalSandboxTests(TestCase):
             content_type="application/json",
         )
         self.assertEqual(result.status_code, 200)
-        create.assert_called_once_with(api_key="test-key", timeout=60, allow_internet_access=False)
+        create.assert_called_once_with(
+            api_key="test-key", domain="e2b.app", timeout=60, allow_internet_access=False
+        )
         row.refresh_from_db()
         self.assertTrue(row.enabled)
         self.assertEqual(row.provider, "docker")
@@ -120,7 +134,11 @@ class LocalSandboxTests(TestCase):
     @patch("astron_console.resources.e2b_files.Sandbox")
     def test_e2b_lists_downloads_and_expires_resource_files(self, sdk):
         config = SandboxConfig.objects.create(
-            uid=self.owner.pk, enabled=True, provider="e2b", api_key="test-key"
+            uid=self.owner.pk,
+            enabled=True,
+            provider="e2b",
+            api_key="test-key",
+            api_key_domain="e2b.app",
         )
         now = timezone.now()
         for kind, resource, prefix, directory in (
@@ -194,7 +212,11 @@ class LocalSandboxTests(TestCase):
     @patch("astron_console.resources.e2b_files.Sandbox")
     def test_e2b_cursor_resumes_with_equal_start_times_across_provider_pages(self, sdk):
         SandboxConfig.objects.create(
-            uid=self.owner.pk, enabled=True, provider="e2b", api_key="test-key"
+            uid=self.owner.pk,
+            enabled=True,
+            provider="e2b",
+            api_key="test-key",
+            api_key_domain="e2b.app",
         )
         now = timezone.now()
         metadata = workspace_metadata(self.agent, "agent")
@@ -250,7 +272,11 @@ class LocalSandboxTests(TestCase):
     @patch("astron_console.resources.e2b_files.Sandbox")
     def test_e2b_preserves_readable_files_during_partial_failures(self, sdk):
         SandboxConfig.objects.create(
-            uid=self.owner.pk, enabled=True, provider="e2b", api_key="test-key"
+            uid=self.owner.pk,
+            enabled=True,
+            provider="e2b",
+            api_key="test-key",
+            api_key_domain="e2b.app",
         )
         metadata = workspace_metadata(self.agent, "agent")
         paginator = sdk.list.return_value
@@ -588,8 +614,8 @@ class LocalSandboxTests(TestCase):
                     },
                 )
                 config.provider = "e2b"
-                config.api_key = "cloud-key"
-                config.save(update_fields=["provider", "api_key"])
+                config.api_key, config.api_key_domain = "cloud-key", "e2b.app"
+                config.save(update_fields=["provider", "api_key", "api_key_domain"])
                 cloud = self.client.get(
                     RUNTIME,
                     {**context, "nodeId": node_id, "purpose": purpose, "agentId": agent_id},
@@ -806,7 +832,7 @@ class LocalSandboxTests(TestCase):
         self.assertEqual(files_sdk.get_info.call_args.kwargs["domain"], "sandbox.example.com")
         self.assertEqual(files_sdk.connect.call_args.kwargs["domain"], "sandbox.example.com")
 
-        # Clearing domain reverts to omitting domain from runtime config.
+        # Clearing domain returns the official endpoint explicitly.
         cleared = self.client.put(
             "/skill-sandbox/config",
             {"provider": "e2b", "enabled": True, "apiKey": "default-key", "domain": ""},
@@ -816,13 +842,17 @@ class LocalSandboxTests(TestCase):
         self.assertEqual(cleared.json()["data"]["domain"], "")
         runtime_default = self.client.get(RUNTIME, {"uid": self.owner.pk}, **TOKEN_HEADER)
         self.assertEqual(runtime_default.status_code, 200, runtime_default.content)
-        self.assertNotIn("domain", runtime_default.json()["data"])
+        self.assertEqual(runtime_default.json()["data"]["domain"], "e2b.app")
 
     @override_settings(E2B_DOMAIN="env-sandbox.example.com")
     @patch("e2b.Sandbox.create")
     def test_e2b_domain_env_fallback_and_db_override_precedence(self, create):
         row = SandboxConfig.objects.create(
-            uid=self.owner.pk, enabled=True, provider="e2b", api_key="test-key", domain=""
+            uid=self.owner.pk,
+            enabled=True,
+            provider="e2b",
+            api_key="test-key",
+            api_key_domain="env-sandbox.example.com",
         )
         config_res = self.client.get("/skill-sandbox/config").json()["data"]
         self.assertEqual(config_res["domain"], "")
@@ -847,8 +877,8 @@ class LocalSandboxTests(TestCase):
         )
 
         # Explicit DB domain overrides E2B_DOMAIN setting.
-        row.domain = "override.example.com"
-        row.save(update_fields=["domain"])
+        row.domain = row.api_key_domain = "override.example.com"
+        row.save(update_fields=["domain", "api_key_domain"])
         override_res = self.client.get(RUNTIME, {"uid": self.owner.pk}, **TOKEN_HEADER)
         self.assertEqual(override_res.status_code, 200, override_res.content)
         self.assertEqual(override_res.json()["data"]["domain"], "override.example.com")
@@ -874,7 +904,9 @@ class LocalSandboxTests(TestCase):
             ("https://invalid", "a.example.com", ""),
         )
         for default, saved, requested in cases:
-            SandboxConfig.objects.filter(pk=row.pk).update(domain=saved)
+            SandboxConfig.objects.filter(pk=row.pk).update(
+                domain=saved, api_key_domain=saved or default or "e2b.app"
+            )
             before = SandboxConfig.objects.filter(pk=row.pk).values().get()
             for method, path in (("post", "test"), ("put", "config")):
                 for enabled in (True, False):
@@ -922,7 +954,9 @@ class LocalSandboxTests(TestCase):
                 override_settings(E2B_DOMAIN=default),
             ):
                 SandboxConfig.objects.filter(pk=row.pk).update(
-                    domain=saved, last_test_status="success"
+                    domain=saved,
+                    api_key_domain=saved or default or "e2b.app",
+                    last_test_status="success",
                 )
                 payload = {
                     "provider": "e2b",
@@ -956,6 +990,7 @@ class LocalSandboxTests(TestCase):
                 SandboxConfig.objects.filter(pk=row.pk).update(
                     domain="a.example.com",
                     api_key="key-a",
+                    api_key_domain="a.example.com",
                     last_test_status="success",
                     last_test_message="ok",
                     last_test_time=timezone.now(),
@@ -976,3 +1011,126 @@ class LocalSandboxTests(TestCase):
                     self.assertIsNone(data["lastTestStatus"])
                     self.assertIsNone(data["lastTestMessage"])
                     self.assertIsNone(data["lastTestTime"])
+
+    @patch("astron_console.resources.e2b_files.Sandbox")
+    @patch("e2b.Sandbox.create")
+    def test_key_is_withheld_after_the_deployment_default_changes(self, create, files_sdk):
+        files_sdk.list.return_value.has_next = False
+        files_url = f"/agents/{self.agent.pk}/sandbox-files"
+        masked_payload = {"provider": "e2b", "enabled": True, "apiKeyMasked": True, "domain": ""}
+
+        def save(**fields):
+            return self.client.put(
+                "/skill-sandbox/config",
+                {"provider": "e2b", "enabled": True, "domain": "", **fields},
+                content_type="application/json",
+            )
+
+        def probe():
+            return self.client.post(
+                "/skill-sandbox/test", masked_payload, content_type="application/json"
+            )
+
+        def runtime():
+            return self.client.get(RUNTIME, {"uid": self.owner.pk}, **TOKEN_HEADER)
+
+        def assert_usable(key, endpoint):
+            create.reset_mock()
+            files_sdk.list.reset_mock()
+            self.assertEqual(probe().status_code, 200)
+            self.assertEqual(save(apiKeyMasked=True).status_code, 200)
+            self.assertEqual(self.client.get(files_url).status_code, 200)
+            for call in (create.call_args, files_sdk.list.call_args):
+                self.assertEqual((call.kwargs["api_key"], call.kwargs["domain"]), (key, endpoint))
+            data = runtime().json()["data"]
+            self.assertEqual((data["apiKey"], data["domain"]), (key, endpoint))
+
+        with override_settings(E2B_DOMAIN=""):
+            self.assertEqual(save(apiKey="old-key").status_code, 200)
+            assert_usable("old-key", "e2b.app")
+            listed = SimpleNamespace(
+                sandbox_id="sbx",
+                state=SandboxState.RUNNING,
+                metadata=workspace_metadata(self.agent, "agent"),
+            )
+            report = SimpleNamespace(
+                type=FileType.FILE,
+                symlink_target=None,
+                path="/home/user/workspace/report.txt",
+                size=2,
+                modified_time=timezone.now(),
+            )
+            paginator = files_sdk.list.return_value
+            paginator.has_next = True
+
+            def page(**kwargs):
+                paginator.has_next = False
+                return [listed]
+
+            paginator.next_items.side_effect = page
+            files_sdk.connect.return_value.files.list.return_value = [report]
+            entry = self.client.get(files_url).json()["data"]["entries"][0]
+        with override_settings(E2B_DOMAIN="E2B.app"):
+            assert_usable("old-key", "e2b.app")
+
+        SandboxConfig.objects.update(last_test_status="success")
+        before = SandboxConfig.objects.values().get()
+        # An unreadable default is no reason to release the key either.
+        for default in ("b.example.com", "https://invalid"):
+            with self.subTest(default=default), override_settings(E2B_DOMAIN=default):
+                create.reset_mock()
+                files_sdk.reset_mock()
+                shown = self.client.get("/skill-sandbox/config").json()["data"]
+                self.assertEqual(shown["apiKeyDomain"], "e2b.app")
+                self.assertIsNone(shown["lastTestStatus"])
+                download = self.client.get(
+                    files_url + "/download", {"path": entry["path"], "fileRef": entry["fileRef"]}
+                )
+                broker = runtime()
+                self.assertEqual(broker.status_code, 404)
+                for result in (
+                    probe(),
+                    save(apiKeyMasked=True),
+                    self.client.get(files_url),
+                    download,
+                ):
+                    self.assertEqual(result.status_code, 400, result.content)
+                    self.assertNotIn(b"old-key", result.content)
+                self.assertNotIn(b"old-key", broker.content)
+                create.assert_not_called()
+                self.assertEqual(files_sdk.mock_calls, [])
+                self.assertEqual(SandboxConfig.objects.values().get(), before)
+
+        with override_settings(E2B_DOMAIN="b.example.com"):
+            self.assertEqual(save(apiKey="new-key").status_code, 200)
+            assert_usable("new-key", "b.example.com")
+
+    def test_upgrade_binds_existing_keys_to_the_official_endpoint_only(self):
+        rows = {
+            name: SandboxConfig.objects.create(uid=name, provider="e2b", enabled=True, **fields)
+            for name, fields in (
+                ("existing", {"api_key": "old-key"}),
+                ("own-domain", {"api_key": "old-key", "domain": "a.example.com"}),
+                ("empty", {"api_key": ""}),
+                ("missing", {"api_key": None}),
+            )
+        }
+        migration = import_module(
+            "astron_console.resources.migrations.0010_sandboxconfig_api_key_domain"
+        )
+        with override_settings(E2B_DOMAIN="b.example.com"):
+            migration.bind_existing_keys(apps, SimpleNamespace(connection=connection))
+            for row in rows.values():
+                row.refresh_from_db()
+                with self.assertRaises(ValidationError):
+                    e2b_connection(row)
+        self.assertEqual(
+            {name: row.api_key_domain for name, row in rows.items()},
+            {"existing": "e2b.app", "own-domain": "", "empty": "", "missing": ""},
+        )
+        with override_settings(E2B_DOMAIN=""):
+            self.assertEqual(
+                e2b_connection(rows["existing"]), {"api_key": "old-key", "domain": "e2b.app"}
+            )
+            with self.assertRaises(ValidationError):
+                e2b_connection(rows["own-domain"])

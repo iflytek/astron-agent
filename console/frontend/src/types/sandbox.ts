@@ -5,6 +5,8 @@ export interface SkillSandboxConfig {
   apiKeyMasked?: boolean;
   domain?: string;
   defaultDomain?: string;
+  /** The endpoint the saved API key was entered for. */
+  apiKeyDomain?: string;
   timeoutSeconds: number;
   allowInternetAccess: boolean;
   e2bAllowInternetAccess?: boolean;

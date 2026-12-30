@@ -270,7 +270,7 @@ async def test_code_runtime_config_fetch_uses_deployment_scope_and_token(
     )
     monkeypatch.setenv(RUNTIME_CREDENTIAL_TOKEN_ENV, deployment_token)
     monkeypatch.delenv(RUNTIME_CREDENTIAL_TOKEN_FILE_ENV, raising=False)
-    monkeypatch.delenv("E2B_DOMAIN", raising=False)
+    monkeypatch.setenv("E2B_DOMAIN", "ignored.example.com")
     monkeypatch.setattr(
         "workflow.engine.nodes.code.executor.e2b.e2b_executor.aiohttp.ClientSession",
         FakeSession,
@@ -280,7 +280,7 @@ async def test_code_runtime_config_fetch_uses_deployment_scope_and_token(
         ephemeral_api_key,
         77,
         True,
-        None,
+        "e2b.app",
     )
     assert request == {
         "url": "http://console-hub:8080/skill-sandbox/internal-runtime-config",
@@ -605,7 +605,7 @@ async def test_code_executor_creates_e2b_with_only_fetched_ephemeral_key(
     )
     monkeypatch.setattr(
         "workflow.engine.nodes.code.executor.e2b.e2b_executor._fetch_e2b_runtime_config",
-        AsyncMock(return_value=(ephemeral_api_key, 12, False, None)),
+        AsyncMock(return_value=(ephemeral_api_key, 12, False, "e2b.app")),
     )
     monkeypatch.setattr(
         "workflow.engine.nodes.code.executor.e2b.e2b_executor._fetch_runtime_policy",
@@ -644,7 +644,7 @@ async def test_code_executor_creates_e2b_with_only_fetched_ephemeral_key(
     assert create_kwargs["api_key"] == ephemeral_api_key
     assert create_kwargs["timeout"] == 12
     assert create_kwargs["allow_internet_access"] is False
-    assert "domain" not in create_kwargs
+    assert create_kwargs["domain"] == "e2b.app"
     if console:
         assert create_kwargs["metadata"]["astron_workspace"] == "authorized-workflow"
         kill.assert_not_awaited()
@@ -654,7 +654,7 @@ async def test_code_executor_creates_e2b_with_only_fetched_ephemeral_key(
 
 
 @pytest.mark.asyncio
-async def test_code_executor_passes_custom_domain_and_env_fallback(
+async def test_code_executor_passes_console_domain_and_ignores_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from workflow.engine.nodes.code.executor.e2b.e2b_executor import _e2b_policy
@@ -667,7 +667,7 @@ async def test_code_executor_passes_custom_domain_and_env_fallback(
             "timeoutSeconds": 20,
             "allowInternetAccess": False,
         }
-    ) == ("ephemeral-key", 20, False, "env-flow.example.com")
+    ) == ("ephemeral-key", 20, False, "e2b.app")
     assert _e2b_policy(
         {
             "provider": "e2b",

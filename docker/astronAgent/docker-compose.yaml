@@ -622,7 +622,6 @@ services:
       LOCAL_SANDBOX_URL: "http://local-sandbox-runner:8090"
       SKILL_SANDBOX_RUNTIME_CREDENTIAL_TOKEN_FILE: "/app/secrets/runtime/sandbox-runtime-credential-token"
       SKILL_SANDBOX_RUNTIME_CONFIG_URL: "http://console-hub:8080/skill-sandbox/internal-runtime-config"
-      E2B_DOMAIN: "${E2B_DOMAIN:-}"
       SKILL_RESOURCE_TRUSTED_ORIGIN: "${OSS_REMOTE_ENDPOINT:-http://minio.localhost:${EXPOSE_MINIO_PORT:-18998}}"
       SKILL_RESOURCE_TRUSTED_BUCKET: "${OSS_BUCKET_CONSOLE:-console-oss}"
       AGENT_WORKSPACE_S3_ENDPOINT: "${AGENT_WORKSPACE_S3_ENDPOINT:-${OSS_ENDPOINT:-http://minio:${EXPOSE_MINIO_PORT:-18998}}}"
@@ -771,7 +770,6 @@ services:
       LOCAL_SANDBOX_URL: "http://local-sandbox-runner:8090"
       SKILL_SANDBOX_RUNTIME_CREDENTIAL_TOKEN_FILE: "/app/secrets/runtime/sandbox-runtime-credential-token"
       SKILL_SANDBOX_RUNTIME_CONFIG_URL: "http://console-hub:8080/skill-sandbox/internal-runtime-config"
-      E2B_DOMAIN: "${E2B_DOMAIN:-}"
     depends_on:
       internal-credentials-init:
         condition: service_completed_successfully

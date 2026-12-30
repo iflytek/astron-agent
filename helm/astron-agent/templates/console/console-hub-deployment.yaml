@@ -144,6 +144,10 @@ spec:
         {{- if hasKey $serviceDefaults $key }}
         - name: {{ upper (snakecase $key) }}
           value: {{ default (get $serviceDefaults $key) $value | quote }}
+        {{- else if eq $key "e2bDomain" }}
+        {{- /* snakecase would render E_2B_DOMAIN */}}
+        - name: E2B_DOMAIN
+          value: {{ $value | quote }}
         {{- else if eq $key "ossEndpoint" }}
         - name: {{ upper (snakecase $key) }}
           value: {{ include "astron-agent.minioEndpoint" $ | quote }}

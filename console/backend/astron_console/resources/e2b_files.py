@@ -50,13 +50,9 @@ def workspace_metadata(resource, kind):
 
 
 def _e2b_options(config, timeout=REQUEST_TIMEOUT):
-    from .sandbox import effective_e2b_domain
+    from .sandbox import e2b_connection
 
-    options = {"api_key": config.api_key, "request_timeout": timeout}
-    domain = effective_e2b_domain(config)
-    if domain:
-        options["domain"] = domain
-    return options
+    return {**e2b_connection(config), "request_timeout": timeout}
 
 
 def list_files(resource, kind, config, after):

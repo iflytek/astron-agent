@@ -46,7 +46,7 @@ RUNTIME_CREDENTIAL_TOKEN_FILE_ENV = "SKILL_SANDBOX_RUNTIME_CREDENTIAL_TOKEN_FILE
 RUNTIME_CREDENTIAL_HEADER = "X-Skill-Sandbox-Runtime-Credential-Token"
 MIN_RUNTIME_CREDENTIAL_TOKEN_LENGTH = 32
 RUNTIME_CONFIG_PATH = "/skill-sandbox/internal-runtime-config"
-E2B_DOMAIN_ENV = "E2B_DOMAIN"
+E2B_SDK_DOMAIN = "e2b.app"
 _DOMAIN_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 SANDBOX_RUNTIME_CONFIG_ERROR = "Sandbox runtime configuration is unavailable"
 SANDBOX_INITIALIZATION_ERROR = "Sandbox initialization failed"
@@ -325,17 +325,13 @@ def _normalize_e2b_domain(value: Any) -> str | None:
     return candidate
 
 
-def _load_env_e2b_domain() -> str | None:
-    return _normalize_e2b_domain(os.getenv(E2B_DOMAIN_ENV))
-
-
 async def _fetch_e2b_runtime_config(
     sandbox_config: dict[str, Any],
-) -> tuple[str, int, bool, str | None]:
+) -> tuple[str, int, bool, str]:
     return _e2b_policy(await _fetch_runtime_policy(sandbox_config))
 
 
-def _e2b_policy(data: dict[str, Any]) -> tuple[str, int, bool, str | None]:
+def _e2b_policy(data: dict[str, Any]) -> tuple[str, int, bool, str]:
     try:
         provider = data.get("provider")
         api_key = data.get("apiKey")
@@ -353,7 +349,9 @@ def _e2b_policy(data: dict[str, Any]) -> tuple[str, int, bool, str | None]:
             raise ValueError
         if not isinstance(allow_internet_access, bool):
             raise ValueError
-        domain = _normalize_e2b_domain(data.get("domain")) or _load_env_e2b_domain()
+        # Console decides which endpoint the key is for. A Console that names none
+        # only has keys for the official one; this process's E2B_DOMAIN must not apply.
+        domain = _normalize_e2b_domain(data.get("domain")) or E2B_SDK_DOMAIN
         return api_key.strip(), timeout_seconds, allow_internet_access, domain
     except Exception:
         raise RuntimeError(SANDBOX_RUNTIME_CONFIG_ERROR) from None
@@ -556,6 +554,7 @@ async def _create_e2b_sandbox(
         ) from None
     create_kwargs: dict[str, Any] = {
         "api_key": api_key,
+        "domain": domain,
         "timeout": execution_timeout,
         "allow_internet_access": allow_internet_access,
         "metadata": {
@@ -564,8 +563,6 @@ async def _create_e2b_sandbox(
             **(policy.get("workspaceMetadata", {}) if policy else {}),
         },
     }
-    if domain:
-        create_kwargs["domain"] = domain
     try:
         sandbox = await AsyncSandbox.create(**create_kwargs)
     except Exception:

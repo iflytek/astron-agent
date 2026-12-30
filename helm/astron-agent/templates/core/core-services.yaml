@@ -299,10 +299,6 @@ spec:
               key: {{ include "astron-agent.sandboxRuntimeCredentialSecretKey" $ }}
         - name: SKILL_SANDBOX_RUNTIME_CONFIG_URL
           value: {{ printf "http://%s-console-hub:%d/skill-sandbox/internal-runtime-config" (include "astron-agent.fullname" $) ($.Values.consoleHub.service.port | int) | quote }}
-        {{- if $.Values.consoleHub.env.e2bDomain }}
-        - name: E2B_DOMAIN
-          value: {{ $.Values.consoleHub.env.e2bDomain | quote }}
-        {{- end }}
         {{- end }}
         {{- if eq $serviceName "coreAgent" }}
         # Remote Skill resources are accepted only from the same exact origin

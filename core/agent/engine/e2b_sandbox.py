@@ -91,14 +91,13 @@ class E2BAgentSandbox(StateBackend, SandboxBackendProtocol):
             )
         create_kwargs: dict[str, Any] = {
             "api_key": api_key,
+            "domain": domain,
             # Keep the workspace across model decisions. The configured
             # timeout still bounds each command. Browsable instances expire in E2B.
             "timeout": MAX_SANDBOX_TIMEOUT_SECONDS,
             "allow_internet_access": allow_internet,
             "metadata": metadata or None,
         }
-        if domain:
-            create_kwargs["domain"] = domain
         try:
             sandbox = await AsyncSandbox.create(**create_kwargs)
             self._sandbox = sandbox

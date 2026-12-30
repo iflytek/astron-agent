@@ -32,6 +32,7 @@ WRITE = "ToolBoxController_updateTool_PUT"
 DOMAIN_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 INVALID_DOMAIN_MESSAGE = "E2B 域名格式无效，请仅填写主机名（例如 e2b.example.com）"
 E2B_SDK_DOMAIN = "e2b.app"
+STALE_KEY_MESSAGE = "E2B 接入地址已更改，请重新输入 API Key"
 
 
 def normalize_e2b_domain(value):
@@ -84,22 +85,20 @@ def default_e2b_domain(*, strict=True):
     return normalize_e2b_domain(raw)
 
 
-def effective_e2b_domain(row):
-    domain = normalize_e2b_domain(getattr(row, "domain", ""))
-    return domain or default_e2b_domain()
+def e2b_endpoint(domain):
+    """The endpoint a configured domain resolves to under the current deployment default."""
+    return normalize_e2b_domain(domain) or default_e2b_domain() or E2B_SDK_DOMAIN
 
 
-def e2b_endpoint_changed(previous, current):
-    """Whether a saved API key would be sent to a different endpoint; unknown counts as changed."""
-    if previous == current:
-        return False
-    try:
-        default = default_e2b_domain() or E2B_SDK_DOMAIN
-        return (normalize_e2b_domain(previous) or default) != (
-            normalize_e2b_domain(current) or default
-        )
-    except ValidationError:
-        return True
+def e2b_connection(row):
+    """The key and endpoint for the SDK, refused unless the key was entered for that endpoint.
+
+    The domain is always explicit: without one the SDK reads E2B_DOMAIN by itself.
+    """
+    endpoint = e2b_endpoint(row.domain)
+    if not row.api_key or row.api_key_domain != endpoint:
+        raise ValidationError(STALE_KEY_MESSAGE)
+    return {"api_key": row.api_key, "domain": endpoint}
 
 
 def sandbox_config(scope):
@@ -192,6 +191,7 @@ def masked(row):
             "apiKey": "",
             "apiKeyMasked": False,
             "domain": "",
+            "apiKeyDomain": "",
             "defaultDomain": default_e2b_domain(strict=False),
             "timeoutSeconds": row.timeout_seconds,
             "allowInternetAccess": False,
@@ -204,6 +204,12 @@ def masked(row):
         defaultDomain=default_e2b_domain(strict=False),
         localAvailable=available(),
     )
+    if row.provider == "e2b":
+        try:
+            e2b_connection(row)
+        except ValidationError:
+            # A result for the endpoint the key was entered for says nothing about this one.
+            result.update(lastTestStatus=None, lastTestMessage=None, lastTestTime=None)
     if row.provider == "docker":
         result["e2bAllowInternetAccess"] = row.allow_internet_access
         result["allowInternetAccess"] = False
@@ -231,15 +237,15 @@ def validated_config(request):
         row.allow_internet_access = payload.get("allowInternetAccess", row.allow_internet_access)
         if not isinstance(row.allow_internet_access, bool):
             raise ValidationError("allowInternetAccess格式无效")
-        saved_key, saved_domain = row.api_key, row.domain
+        saved = (row.api_key or "", row.api_key_domain)
         if "domain" in payload:
             row.domain = normalize_e2b_domain(payload.get("domain"))
-        endpoint_changed = e2b_endpoint_changed(saved_domain, row.domain)
         if payload.get("apiKeyMasked") is not True:
             row.api_key = text(payload, "apiKey", limit=1024)
-        elif endpoint_changed and saved_key:
-            raise ValidationError("E2B 接入地址已更改，请重新输入 API Key")
-        connection_changed |= endpoint_changed or (row.api_key or "") != (saved_key or "")
+            row.api_key_domain = e2b_endpoint(row.domain) if row.api_key else ""
+        elif row.api_key:
+            e2b_connection(row)
+        connection_changed |= (row.api_key or "", row.api_key_domain) != saved
         if row.enabled and not row.api_key:
             raise ValidationError("启用沙箱需要 API Key")
     elif row.enabled and not available():
@@ -295,17 +301,12 @@ def test(request):
     row = validated_config(request)
     if not row.api_key:
         raise ValidationError("API Key必填")
-    domain = effective_e2b_domain(row)
-    create_kwargs = {
-        "api_key": row.api_key,
-        "timeout": 60,
-        "allow_internet_access": row.allow_internet_access,
-    }
-    if domain:
-        create_kwargs["domain"] = domain
+    credentials = e2b_connection(row)
     sandbox = None
     try:
-        sandbox = Sandbox.create(**create_kwargs)
+        sandbox = Sandbox.create(
+            **credentials, timeout=60, allow_internet_access=row.allow_internet_access
+        )
         if not sandbox.is_running():
             raise UpstreamError("沙箱连接测试失败")
         row.last_test_status = "success"
@@ -364,15 +365,18 @@ def runtime(request):
         return no_store(docker_runtime(request, scope, agent, workflow, row))
     if row.provider != "e2b" or not row.api_key:
         raise Http404
-    domain = effective_e2b_domain(row)
+    try:
+        credentials = e2b_connection(row)
+    except ValidationError:
+        logger.warning("Sandbox key withheld: not valid for the current endpoint id=%s", row.pk)
+        raise Http404 from None
     data = {
         "provider": row.provider,
-        "apiKey": row.api_key,
+        "apiKey": credentials["api_key"],
+        "domain": credentials["domain"],
         "timeoutSeconds": row.timeout_seconds,
         "allowInternetAccess": row.allow_internet_access,
     }
-    if domain:
-        data["domain"] = domain
     if request.GET.get("rootId"):
         from .e2b_files import workspace_metadata
 

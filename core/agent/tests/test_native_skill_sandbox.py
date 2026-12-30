@@ -30,7 +30,7 @@ def remote_sandbox(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(
         e2b_sandbox,
         "_fetch_e2b_runtime_config",
-        AsyncMock(return_value=("key", 60, False, None)),
+        AsyncMock(return_value=("key", 60, False, "e2b.app")),
     )
     return remote
 
@@ -115,7 +115,7 @@ async def test_console_e2b_files_remain_available_until_provider_expiry(
         result = await backend.awrite("/today.txt", "today")
         assert result.error is None
     assert remote_sandbox.create.await_args.kwargs["metadata"] == metadata
-    assert "domain" not in remote_sandbox.create.await_args.kwargs
+    assert remote_sandbox.create.await_args.kwargs["domain"] == "e2b.app"
     remote_sandbox.kill.assert_not_awaited()
 
 
@@ -241,6 +241,7 @@ async def test_native_shell_mounts_once_limits_timeout_and_returns_artifact_link
     )
     remote_sandbox.create.assert_awaited_once_with(
         api_key="key",
+        domain="e2b.app",
         timeout=sandbox_provider.MAX_SANDBOX_TIMEOUT_SECONDS,
         allow_internet_access=False,
         metadata=None,

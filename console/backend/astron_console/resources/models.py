@@ -319,6 +319,8 @@ class SandboxConfig(models.Model):
     enabled = StoredBooleanField(default=False)
     api_key = models.CharField(max_length=1024, null=True, blank=True)
     domain = models.CharField(max_length=255, default="", blank=True)
+    # The effective endpoint api_key was entered for; the key is never sent anywhere else.
+    api_key_domain = models.CharField(max_length=255, default="", blank=True)
     timeout_seconds = models.IntegerField(default=60)
     allow_internet_access = StoredBooleanField(default=False)
     last_test_status = models.CharField(max_length=32, null=True, blank=True)

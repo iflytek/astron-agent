@@ -13,12 +13,8 @@ const compiled = ts.transpileModule(
 ).outputText;
 const exports = {};
 new Function('exports', compiled)(exports);
-const {
-  apiKeyForDomain,
-  currentTestResult,
-  isEndpointChanged,
-  isValidE2BDomain,
-} = exports;
+const { apiKeyForDomain, currentTestResult, isValidE2BDomain, needsFreshKey } =
+  exports;
 
 const MASK = '********';
 const savedConfig = overrides => ({
@@ -26,6 +22,7 @@ const savedConfig = overrides => ({
   apiKey: MASK,
   apiKeyMasked: true,
   domain: 'a.example.com',
+  apiKeyDomain: 'a.example.com',
   defaultDomain: '',
   ...overrides,
 });
@@ -39,18 +36,29 @@ test('validates explicit ports at their boundaries', () => {
   }
 });
 
-test('compares effective endpoints, including the deployment default', () => {
+test('compares the effective endpoint with the one the key is bound to', () => {
   const saved = savedConfig();
-  assert.equal(isEndpointChanged(' A.Example.COM ', saved), false);
-  assert.equal(isEndpointChanged('a.example.com:8443', saved), true);
-  assert.equal(isEndpointChanged('', saved), true);
-  assert.equal(
-    isEndpointChanged('e2b.app', savedConfig({ domain: '' })),
-    false
-  );
-  const env = savedConfig({ domain: '', defaultDomain: 'env.example.com' });
-  assert.equal(isEndpointChanged('env.example.com', env), false);
-  assert.equal(isEndpointChanged('e2b.app', env), true);
+  assert.equal(needsFreshKey(' A.Example.COM ', saved), false);
+  assert.equal(needsFreshKey('a.example.com:8443', saved), true);
+  assert.equal(needsFreshKey('', saved), true);
+  const official = savedConfig({ domain: '', apiKeyDomain: 'e2b.app' });
+  assert.equal(needsFreshKey('', official), false);
+  assert.equal(needsFreshKey('e2b.app', official), false);
+  assert.equal(needsFreshKey('', savedConfig({ apiKeyDomain: '' })), true);
+  assert.equal(needsFreshKey('', savedConfig({ apiKeyMasked: false })), false);
+});
+
+test('asks for a key when only the deployment default changed', () => {
+  const saved = savedConfig({
+    domain: '',
+    apiKeyDomain: 'e2b.app',
+    defaultDomain: 'b.example.com',
+  });
+  assert.equal(needsFreshKey(saved.domain, saved), true);
+  assert.equal(apiKeyForDomain(saved, saved), '');
+  // Naming the endpoint of the key explicitly makes the key usable again.
+  assert.equal(needsFreshKey('e2b.app', saved), false);
+  assert.equal(apiKeyForDomain({ domain: 'e2b.app', apiKey: '' }, saved), MASK);
 });
 
 test('clears the masked key for a new endpoint and keeps a fresh key', () => {

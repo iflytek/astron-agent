@@ -39,24 +39,32 @@ export function isValidE2BDomain(raw: string): boolean {
   );
 }
 
-export function isEndpointChanged(
+const endpointOf = (
+  domain: string | undefined,
+  saved: SkillSandboxConfig
+): string =>
+  normalizeDomain(domain) ||
+  normalizeDomain(saved.defaultDomain) ||
+  E2B_SDK_DOMAIN;
+
+/** Whether the saved key was entered for another endpoint than the domain resolves to now. */
+export function needsFreshKey(
   domain: string | undefined,
   saved: SkillSandboxConfig
 ): boolean {
-  const fallback = normalizeDomain(saved.defaultDomain) || E2B_SDK_DOMAIN;
   return (
-    (normalizeDomain(domain) || fallback) !==
-    (normalizeDomain(saved.domain) || fallback)
+    Boolean(saved.apiKeyMasked) &&
+    endpointOf(domain, saved) !== saved.apiKeyDomain
   );
 }
 
-/** The key field after a domain edit: the saved key's mask is only valid for the saved endpoint. */
+/** The key field for a domain: the saved key's mask only stands for the endpoint of that key. */
 export function apiKeyForDomain(
   values: Connection,
   saved: SkillSandboxConfig
 ): string {
   if (!saved.apiKeyMasked) return values.apiKey;
-  if (isEndpointChanged(values.domain, saved)) {
+  if (needsFreshKey(values.domain, saved)) {
     return values.apiKey === saved.apiKey ? '' : values.apiKey;
   }
   return values.apiKey || saved.apiKey;
@@ -72,10 +80,8 @@ export function currentTestResult(
   const applies = (connection: Connection): boolean =>
     provider !== 'e2b' ||
     (values.apiKey === connection.apiKey &&
-      !isEndpointChanged(values.domain, {
-        ...saved,
-        domain: connection.domain,
-      }));
+      endpointOf(values.domain, saved) ===
+        endpointOf(connection.domain, saved));
   if (probe && applies(probe.connection)) return probe.result;
   return provider === saved.provider && applies(saved) ? saved : null;
 }

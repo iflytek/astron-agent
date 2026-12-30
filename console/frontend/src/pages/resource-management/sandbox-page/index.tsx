@@ -35,7 +35,7 @@ import type { RuleObject } from 'rc-field-form/es/interface';
 import {
   apiKeyForDomain,
   currentTestResult,
-  isEndpointChanged,
+  needsFreshKey,
   isValidE2BDomain,
   type ProbeResult,
 } from './connection';
@@ -431,6 +431,7 @@ function SandboxConfiguration(): React.ReactElement {
     if (!loaded || loading) return;
     form.setFieldsValue({
       ...loadedConfig,
+      apiKey: apiKeyForDomain(loadedConfig, loadedConfig),
       ...(provider === 'e2b' && {
         allowInternetAccess:
           loadedConfig.e2bAllowInternetAccess ??
@@ -507,12 +508,17 @@ function SandboxConfiguration(): React.ReactElement {
     }
   };
 
-  const activeStatus = loadedConfig.enabled ? (
+  const staleKey =
+    loadedConfig.provider === 'e2b' &&
+    needsFreshKey(loadedConfig.domain, loadedConfig);
+  const activeStatus = !loadedConfig.enabled ? (
+    <Tag>未启用</Tag>
+  ) : staleKey ? (
+    <Tag color="warning">需重新输入 API Key</Tag>
+  ) : (
     <Tag color="success" icon={<CheckCircleOutlined />}>
       已启用
     </Tag>
-  ) : (
-    <Tag>未启用</Tag>
   );
   const modalResult = currentTestResult(
     editing,
@@ -592,11 +598,7 @@ function SandboxConfiguration(): React.ReactElement {
         provider={editing ?? 'e2b'}
         localAvailable={Boolean(loadedConfig.localAvailable)}
         defaultDomain={loadedConfig.defaultDomain}
-        apiKeyRequired={
-          !apiKey &&
-          Boolean(loadedConfig.apiKeyMasked) &&
-          isEndpointChanged(domain, loadedConfig)
-        }
+        apiKeyRequired={!apiKey && needsFreshKey(domain, loadedConfig)}
         open={editing !== null}
         loading={loading}
         saving={saving}
