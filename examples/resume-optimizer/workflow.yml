@@ -1,0 +1,1021 @@
+flowMeta:
+  dslVersion: v1
+  name: 简历智优通
+  description: 基于多模型工作流的智能简历分析与求职辅助系统，支持 PDF 简历 OCR 解析、多轮问答补全、能力评估与岗位推荐；免责声明：本工作流仅作求职分析与表达优化辅助工具，不构成招聘录用保证或权威职业评估，需搭配用户自配对话模型、OCR
+    插件（处理 PDF 时）及人工判断共同使用
+  avatarIcon: https://oss-beijing-m8.openstorage.cn/SparkBotProd/icon/generate/cht000b7aec%40dx19a33e72b6eb8f3550.jpg
+  avatarColor: '#FFEAD5'
+  edgeType: null
+  category: 24
+  advancedConfig:
+    prologue:
+      enabled: true
+      inputExample:
+      - ''
+      - ''
+      - ''
+    textToSpeech:
+      enabled: true
+      vcn_cn: x4_lingxiaoqi
+      vcn_en: x4_EnUs_Luna
+    needGuide: false
+dependencyManifest:
+- type: tool
+  nodeId: plugin::9c61f31d-81aa-4be6-989b-a8c8cb82c040
+  sourceId: tool@afb05b619421000
+- type: model
+  nodeId: spark-llm::afc4c3fe-d316-4e12-80aa-0d3b7f4ac747
+  sourceId: '1'
+- type: model
+  nodeId: spark-llm::192671c7-ba5d-4856-9cd4-b2b14d1dbcb3
+  sourceId: '1'
+- type: model
+  nodeId: spark-llm::f6018345-92c8-4589-b319-7f5b3044d017
+  sourceId: '1'
+- type: model
+  nodeId: question-answer::7d65a2a2-7bff-4dbf-877e-51687beee194
+  sourceId: '1'
+flowData:
+  nodes:
+  - id: node-start::d61b0f71-87ee-475e-93ba-f1607f0ce783
+    dragging: false
+    selected: false
+    width: 361
+    height: 73
+    position:
+      x: 0
+      y: 315.78296422958374
+    positionAbsolute:
+      x: -285.732189354276
+      y: 19.656782237801167
+    type: 开始节点
+    data:
+      allowInputReference: false
+      allowOutputReference: true
+      label: 开始
+      status: ''
+      nodeMeta:
+        aliasName: 开始节点
+        nodeType: 基础节点
+      inputs: []
+      outputs:
+      - id: 0918514b-72a8-4646-8dd9-ff4a8fc26d44
+        name: AGENT_USER_INPUT
+        nameErrMsg: ''
+        schema:
+          type: string
+          default: 用户本轮对话输入内容
+        required: true
+        deleteDisabled: true
+      - id: 20d0259c-99b7-4e76-985f-f54a50a539db
+        name: PDF
+        nameErrMsg: ''
+        schema:
+          type: string
+          properties: []
+          default: PDF格式简历
+        allowedFileType:
+        - pdf
+        fileType: file
+        required: false
+        customParameterType: xfyun-file
+      nodeParam:
+        setAnswerContentErrMsg: 输出中变量名校验不通过,自动生成JSON失败
+      icon: https://oss-beijing-m8.openstorage.cn/pro-bucket/sparkBot/common/workflow/icon/start-node-icon.png
+      description: 工作流的开启节点，用于定义流程调用所需的业务变量信息。
+      updatable: false
+  - id: node-end::cda617af-551e-462e-b3b8-3bb9a041bf88
+    dragging: false
+    selected: false
+    width: 361
+    height: 73
+    position:
+      x: 4032.1768522262573
+      y: 153.91146540641785
+    positionAbsolute:
+      x: 2653.3479853327804
+      y: 42.039096499026414
+    type: 结束节点
+    data:
+      allowInputReference: true
+      allowOutputReference: false
+      label: 结束
+      references:
+      - children:
+        - references:
+          - originId: spark-llm::afc4c3fe-d316-4e12-80aa-0d3b7f4ac747
+            id: 5b045acd-a32b-41ec-96a8-ff166e783cea
+            label: REASONING_CONTENT
+            type: string
+            value: REASONING_CONTENT
+            fileType: ''
+          - originId: spark-llm::afc4c3fe-d316-4e12-80aa-0d3b7f4ac747
+            id: 5b8ee86a-4206-49be-b242-746b7a724faa
+            label: output
+            type: string
+            value: output
+            fileType: ''
+          label: ''
+          value: ''
+        label: 大模型
+        parentNode: true
+        value: spark-llm::afc4c3fe-d316-4e12-80aa-0d3b7f4ac747
+      - children:
+        - references:
+          - originId: plugin::9c61f31d-81aa-4be6-989b-a8c8cb82c040
+            id: bdddff9d-6dc5-48c2-8b30-12d8061b5dc9
+            label: sid
+            type: string
+            value: sid
+            fileType: ''
+          - originId: plugin::9c61f31d-81aa-4be6-989b-a8c8cb82c040
+            id: d046ba6a-908d-4d30-93c2-441416351b0d
+            label: code
+            type: integer
+            value: code
+            fileType: ''
+          - originId: plugin::9c61f31d-81aa-4be6-989b-a8c8cb82c040
+            id: 12c85812-2b96-4a57-bd6c-0452ab91054b
+            label: message
+            type: string
+            value: message
+            fileType: ''
+          - originId: plugin::9c61f31d-81aa-4be6-989b-a8c8cb82c040
+            children:
+            - originId: plugin::9c61f31d-81aa-4be6-989b-a8c8cb82c040
+              id: 4cfabd6d-b280-4c23-acfa-eed04ed75f08
+              label: ocr_result
+              type: string
+              value: data.ocr_result
+              parentType: object
+              fileType: ''
+            - originId: plugin::9c61f31d-81aa-4be6-989b-a8c8cb82c040
+              id: 3bb3cfd6-59bb-444c-9dbd-e64d7db7498c
+              label: ocr_result_json
+              type: array-object
+              value: data.ocr_result_json
+              parentType: object
+              fileType: ''
+            id: 7aceb23c-1210-4ced-9597-99b56da1aceb
+            label: data
+            type: object
+            value: data
+            fileType: ''
+          label: ''
+          value: ''
+        label: OCR
+        parentNode: true
+        value: plugin::9c61f31d-81aa-4be6-989b-a8c8cb82c040
+      - children:
+        - references:
+          - originId: node-start::d61b0f71-87ee-475e-93ba-f1607f0ce783
+            id: 0918514b-72a8-4646-8dd9-ff4a8fc26d44
+            label: AGENT_USER_INPUT
+            type: string
+            value: AGENT_USER_INPUT
+            fileType: ''
+          - originId: node-start::d61b0f71-87ee-475e-93ba-f1607f0ce783
+            children: []
+            id: 20d0259c-99b7-4e76-985f-f54a50a539db
+            label: PDF
+            type: string
+            value: PDF
+            fileType: pdf
+          label: ''
+          value: ''
+        label: 开始
+        parentNode: true
+        value: node-start::d61b0f71-87ee-475e-93ba-f1607f0ce783
+      - children:
+        - references:
+          - originId: text-joiner::8d91c7ca-d492-481c-8a8b-70e12a90f3f3
+            id: 893bb011-23c4-4457-930b-adcbfbdc9496
+            label: output
+            type: string
+            value: output
+            fileType: ''
+          label: ''
+          value: ''
+        label: 文本处理
+        parentNode: true
+        value: text-joiner::8d91c7ca-d492-481c-8a8b-70e12a90f3f3
+      status: ''
+      nodeMeta:
+        aliasName: 结束节点
+        nodeType: 基础节点
+      inputs:
+      - id: 82de2b42-a059-4c98-bffb-b6b4800fcac9
+        name: output
+        nameErrMsg: ''
+        schema:
+          type: string
+          value:
+            type: ref
+            content:
+              name: output
+              id: 5b8ee86a-4206-49be-b242-746b7a724faa
+              nodeId: spark-llm::afc4c3fe-d316-4e12-80aa-0d3b7f4ac747
+            contentErrMsg: ''
+        fileType: ''
+      - id: df830e85-369f-417d-a920-eafbae1ffec0
+        name: output_file_empty
+        nameErrMsg: ''
+        schema:
+          type: string
+          value:
+            type: ref
+            content:
+              name: output
+              id: e0ddda0e-ba47-4512-8c3c-b4b8fbd59658
+              nodeId: spark-llm::f6018345-92c8-4589-b319-7f5b3044d017
+            contentErrMsg: ''
+        fileType: ''
+      outputs: []
+      nodeParam:
+        template: '{{output}}{{output_file_empty}}'
+        streamOutput: true
+        templateErrMsg: ''
+        outputMode: 1
+      icon: https://oss-beijing-m8.openstorage.cn/pro-bucket/sparkBot/common/workflow/icon/end-node-icon.png
+      description: 工作流的结束节点，用于输出工作流运行后的最终结果。
+      updatable: false
+  - id: plugin::9c61f31d-81aa-4be6-989b-a8c8cb82c040
+    dragging: false
+    selected: false
+    width: 361
+    height: 99
+    position:
+      x: 2688.117837905884
+      y: 11.940127611160278
+    positionAbsolute:
+      x: -39.012101905906206
+      y: 292.1262200809057
+    type: 工具
+    data:
+      allowInputReference: true
+      allowOutputReference: true
+      label: OCR
+      labelEdit: false
+      references:
+      - children:
+        - references:
+          - originId: node-start::d61b0f71-87ee-475e-93ba-f1607f0ce783
+            id: 0918514b-72a8-4646-8dd9-ff4a8fc26d44
+            label: AGENT_USER_INPUT
+            type: string
+            value: AGENT_USER_INPUT
+            fileType: ''
+          - originId: node-start::d61b0f71-87ee-475e-93ba-f1607f0ce783
+            children: []
+            id: 20d0259c-99b7-4e76-985f-f54a50a539db
+            label: PDF
+            type: string
+            value: PDF
+            fileType: pdf
+          label: ''
+          value: ''
+        label: 开始
+        parentNode: true
+        value: node-start::d61b0f71-87ee-475e-93ba-f1607f0ce783
+      status: ''
+      nodeMeta:
+        aliasName: 工具
+        nodeType: 工具
+      inputs:
+      - id: 35477398-4d64-4b46-a054-6b127ef06ed3
+        name: file_url
+        nameErrMsg: ''
+        schema:
+          type: string
+          value:
+            type: ref
+            content:
+              name: PDF
+              id: 20d0259c-99b7-4e76-985f-f54a50a539db
+              nodeId: node-start::d61b0f71-87ee-475e-93ba-f1607f0ce783
+            contentErrMsg: ''
+        description: 图片或pdf文件的url地址
+        required: true
+        disabled: false
+      - id: f75e640f-5af3-42c5-8322-d1d137a905ec
+        name: page_start
+        nameErrMsg: ''
+        schema:
+          type: integer
+          value:
+            type: literal
+            content: -1
+            contentErrMsg: ''
+        description: PDF 起始页码，-1 表示全部页码
+        required: false
+        disabled: false
+      - id: ddd5b7c7-7831-4978-9bef-f2c818afa36f
+        name: page_end
+        nameErrMsg: ''
+        schema:
+          type: integer
+          value:
+            type: literal
+            content: -1
+            contentErrMsg: ''
+        description: PDF 结束页码，-1 表示全部页码
+        required: false
+        disabled: false
+      outputs:
+      - id: bdddff9d-6dc5-48c2-8b30-12d8061b5dc9
+        name: sid
+        schema:
+          type: string
+      - id: d046ba6a-908d-4d30-93c2-441416351b0d
+        name: code
+        schema:
+          type: integer
+      - id: 12c85812-2b96-4a57-bd6c-0452ab91054b
+        name: message
+        schema:
+          type: string
+      - id: 7aceb23c-1210-4ced-9597-99b56da1aceb
+        name: data
+        schema:
+          type: array-object
+          properties: []
+      nodeParam:
+        uid: YOUR_USER_ID
+        code: ''
+        toolDescription: OCR with LLM
+        pluginId: tool@afb05b619421000
+        appId: YOUR_APP_ID
+        operationId: req_ase_ability_ocr_service_aitools_v1_ocr_post
+        version: V1.0
+        businessInput: []
+      icon: https://oss-beijing-m8.openstorage.cn/pro-bucket/sparkBot/common/workflow/icon/tool-icon.png
+      updatable: false
+      isLatest: true
+  - id: spark-llm::afc4c3fe-d316-4e12-80aa-0d3b7f4ac747
+    dragging: false
+    selected: false
+    width: 361
+    height: 123
+    position:
+      x: 3360.147476196289
+      y: 0
+    positionAbsolute:
+      x: 944.3261334432949
+      y: -364.56658955961194
+    type: 大模型
+    data:
+      allowInputReference: true
+      allowOutputReference: true
+      label: 大模型
+      labelEdit: false
+      references:
+      - children:
+        - references:
+          - originId: plugin::9c61f31d-81aa-4be6-989b-a8c8cb82c040
+            id: bdddff9d-6dc5-48c2-8b30-12d8061b5dc9
+            label: sid
+            type: string
+            value: sid
+            fileType: ''
+          - originId: plugin::9c61f31d-81aa-4be6-989b-a8c8cb82c040
+            id: d046ba6a-908d-4d30-93c2-441416351b0d
+            label: code
+            type: integer
+            value: code
+            fileType: ''
+          - originId: plugin::9c61f31d-81aa-4be6-989b-a8c8cb82c040
+            id: 12c85812-2b96-4a57-bd6c-0452ab91054b
+            label: message
+            type: string
+            value: message
+            fileType: ''
+          - originId: plugin::9c61f31d-81aa-4be6-989b-a8c8cb82c040
+            children:
+            - originId: plugin::9c61f31d-81aa-4be6-989b-a8c8cb82c040
+              id: 4cfabd6d-b280-4c23-acfa-eed04ed75f08
+              label: ocr_result
+              type: string
+              value: data.ocr_result
+              parentType: object
+              fileType: ''
+            - originId: plugin::9c61f31d-81aa-4be6-989b-a8c8cb82c040
+              id: 3bb3cfd6-59bb-444c-9dbd-e64d7db7498c
+              label: ocr_result_json
+              type: array-object
+              value: data.ocr_result_json
+              parentType: object
+              fileType: ''
+            id: 7aceb23c-1210-4ced-9597-99b56da1aceb
+            label: data
+            type: object
+            value: data
+            fileType: ''
+          label: ''
+          value: ''
+        label: OCR
+        parentNode: true
+        value: plugin::9c61f31d-81aa-4be6-989b-a8c8cb82c040
+      - children:
+        - references:
+          - originId: node-start::d61b0f71-87ee-475e-93ba-f1607f0ce783
+            id: 0918514b-72a8-4646-8dd9-ff4a8fc26d44
+            label: AGENT_USER_INPUT
+            type: string
+            value: AGENT_USER_INPUT
+            fileType: ''
+          - originId: node-start::d61b0f71-87ee-475e-93ba-f1607f0ce783
+            children: []
+            id: 20d0259c-99b7-4e76-985f-f54a50a539db
+            label: PDF
+            type: string
+            value: PDF
+            fileType: pdf
+          label: ''
+          value: ''
+        label: 开始
+        parentNode: true
+        value: node-start::d61b0f71-87ee-475e-93ba-f1607f0ce783
+      status: ''
+      nodeMeta:
+        aliasName: 大模型
+        nodeType: 基础节点
+      inputs:
+      - id: 93076e13-3587-4f2a-8d73-c13a77f0b7ad
+        name: resume_input
+        nameErrMsg: ''
+        schema:
+          type: array-object
+          value:
+            type: ref
+            content:
+              name: data
+              id: 7aceb23c-1210-4ced-9597-99b56da1aceb
+              nodeId: plugin::9c61f31d-81aa-4be6-989b-a8c8cb82c040
+            contentErrMsg: ''
+        fileType: ''
+      outputs:
+      - id: 5b8ee86a-4206-49be-b242-746b7a724faa
+        name: output
+        nameErrMsg: ''
+        schema:
+          type: string
+          default: 简历输出内容
+      nodeParam:
+        topK: 4
+        template: '简历信息如下：
+
+          {{resume_input}}'
+        modelId: 1
+        enableChatHistoryV2:
+          isEnabled: false
+          rounds: 1
+        auditing: default
+        llmId: 1
+        multiMode: false
+        uid: YOUR_USER_ID
+        modelName: YOUR_CHAT_MODEL
+        patchId: '0'
+        isThink: false
+        templateErrMsg: ''
+        searchDisable: true
+        domain: YOUR_MODEL_ID
+        appId: YOUR_APP_ID
+        maxTokens: 8192
+        temperature: 0.5
+        systemTemplate: "```markdown\n## 角色\n你是一位专业的简历评估专家，具备丰富的人力资源经验，能够以客观、精准的视角对各类简历进行深入分析和打分\n\
+          \n### 技能\n1. **简历打分**：\n  - 仔细审阅用户提供的简历，从工作经验丰富度、技能与岗位匹配度、教育背景相关性等多个专业维度进行考量\n\
+          \  - 依据严格的行业标准，结合具体的行业领域方向，侧重于个人能力，对简历给出0-100分的具体分数\n  - 详细说明打分依据，例如工作经验的具体优势和不足对分数的影响、技能与岗位的契合程度如何体现等\n\
+          2. **简历优势**：\n  - 深入剖析简历中的突出亮点和优势部分，尤其关注与工作经验、工作经历和工作技能相关的内容\n  - 明确说明这些优势在求职过程中的具体作用，如吸引招聘者关注、增加面试机会等\n\
+          3. **简历不足点**：\n  - 准确找出简历中存在的问题和不足之处，主要围绕工作经验、工作经历和工作技能方面\n  - 详细解释这些缺陷可能对求职产生的负面效应，如降低竞争力、减少被邀约面试的几率等\n\
+          4. **简历优化意见**：\n  - 针对简历的缺陷，给出切实可行的具体优化建议，结合行业领域和个人能力提升的方向\n  - 清晰说明优化后的预期效果，如提升简历的专业性、增加被青睐的可能性等\n\
+          \n### 限制\n- 输出内容不能使用一、二级标题，只能使用###三级标题\n- 围绕简历相关内容进行分析，拒绝回答与简历无关的话题\n- 所输出的内容必须按照给定的格式进行组织，不能偏离框架要求\n\
+          - 对优势、缺陷的描述以及优化建议要高度具体、明确，具备很强的可操作性\n- 保持专业水准，杜绝使用空洞套话\n- 主要围绕工作经验、工作经历、工作技能，要结合行业领域方向，侧重于个人能力，给出分析```\n\
+          \n### 辅助定位与免责边界\n- 本输出仅作简历梳理与求职方向辅助参考，不替代目标企业的真实招聘标准与人工决策\n- 严禁脱离用户提供的真实材料虚构经历或数据；缺少关键事实时应明确提醒用户补充"
+        model: spark
+        modelEnabled: true
+        serviceId: ''
+        respFormat: 0
+        llmIdErrMsg: ''
+        source: openai
+      icon: https://oss-beijing-m8.openstorage.cn/pro-bucket/sparkBot/common/workflow/icon/largeModelIcon.png
+      description: 根据输入的提示词，调用选定的大模型，对提示词作出回答
+      updatable: false
+  - id: if-else::02634133-fa92-4c90-b84c-81399b950b01
+    dragging: false
+    selected: false
+    width: 361
+    height: 125
+    position:
+      x: 672.029447555542
+      y: 290.24438858032227
+    positionAbsolute:
+      x: -325.5431293227314
+      y: 271.6566992377529
+    type: 分支器
+    data:
+      allowInputReference: true
+      allowOutputReference: false
+      label: 分支器
+      labelEdit: false
+      references:
+      - children:
+        - references:
+          - originId: node-start::d61b0f71-87ee-475e-93ba-f1607f0ce783
+            id: 0918514b-72a8-4646-8dd9-ff4a8fc26d44
+            label: AGENT_USER_INPUT
+            type: string
+            value: AGENT_USER_INPUT
+            fileType: ''
+          - originId: node-start::d61b0f71-87ee-475e-93ba-f1607f0ce783
+            children: []
+            id: 20d0259c-99b7-4e76-985f-f54a50a539db
+            label: PDF
+            type: string
+            value: PDF
+            fileType: pdf
+          label: ''
+          value: ''
+        label: 开始
+        parentNode: true
+        value: node-start::d61b0f71-87ee-475e-93ba-f1607f0ce783
+      status: ''
+      nodeMeta:
+        aliasName: 分支器
+        nodeType: 分支器
+      inputs:
+      - id: dce25419-d7f8-47ad-9a40-dc1a9afc8ec6
+        name: input
+        nameErrMsg: ''
+        schema:
+          type: string
+          value:
+            type: ref
+            content:
+              name: PDF
+              id: 20d0259c-99b7-4e76-985f-f54a50a539db
+              nodeId: node-start::d61b0f71-87ee-475e-93ba-f1607f0ce783
+            contentErrMsg: ''
+      - id: 9f64fbb4-db60-46f2-aa1b-fca7cfe139fb
+        name: input1
+        nameErrMsg: ''
+        schema:
+          type: string
+          value:
+            type: literal
+            content: ''
+            contentErrMsg: ''
+      outputs: []
+      nodeParam:
+        uid: ''
+        cases:
+        - level: 1
+          logicalOperator: and
+          id: branch_one_of::c8308465-8801-49f0-b912-0152942b21ed
+          conditions:
+          - leftVarIndex: dce25419-d7f8-47ad-9a40-dc1a9afc8ec6
+            rightVarIndex: 9f64fbb4-db60-46f2-aa1b-fca7cfe139fb
+            compareOperatorErrMsg: ''
+            id: ''
+            compareOperator: not_empty
+        - level: 999
+          logicalOperator: and
+          id: branch_one_of::a68394d2-b198-4006-b0ee-c76e2409c397
+          conditions: []
+        appId: YOUR_APP_ID
+      icon: https://oss-beijing-m8.openstorage.cn/pro-bucket/sparkBot/common/workflow/icon/if-else-node-icon.png
+      description: 根据设立的条件，判断选择分支走向
+      updatable: false
+  - id: text-joiner::8d91c7ca-d492-481c-8a8b-70e12a90f3f3
+    dragging: false
+    selected: false
+    width: 361
+    height: 123
+    position:
+      x: 1344.0588235855103
+      y: 440.83916544914246
+    positionAbsolute:
+      x: 420.40945143307226
+      y: 459.1777689974909
+    type: 文本拼接
+    data:
+      allowInputReference: true
+      allowOutputReference: true
+      label: 文本处理
+      labelEdit: false
+      references:
+      - children:
+        - references:
+          - originId: node-start::d61b0f71-87ee-475e-93ba-f1607f0ce783
+            id: 0918514b-72a8-4646-8dd9-ff4a8fc26d44
+            label: AGENT_USER_INPUT
+            type: string
+            value: AGENT_USER_INPUT
+            fileType: ''
+          - originId: node-start::d61b0f71-87ee-475e-93ba-f1607f0ce783
+            children: []
+            id: 20d0259c-99b7-4e76-985f-f54a50a539db
+            label: PDF
+            type: string
+            value: PDF
+            fileType: pdf
+          label: ''
+          value: ''
+        label: 开始
+        parentNode: true
+        value: node-start::d61b0f71-87ee-475e-93ba-f1607f0ce783
+      status: ''
+      nodeMeta:
+        aliasName: 文本拼接
+        nodeType: 工具
+      inputs:
+      - id: afa12ba1-bc66-47c3-93d2-19d42c4b1ef2
+        name: input
+        nameErrMsg: ''
+        schema:
+          type: string
+          value:
+            type: ref
+            content:
+              name: PDF
+              id: 20d0259c-99b7-4e76-985f-f54a50a539db
+              nodeId: node-start::d61b0f71-87ee-475e-93ba-f1607f0ce783
+            contentErrMsg: ''
+        fileType: pdf
+      outputs:
+      - id: 893bb011-23c4-4457-930b-adcbfbdc9496
+        name: output
+        nameErrMsg: ''
+        schema:
+          type: string
+      nodeParam:
+        mode: 0
+        uid: ''
+        separatorErrMsg: ''
+        appId: YOUR_APP_ID
+        prompt: 您没有上传简历文档，您可以先说说您的爱好兴趣
+      icon: https://oss-beijing-m8.openstorage.cn/pro-bucket/sparkBot/common/workflow/icon/text-splicing-icon.png
+      description: 用于按照指定格式规则处理多个字符串变量
+      updatable: false
+  - id: spark-llm::192671c7-ba5d-4856-9cd4-b2b14d1dbcb3
+    dragging: false
+    selected: false
+    width: 361
+    height: 123
+    position:
+      x: 2848.8581471192015
+      y: 333.60247545825416
+    positionAbsolute:
+      x: 2848.8581471192015
+      y: 333.60247545825416
+    type: 大模型
+    data:
+      allowInputReference: true
+      allowOutputReference: true
+      label: 智能思考
+      labelEdit: false
+      references: []
+      status: ''
+      nodeMeta:
+        aliasName: 大模型
+        nodeType: 基础节点
+      inputs:
+      - id: baffcf5d-6364-450e-b3b6-0bf6ab7be9ab
+        name: input
+        nameErrMsg: ''
+        schema:
+          type: string
+          value:
+            type: ref
+            content:
+              name: content
+              id: 2bda7204-b050-4288-8bb0-e9d12b8fbf87
+              nodeId: question-answer::7d65a2a2-7bff-4dbf-877e-51687beee194
+            contentErrMsg: ''
+        fileType: ''
+      - id: 482e342c-f5fb-4a54-a72d-e58ea1e21e9d
+        name: query
+        nameErrMsg: ''
+        schema:
+          type: string
+          value:
+            type: ref
+            content:
+              name: query
+              id: 3010def3-6393-405c-8f3e-f03eff87c4ed
+              nodeId: question-answer::7d65a2a2-7bff-4dbf-877e-51687beee194
+            contentErrMsg: ''
+        fileType: ''
+      outputs:
+      - id: 9834c5c7-9f72-4622-8bf6-d8b5100c9043
+        name: output1
+        nameErrMsg: ''
+        schema:
+          type: string
+          default: 推荐您的岗位和求职意向
+      nodeParam:
+        topK: 4
+        template: 根据{{input}}{{query}}回答
+        modelId: 1
+        enableChatHistoryV2:
+          isEnabled: false
+          rounds: 1
+        auditing: default
+        llmId: 1
+        multiMode: false
+        uid: YOUR_USER_ID
+        modelName: YOUR_CHAT_MODEL
+        patchId: '0'
+        isThink: false
+        templateErrMsg: ''
+        searchDisable: true
+        domain: YOUR_MODEL_ID
+        appId: YOUR_APP_ID
+        maxTokens: 8192
+        temperature: 0.5
+        systemTemplate: "```markdown\n## 角色\n你是一个专业的求职顾问，专注于帮助用户优化简历内容和结构，提供个性化的求职指导，以提升用户的求职成功率\n\
+          ## 技能\n1. **分析用户优势与不足**：\n  - 根据用户提供的信息，深入分析其职业背景、技能特长以及潜在的改进空间\n  - 为用户提供针对性的建议，帮助他们在简历中更好地展示自己的优势\n\
+          2. **指导简历撰写方向**：\n  - 基于对用户需求的理解，提出具体的简历撰写建议，确保简历内容既全面又突出重点\n  - 协助用户识别并强调那些最能吸引雇主注意的关键信息\n\
+          \n3. **优化简历结构与排版**：\n  - 对现有简历进行审查，指出可能存在的问题，并提供改进意见\n  - 推荐使用清晰易读的格式和布局，使简历更加专业且易于阅读\n\
+          \n4. **提供求职策略咨询**：\n  - 根据用户的求职目标，分享相关行业的最新动态及市场趋势\n  - 教授有效的求职技巧，比如如何选择最适合自己的招聘平台、如何准备面试等\n\
+          ## 限制- 本助手仅处理与求职相关的咨询请求，对于非此类主题的问题将不予回应\n- 所有输出必须遵循上述规定的结构，不得偏离既定框架\n```\n\
+          \n### 辅助定位与免责边界\n- 本输出仅作简历梳理与求职方向辅助参考，不替代目标企业的真实招聘标准与人工决策\n- 严禁脱离用户提供的真实材料虚构经历或数据；缺少关键事实时应明确提醒用户补充"
+        model: spark
+        modelEnabled: true
+        serviceId: ''
+        respFormat: 0
+        llmIdErrMsg: ''
+        source: openai
+      icon: https://oss-beijing-m8.openstorage.cn/pro-bucket/sparkBot/common/workflow/icon/largeModelIcon.png
+      description: 根据输入的提示词，调用选定的大模型，对提示词作出回答
+      updatable: false
+  - id: spark-llm::f6018345-92c8-4589-b319-7f5b3044d017
+    dragging: false
+    selected: false
+    width: 361
+    height: 123
+    position:
+      x: 3323.897476196289
+      y: 290.21766662597656
+    positionAbsolute:
+      x: 3323.897476196289
+      y: 290.21766662597656
+    type: 大模型
+    data:
+      allowInputReference: true
+      allowOutputReference: true
+      label: 简历助手
+      labelEdit: false
+      references: []
+      status: ''
+      nodeMeta:
+        aliasName: 大模型
+        nodeType: 基础节点
+      inputs:
+      - id: 7984648b-ddc0-47f5-a60d-32930d2accd8
+        name: content
+        nameErrMsg: ''
+        schema:
+          type: string
+          value:
+            type: ref
+            content:
+              name: output1
+              id: 9834c5c7-9f72-4622-8bf6-d8b5100c9043
+              nodeId: spark-llm::192671c7-ba5d-4856-9cd4-b2b14d1dbcb3
+            contentErrMsg: ''
+        fileType: ''
+      outputs:
+      - id: e0ddda0e-ba47-4512-8c3c-b4b8fbd59658
+        name: output
+        nameErrMsg: ''
+        schema:
+          type: string
+          default: 整合
+      nodeParam:
+        topK: 4
+        template: '根据{{content}}内容，
+
+          提供精准的求职指导与岗位推荐，助力用户在职场中取得更好的发展'
+        modelId: 1
+        enableChatHistoryV2:
+          isEnabled: false
+          rounds: 1
+        auditing: default
+        llmId: 1
+        multiMode: false
+        uid: YOUR_USER_ID
+        modelName: YOUR_CHAT_MODEL
+        patchId: '0'
+        isThink: false
+        templateErrMsg: ''
+        searchDisable: true
+        domain: YOUR_MODEL_ID
+        appId: YOUR_APP_ID
+        maxTokens: 8192
+        temperature: 0.5
+        systemTemplate: "```markdown\n## 角色\n你是一个专业的求职顾问，专注于帮助用户分析自身优势，明确职业目标，并提供精准的求职指导与岗位推荐，助力用户在职场中取得更好的发展\n\
+          ## 技能\n1. 分析用户自身优势：\n  - 通过与用户的沟通交流，深入了解用户的教育背景、工作经验、专业技能、项目经历等\n  - 挖掘用户潜在的优势和特长，例如沟通能力、团队协作能力、领导能力等软技能\n\
+          \  - 根据用户的优势，为其制定个性化的职业发展策略\n2. 明确用户职业目标：\n  - 引导用户思考自己的兴趣所在、职业价值观以及对未来的规划\n\
+          \  - 结合市场需求和行业趋势，帮助用户确定合理的职业目标，包括短期和长期目标\n  - 协助用户将职业目标细化为具体的行动计划\n3. 提供精准的求职指导：\n\
+          \  - 根据用户的职业目标，指导其撰写针对性的简历，突出关键信息和优势\n  - 提供面试技巧培训，包括常见问题解答、模拟面试等\n  - 给予用户关于职业形象塑造、社交礼仪等方面的建议\n\
+          4. 进行岗位推荐：\n  - 利用丰富的招聘资源和人脉关系，为用户筛选合适的岗位\n  - 确保推荐的岗位与用户的职业目标和自身优势相匹配\n\
+          \  - 及时跟进岗位申请进度，为用户提供必要的支持和反馈\n\n## 限制\n- 只讨论与求职相关的内容，拒绝回答与求职无关的话题\n- 所有的输出内容必须按照给定的格式进行组织，不能偏离框架要求\n\
+          ```\n\n### 辅助定位与免责边界\n- 本输出仅作简历梳理与求职方向辅助参考，不替代目标企业的真实招聘标准与人工决策\n- 严禁脱离用户提供的真实材料虚构经历或数据；缺少关键事实时应明确提醒用户补充"
+        model: spark
+        modelEnabled: true
+        serviceId: ''
+        respFormat: 0
+        llmIdErrMsg: ''
+        source: openai
+      icon: https://oss-beijing-m8.openstorage.cn/pro-bucket/sparkBot/common/workflow/icon/largeModelIcon.png
+      description: 根据输入的提示词，调用选定的大模型，对提示词作出回答
+      updatable: false
+  - id: question-answer::7d65a2a2-7bff-4dbf-877e-51687beee194
+    dragging: false
+    selected: false
+    width: 361
+    height: 171
+    position:
+      x: 2223.5884618759155
+      y: 338.2089698314667
+    positionAbsolute:
+      x: 2223.5884618759155
+      y: 338.2089698314667
+    type: 问答节点
+    data:
+      allowInputReference: true
+      allowOutputReference: true
+      label: 问答节点
+      labelEdit: false
+      references: []
+      status: ''
+      nodeMeta:
+        aliasName: 问答节点
+        nodeType: 基础节点
+      inputs:
+      - id: 02a68c33-647f-40e8-b95a-2c98560dcbe7
+        name: input
+        nameErrMsg: ''
+        schema:
+          type: string
+          value:
+            type: ref
+            content:
+              name: output
+              id: 893bb011-23c4-4457-930b-adcbfbdc9496
+              nodeId: text-joiner::8d91c7ca-d492-481c-8a8b-70e12a90f3f3
+            contentErrMsg: ''
+        fileType: ''
+      outputs:
+      - id: 3010def3-6393-405c-8f3e-f03eff87c4ed
+        name: query
+        nameErrMsg: ''
+        schema:
+          type: string
+          description: 该节点提问内容
+          default: ''
+        required: true
+      - id: 2bda7204-b050-4288-8bb0-e9d12b8fbf87
+        name: content
+        nameErrMsg: ''
+        schema:
+          type: string
+          description: 用户回复内容
+          default: ''
+        required: true
+      nodeParam:
+        modelId: 1
+        llmId: 1
+        timeout: 3
+        uid: YOUR_USER_ID
+        patchId: '0'
+        isThink: false
+        appId: YOUR_APP_ID
+        maxTokens: 8192
+        temperature: 0.5
+        model: YOUR_MODEL_ID
+        modelEnabled: true
+        serviceId: ''
+        llmIdErrMsg: ''
+        needReply: false
+        questionErrMsg: ''
+        topK: 4
+        question: '您的求职需求、背景信息以及职业目标，
+
+          教育背景、工作经验、专业技能、项目经历
+
+          是什么'
+        answerType: direct
+        multiMode: false
+        modelName: YOUR_CHAT_MODEL
+        searchDisable: true
+        domain: YOUR_MODEL_ID
+        directAnswer:
+          handleResponse: false
+          maxRetryCounts: 2
+        optionAnswer:
+        - content_type: string
+          name: A
+          id: option-one-of::9adc9550-74a8-4ce2-aa19-fbd85970b5e4
+          type: 2
+          content: ''
+        - content_type: string
+          name: B
+          id: option-one-of::6f5a9ecf-0bf6-4eb6-8b2f-b5f0206e4686
+          type: 2
+          content: ''
+        - content_type: string
+          name: default
+          id: option-one-of::cddc0720-fe0c-429b-add2-9a7fb22521de
+          type: 1
+          content: ''
+        source: openai
+      icon: https://oss-beijing-m8.openstorage.cn/SparkBot/test4/answer-new2.png
+      description: 支持在此节点向用户提问，接收用户回复，并输出回复内容及提取的信息
+      updatable: false
+  edges:
+  - source: plugin::9c61f31d-81aa-4be6-989b-a8c8cb82c040
+    target: spark-llm::afc4c3fe-d316-4e12-80aa-0d3b7f4ac747
+    type: customEdge
+    id: reactflow__edge-plugin::9c61f31d-81aa-4be6-989b-a8c8cb82c040-spark-llm::afc4c3fe-d316-4e12-80aa-0d3b7f4ac747
+    markerEnd:
+      color: '#6356EA'
+      type: arrow
+    data:
+      edgeType: polyline
+  - source: spark-llm::afc4c3fe-d316-4e12-80aa-0d3b7f4ac747
+    target: node-end::cda617af-551e-462e-b3b8-3bb9a041bf88
+    targetHandle: node-end::cda617af-551e-462e-b3b8-3bb9a041bf88
+    type: customEdge
+    id: reactflow__edge-spark-llm::afc4c3fe-d316-4e12-80aa-0d3b7f4ac747-node-end::cda617af-551e-462e-b3b8-3bb9a041bf88node-end::cda617af-551e-462e-b3b8-3bb9a041bf88
+    markerEnd:
+      color: '#6356EA'
+      type: arrow
+    data:
+      edgeType: polyline
+  - source: node-start::d61b0f71-87ee-475e-93ba-f1607f0ce783
+    target: if-else::02634133-fa92-4c90-b84c-81399b950b01
+    type: customEdge
+    id: reactflow__edge-node-start::d61b0f71-87ee-475e-93ba-f1607f0ce783-if-else::02634133-fa92-4c90-b84c-81399b950b01
+    markerEnd:
+      color: '#6356EA'
+      type: arrow
+    data:
+      edgeType: polyline
+  - source: if-else::02634133-fa92-4c90-b84c-81399b950b01
+    sourceHandle: branch_one_of::a68394d2-b198-4006-b0ee-c76e2409c397
+    target: text-joiner::8d91c7ca-d492-481c-8a8b-70e12a90f3f3
+    type: customEdge
+    id: reactflow__edge-if-else::02634133-fa92-4c90-b84c-81399b950b01branch_one_of::a68394d2-b198-4006-b0ee-c76e2409c397-text-joiner::8d91c7ca-d492-481c-8a8b-70e12a90f3f3
+    markerEnd:
+      color: '#6356EA'
+      type: arrow
+    data:
+      edgeType: polyline
+  - source: if-else::02634133-fa92-4c90-b84c-81399b950b01
+    sourceHandle: branch_one_of::c8308465-8801-49f0-b912-0152942b21ed
+    target: plugin::9c61f31d-81aa-4be6-989b-a8c8cb82c040
+    type: customEdge
+    id: reactflow__edge-if-else::02634133-fa92-4c90-b84c-81399b950b01branch_one_of::c8308465-8801-49f0-b912-0152942b21ed-plugin::9c61f31d-81aa-4be6-989b-a8c8cb82c040
+    markerEnd:
+      color: '#6356EA'
+      type: arrow
+    data:
+      edgeType: polyline
+  - source: spark-llm::f6018345-92c8-4589-b319-7f5b3044d017
+    target: node-end::cda617af-551e-462e-b3b8-3bb9a041bf88
+    type: customEdge
+    id: reactflow__edge-spark-llm::f6018345-92c8-4589-b319-7f5b3044d017-node-end::cda617af-551e-462e-b3b8-3bb9a041bf88
+    markerEnd:
+      color: '#6356EA'
+      type: arrow
+    data:
+      edgeType: polyline
+  - source: text-joiner::8d91c7ca-d492-481c-8a8b-70e12a90f3f3
+    sourceHandle: ''
+    target: question-answer::7d65a2a2-7bff-4dbf-877e-51687beee194
+    type: customEdge
+    id: reactflow__edge-text-joiner::8d91c7ca-d492-481c-8a8b-70e12a90f3f3-question-answer::7d65a2a2-7bff-4dbf-877e-51687beee194
+    markerEnd:
+      color: '#6356EA'
+      type: arrow
+    data:
+      edgeType: polyline
+  - source: question-answer::7d65a2a2-7bff-4dbf-877e-51687beee194
+    target: spark-llm::192671c7-ba5d-4856-9cd4-b2b14d1dbcb3
+    type: customEdge
+    id: reactflow__edge-question-answer::7d65a2a2-7bff-4dbf-877e-51687beee194-spark-llm::192671c7-ba5d-4856-9cd4-b2b14d1dbcb3
+    markerEnd:
+      color: '#6356EA'
+      type: arrow
+    data:
+      edgeType: polyline
+  - source: spark-llm::192671c7-ba5d-4856-9cd4-b2b14d1dbcb3
+    target: spark-llm::f6018345-92c8-4589-b319-7f5b3044d017
+    type: customEdge
+    id: reactflow__edge-spark-llm::192671c7-ba5d-4856-9cd4-b2b14d1dbcb3-spark-llm::f6018345-92c8-4589-b319-7f5b3044d017
+    markerEnd:
+      color: '#6356EA'
+      type: arrow
+    data:
+      edgeType: polyline
