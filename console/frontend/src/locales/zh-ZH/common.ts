@@ -160,6 +160,10 @@ const translation = {
     rpa: 'RPA',
     skill: 'Skill',
   },
+  agentConfigStatus: {
+    modelPending: '模型待配置',
+    legacyKnowledgePending: '旧知识待迁移',
+  },
   // ToolInputParameters component translations
   pleaseEnterDefaultValue: '请输入默认值',
   pleaseEnterParameterValue: '请输入参数值',

@@ -1,3 +1,4 @@
+import { GenerationDetail } from '@/components/workflow/nodes/generation';
 import React from 'react';
 import { StartDetail } from '@/components/workflow/nodes/start';
 import { EndDetail } from '@/components/workflow/nodes/end';
@@ -19,7 +20,7 @@ import { VariableAggregationDetail } from '@/components/workflow/nodes/variable-
 import { FlowDetail } from '@/components/workflow/nodes/flow';
 import { AgentDetail } from '@/components/workflow/nodes/agent';
 import { QuestionAnswerDetail } from '@/components/workflow/nodes/question-answer';
-import { NodeCommonProps } from '@/components/workflow/types/hooks';
+import type { NodeComponentProps } from '@/components/workflow/nodes/types';
 import { RpaDetail } from '@/components/workflow/nodes/rpa';
 import { McpDetail } from '@/components/workflow/nodes/mcp';
 
@@ -32,11 +33,13 @@ interface OriginOutputType {
 
 export const nodeTypeComponentMap: Record<
   string,
-  React.ComponentType<NodeCommonProps>
+  React.ComponentType<NodeComponentProps>
 > = {
   'node-start': StartDetail,
   'iteration-node-start': StartDetail,
   'loop-node-start': StartDetail,
+  'image-generation': GenerationDetail,
+  'speech-generation': GenerationDetail,
   'spark-llm': LargeModelDetail,
   'ifly-code': CodeDetail,
   'knowledge-base': KnowledgeDetail,

@@ -9,16 +9,14 @@ compose up -d atlas  或手动执行 SQL 补全字段。
 的 SQL 错误，手动在数据库执行缺少的字段添加操作。
 4. 字段名限制: 数据库节点的表字段名只能使用字母和下划线；传入的需是完整合法的 SQL 语句。若 SQL 由大模型生成，常因语句不合法（如表单/表处理模式下生成了不完整语句）而报错（如 err code 25030），可在提示词中加强约束或检查生成结果。
 
-## 数据库迁移失败 "Validate failed: Migrations have failed validation"？
+## Console 数据库迁移失败？
 
-这是 Flyway 版本控制冲突。
-- 测试环境: docker compose down -v  清空数据重置。
-- 生产环境: 手动修复 flyway_schema_history  表。
+检查 Console 日志、数据库连接和迁移错误，确认镜像与当前分支一致。已有数据库使用 Django 迁移接管业务表；保留原 UID、配置、凭据和数据卷，不重放旧初始化 SQL。不要通过清空数据解决迁移冲突。详见 [Python Console](../console/backend/README.md)。
 
 ## 接口报错 "auth name: Authorization, auth value: None"？
 
 1. Token 丢失: 请求头未携带有效的 Authorization Token。
-2. 配置错误: 检查 Casdoor Client ID/Secret 是否与 .env  一致。
+2. 区分调用路径：Console 浏览器登录使用同源会话 Cookie 和 CSRF，不使用 Bearer Token；第三方/服务接口按其各自鉴权契约配置。
 
 ## 调用第三方工具报错 SSL 错误？
 
@@ -63,17 +61,6 @@ console-hub , astron-agent-core-tenant )。
 - 注意区分 App ID  和 Flow ID 。
 - 确认请求 URL 中的 Host 和 Port 是否正确（指向 console-hub  或网关端口）。
 3. 参数替换：如果是从示例代码复制，确保 xxx  等占位符已替换为实际值。
-
-## 发布到智能体广场的智能体，其他账号使用时提示「模型不存在」？
-
-在 `v1.1.2` 及更早版本中，已发布的智能体会按**调用者**的身份查找所引用的模型，而在「模型管理」中添加的模型属于发布者本人，因此除发布者以外的账号都会提示模型不存在。
-
-该问题已在 [#1681](https://github.com/iflytek/astron-agent/pull/1681) 中修复（晚于 `v1.1.2` 合入）：改为按发布者身份解析智能体所引用的模型，同时保留对调用者的鉴权检查。升级方法：
-
-1. 重新拉取 `console-hub` 与 `console-frontend` 的 `latest` 镜像：`docker compose pull console-hub console-frontend`。
-2. 重建这两个容器：`docker compose up -d console-hub console-frontend`。
-
-以上命令在 `docker/astronAgent` 目录下执行；如果部署时使用了其他 compose 文件（如 `docker-compose-with-auth.yaml`），请加上对应的 `-f` 参数。只重建容器不会拉取新镜像，问题会依旧存在，详见 [setup.md](setup.md) 中「为什么用了 `latest` 镜像却不是最新的？」。
 
 ## 私有化部署中 AITools 服务连接 MinIO/OSS 报错 403 Forbidden？
 

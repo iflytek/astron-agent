@@ -5,14 +5,7 @@ import CusCheckBox from '../cus-check-box';
 import styles from './index.module.scss';
 import defaultAvatar from '@/assets/imgs/space/creator.png';
 import { useTranslation } from 'react-i18next';
-interface User {
-  uid: string;
-  username?: string;
-  mobile: string;
-  avatar?: string;
-  status?: number;
-  nickname?: string;
-}
+import type { InviteUser as User } from '../types';
 interface UserItemProps {
   user: User;
   isUserSelected: (userId: string) => boolean;
@@ -78,6 +71,7 @@ const UserItem: React.FC<UserItemProps> = React.memo(
       <div className={userItemClassName} onClick={handleUserItemClick}>
         <div data-checkbox>
           <CusCheckBox
+            label={`选择 ${user.username || user.nickname || user.uid}`}
             checked={isUserSelected(user.uid)}
             disabled={checkboxDisabled}
             onChange={handleCheckboxChange}

@@ -1,24 +1,72 @@
-from typing import Any
+import json
+from typing import Any, Literal
 
 from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from agent.api.schemas.llm_message import LLMMessage
+from agent.api.schemas.llm_message import MEDIA_LIMIT, LLMMessage
 from agent.exceptions.agent_exc import AgentInternalExc
+
+
+class SavedToolCall(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    id: str = Field(min_length=1, max_length=256)
+    name: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    args: dict[str, Any]
+    status: Literal["completed", "error", "unknown"]
+    content: str = Field(max_length=32100)
 
 
 class MetaDataInputs(BaseModel):
     """extra inputs"""
 
+    console_context: dict[str, Any] = Field(default_factory=dict)
     caller: str = Field(default="chat_open_api")
     caller_sid: str = Field(default="")
     workflow_id: str = Field(default="")
     run_id: str = Field(default="")
     node_id: str = Field(default="")
+    agent_id: str = Field(default="", max_length=128)
+    execution_uid: str = Field(default="", max_length=128)
+    space_id: int | None = Field(default=None, ge=1)
+    source: str = Field(default="", max_length=64)
+    session_id: str = Field(default="", max_length=128)
+    steering: bool = False
+    tool_checkpoint: bool = False
+    tool_recovery: list[SavedToolCall] | None = Field(
+        default=None, max_length=128, exclude=True, repr=False
+    )
+    recovery_draft: str = Field(default="", max_length=32000, exclude=True, repr=False)
+
+    @model_validator(mode="after")
+    def validate_recovery(self) -> "MetaDataInputs":
+        calls = self.tool_recovery
+        if calls is None:
+            if self.recovery_draft:
+                raise ValueError("Draft requires answer recovery")
+            return self
+        if not (
+            self.tool_checkpoint
+            and self.caller in {"console-chat", "console-debug"}
+            and self.run_id
+            and self.run_id == self.console_context.get("run_id")
+            and self.run_id == self.console_context.get("root_id")
+        ):
+            raise ValueError("Invalid answer recovery scope")
+        if len({item.id for item in calls}) != len(calls):
+            raise ValueError("Duplicate recovered call")
+        sizes = [len(json.dumps(item.args, ensure_ascii=False)) for item in calls]
+        if (
+            any(size > 8000 for size in sizes)
+            or sum(sizes) + sum(len(c.content) for c in calls) > 150000
+        ):
+            raise ValueError("Recovered tool data exceeds budget")
+        return self
 
 
 class BaseInputs(BaseModel):
-    uid: str = Field(default="", description="uid", max_length=64)
+    uid: str = Field(default="", description="uid", max_length=128)
     messages: list[LLMMessage]
     stream: bool = Field(default=False)
     meta_data: MetaDataInputs = Field(default_factory=MetaDataInputs)
@@ -93,6 +141,22 @@ class BaseInputs(BaseModel):
 
         return values
 
+    @model_validator(mode="after")
+    def validate_media_budget(self) -> "BaseInputs":
+        size = 0
+        for message in self.messages:
+            if isinstance(message.content, list):
+                if message.role != "user":
+                    raise ValueError("Only user messages accept multimodal inputs")
+                for part in message.content:
+                    if encoded := part.get("base64"):
+                        size += len(encoded) // 4 * 3 - (
+                            len(encoded) - len(encoded.rstrip("="))
+                        )
+        if size > MEDIA_LIMIT:
+            raise ValueError("Conversation media exceed the request limit")
+        return self
+
     def get_last_message_content(self) -> str:
         """
         Safely get the content of the last message.
@@ -107,7 +171,7 @@ class BaseInputs(BaseModel):
             raise AgentInternalExc(
                 "Messages list is empty, cannot get last message content"
             )
-        return self.messages[-1].content
+        return self.messages[-1].text
 
     def get_last_message_content_safe(self, default: str = "") -> str:
         """
@@ -121,7 +185,7 @@ class BaseInputs(BaseModel):
         """
         if not self.messages:
             return default
-        return self.messages[-1].content
+        return self.messages[-1].text
 
     def get_chat_history(self) -> list[LLMMessage]:
         """

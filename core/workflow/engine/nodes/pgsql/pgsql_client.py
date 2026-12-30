@@ -84,7 +84,7 @@ class PGSqlClient:
         payload = self.payload()
         headers = {
             "Content-Type": "application/json",
-            "Authorization": f"Bearer ${self.config.apiKey}",
+            "Authorization": f"Bearer {self.config.apiKey}",
             "X-Consumer-Username": self.config.appId,
         }
         # Add space_id to payload if provided

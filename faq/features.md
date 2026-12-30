@@ -89,251 +89,22 @@ module_id varchar(50) DEFAULT NULL ）。
 - 个人空间（免费版 / 专业版）：不需要审核，调试通过后即可直接发布。
 - 团队 / 企业空间：所有者（Owner）和管理员（Admin）可直接发布；普通成员（Member）发布到智能体市场或 API 渠道时，需经所有者或管理员审核通过后才会上架。
 
-## 工作流的运行机制是怎样的？Java 和 Python 各负责什么？
+## 控制台与工作流引擎各负责什么？
 
-- Java (Console 后端 / hub 模块): 负责管理层 API，包括 CRUD、用户认证、配置管理等。
-- Python (Workflow Service): 负责工作流引擎的实际执行，解析工作流逻辑并调度节点。
+Python Console 负责账号、资源、Agent、工作流和发布的管理与授权；`core/workflow` 负责工作流编排；`core/agent` 是独立 Agent 与工作流 Agent 节点的共享执行引擎。
 
-两者默认运行在同一个 MySQL 实例上，但各自使用独立的数据库（Console 用 astron_console，工作流服务用 workflow）。
+Console 与工作流使用各自的数据库（`astron_console` 和 `workflow`），原用户 ID 与资源归属保持不变。
 
 ## 开源版工作流有可观测性 / Trace 吗？
 
-有，默认未开启，按以下步骤启用：
+工作流编排页的「运行追踪」打开「Trace 日志」面板，读取 Console 保存的执行记录。如需向外部平台导出遥测，可配置 OTLP 或 Langfuse。
 
-1. 在 docker-compose.yaml 中取消 elasticsearch、kibana、kafka、logstash 四个组件容器的注释。
-2. 将环境变量 KAFKA_ENABLE 置为 1。
-3. 重新启动项目，即可在工作流的 Trace 日志中查看对应的调用链路。
+[Langfuse 可观测性指南](../docs/zh/guide/observability.md)
 
-## 怎么使用https协议访问项目？
+## 怎么使用 HTTPS 协议访问项目？
 
-1. 修改配置文件，如图所示，添加https暴露接口，并修改CONSOLE_DOMAIN环境变量。
-![](assets/img1.png)
-![](assets/img2.png)
-2. 修改docker-compose.yaml文件中nginx容器的配置，暴露出https和casdoor的端口号，并映射https证书文件。
-![](assets/img3.png)
-3. 修改docker/astronAgent/nginx/nginx.conf配置文件以适配https协议
-```
-worker_processes auto;
-worker_rlimit_nofile 65535;
+在应用入口部署 TLS，前端和 `/console-api/` 保持同源。按 [Python Console 运维说明](../console/backend/README.md) 设置公开 origin、允许主机、可信 CSRF origin 和安全 Cookie；只信任明确配置的代理来源。登录和注册直接在应用内完成，不需要额外认证端口。
 
-events {
-    worker_connections 65535;
-    multi_accept on;
-}
-
-http {
-    include       /etc/nginx/mime.types;
-    default_type  application/octet-stream;
-
-    # Log format
-    log_format main '$remote_addr - $remote_user [$time_local] "$request" '
-                    '$status $body_bytes_sent "$http_referer" '
-                    '"$http_user_agent" "$http_x_forwarded_for"';
-
-    # Access log
-    access_log /var/log/nginx/access.log main;
-    error_log /var/log/nginx/error.log warn;
-
-    # Basic configuration
-    sendfile on;
-    tcp_nopush on;
-    tcp_nodelay on;
-    keepalive_timeout 65;
-    types_hash_max_size 2048;
-
-    # Upload size limit
-    client_max_body_size 20m;
-
-    # Gzip compression
-    gzip on;
-    gzip_vary on;
-    gzip_min_length 1000;
-    gzip_types
-        text/plain
-        text/css
-        text/xml
-        text/javascript
-        application/xml+rss
-        application/javascript
-        application/json;
-
-    server {
-        listen 80;
-        server_name localhost;
-
-        # Security headers
-        add_header X-Frame-Options "SAMEORIGIN" always;
-        add_header X-XSS-Protection "1; mode=block" always;
-        add_header X-Content-Type-Options "nosniff" always;
-
-        # Health check
-        location /nginx-health {
-            access_log off;
-            return 200 "nginx is healthy\n";
-            add_header Content-Type text/plain;
-        }
-
-        # Redirect all other HTTP traffic to HTTPS
-        location / {
-            return 301 https://$host$request_uri;
-        }
-    }
-
-    server {
-        listen 443 ssl http2;
-        server_name localhost;
-
-        ssl_certificate     /etc/nginx/certs/localhost.pem;
-        ssl_certificate_key /etc/nginx/certs/localhost-key.pem;
-        ssl_protocols       TLSv1.2 TLSv1.3;
-
-        # Security headers
-        add_header X-Frame-Options "SAMEORIGIN" always;
-        add_header X-XSS-Protection "1; mode=block" always;
-        add_header X-Content-Type-Options "nosniff" always;
-
-        # Runtime config - no cache (dynamic config file)
-        location = /runtime-config.js {
-            proxy_pass http://console-frontend:1881;
-            proxy_set_header Host $host;
-            proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto https;
-
-            # Disable caching for runtime config
-            expires -1;
-            add_header Cache-Control "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0";
-            add_header Pragma "no-cache";
-        }
-
-        # Static resource caching
-        location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot)$ {
-            proxy_pass http://console-frontend:1881;
-            proxy_set_header Host $host;
-            proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto https;
-
-            expires 1y;
-            add_header Cache-Control "public, immutable";
-        }
-
-        # SSE (Server-Sent Events) API proxy for workflow chat completions
-        location /workflow/v1/chat/completions {
-            proxy_pass http://core-workflow:7880/workflow/v1/chat/completions;
-            proxy_set_header Host $host;
-            proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto https;
-
-            # SSE specific settings
-            proxy_buffering off;                    # Disable buffering for real-time data transmission
-            proxy_cache off;                        # Disable caching
-            proxy_set_header Connection '';         # SSE uses persistent connections
-            proxy_http_version 1.1;                 # Use HTTP/1.1
-            chunked_transfer_encoding on;           # Enable chunked transfer encoding
-
-            # Prevent nginx from buffering responses
-            proxy_set_header X-Accel-Buffering no;
-
-            # Timeout settings - SSE requires long-lived connections
-            proxy_connect_timeout 60s;
-            proxy_send_timeout 1800s;                # 30 minutes send timeout
-            proxy_read_timeout 1800s;                # 30 minutes read timeout
-
-            # Set correct headers for SSE
-            add_header Cache-Control 'no-cache';
-            add_header X-Accel-Buffering 'no';
-        }
-
-        # SSE (Server-Sent Events) API proxy for chat messages
-        location /console-api/chat-message/ {
-            proxy_pass http://console-hub:8080/chat-message/;
-            proxy_set_header Host $host;
-            proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto https;
-
-            # SSE specific settings
-            proxy_buffering off;                    # Disable buffering for real-time data transmission
-            proxy_cache off;                        # Disable caching
-            proxy_set_header Connection '';         # SSE uses persistent connections
-            proxy_http_version 1.1;                 # Use HTTP/1.1
-            chunked_transfer_encoding on;           # Enable chunked transfer encoding
-
-            # Prevent nginx from buffering responses
-            proxy_set_header X-Accel-Buffering no;
-
-            # Timeout settings - SSE requires long-lived connections
-            proxy_connect_timeout 60s;
-            proxy_send_timeout 1800s;                # 30 minutes send timeout
-            proxy_read_timeout 1800s;                # 30 minutes read timeout
-
-            # Set correct headers for SSE
-            add_header Cache-Control 'no-cache';
-            add_header X-Accel-Buffering 'no';
-        }
-
-        # Backend API proxy - proxy /console-api path to console-hub
-        location /console-api/ {
-            proxy_pass http://console-hub:8080/;
-            proxy_set_header Host $host;
-            proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto https;
-
-            # Timeout settings
-            proxy_connect_timeout 30s;
-            proxy_send_timeout 30s;
-            proxy_read_timeout 30s;
-        }
-
-        # Frontend application proxy - default proxy to console-frontend
-        location / {
-            proxy_pass http://console-frontend:1881;
-            proxy_set_header Host $host;
-            proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto https;
-
-            # Timeout settings
-            proxy_connect_timeout 30s;
-            proxy_send_timeout 30s;
-            proxy_read_timeout 30s;
-        }
-
-        # Health check
-        location /nginx-health {
-            access_log off;
-            return 200 "nginx is healthy\n";
-            add_header Content-Type text/plain;
-        }
-    }
-
-    # Casdoor HTTPS endpoint (same cert, different port)
-    server {
-        listen 8000 ssl http2;
-        server_name localhost;
-
-        ssl_certificate     /etc/nginx/certs/localhost.pem;
-        ssl_certificate_key /etc/nginx/certs/localhost-key.pem;
-        ssl_protocols       TLSv1.2 TLSv1.3;
-
-        # Security headers
-        add_header X-Frame-Options "SAMEORIGIN" always;
-        add_header X-XSS-Protection "1; mode=block" always;
-        add_header X-Content-Type-Options "nosniff" always;
-
-        location / {
-            proxy_pass http://casdoor:8000;
-            proxy_set_header Host $host;
-            proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto https;
-        }
-    }
-}
-```
 ## 工作流可以导入 / 导出吗？导入入口在哪里？
 
 支持。
@@ -380,7 +151,7 @@ http {
 2. 用新镜像替换 compose 中引用的官方镜像；
 3. 重新 `up -d` 使新镜像生效。
 
-后端（Java / Python 服务）的定制同理，各服务都可以按自己的 Dockerfile 重新出镜像。如果改动只覆盖了一部分文案，通常是还有其他模块（例如后端返回的文案或另一个前端子应用）没有一并重建。
+后端（Python 服务）的定制同理，各服务都可以按自己的 Dockerfile 重新出镜像。如果改动只覆盖了一部分文案，通常是还有其他模块（例如后端返回的文案或另一个前端子应用）没有一并重建。
 
 ## 在线体验、SaaS 版和开源自建版是什么关系？
 
@@ -408,6 +179,14 @@ http {
 
 ![查看中间节点的运行结果](assets/workflow_debug_node_output.png)
 
+## 团队空间中如何检查模型和 E2B 沙箱配置？
+
+先切换到实际运行智能体或工作流的空间，核对当前账号能否使用所选模型。如果发布后其他成员遇到「模型不存在」，请分别记录发布版本、所选模型、使用者所在空间和失败步骤，再用普通成员账号复测发布入口。
+
+代码节点默认使用内置沙箱。需要使用 E2B 时，在目标个人或空间的沙箱设置中填写域名和 API Key，测试连接后再运行节点。自托管域名只填主机名。域名留空时优先读取部署的 `E2B_DOMAIN`，未配置时使用 `e2b.app`。实际接入地址变化后，需要为新地址重新输入密钥并测试连接。
+
+详见[沙箱配置说明](../docs/zh/CONFIGURATION.md)。
+
 ## 工作流中代码节点执行超时怎么办？
 
 打开代码节点配置面板底部的「异常处理」开关，把「超时时间」调整为合理值，并按需设置重试次数与异常处理方式。
@@ -417,8 +196,6 @@ http {
 ## 工作流点「发布」没反应 / 发布不成功？
 
 发布前需要先补全工作流的基本信息：进入工作流编排页，在**左上角**填写工作流名称等必填信息，再点右上角的「发布」。基本信息不完整时，发布会失败或点击后没有响应。
-
-如果基本信息已经填写完整，发布时仍提示「工作流版本发布结果异常」，可能是 `v1.1.2` 及更早版本中的一个已知问题：新建工作流版本后，更新版本记录时查询条件与表中的删除状态不一致，导致发布失败。该问题已在 [#1681](https://github.com/iflytek/astron-agent/pull/1681) 中修复（晚于 `v1.1.2` 合入），重新拉取 `console-hub` 与 `console-frontend` 的 `latest` 镜像并重建容器即可。
 
 ## 怎么把工作流发布为 API 供外部调用？
 
@@ -430,7 +207,7 @@ http {
 
 ![创建并绑定应用](assets/workflow_publish_api_2.png)
 
-3. 绑定成功后即可在「服务接口认证信息」中看到接口地址、API Secret、API Key 和 API Flowid，页面还提供 python / java 的 demo 下载。
+3. 绑定成功后即可在「服务接口认证信息」中看到接口地址、API Secret、API Key 和 API Flowid，页面还提供 Python 和 HTTP 示例下载。
 
 ![获取接口地址与鉴权信息](assets/workflow_publish_api_3.png)
 
@@ -464,14 +241,7 @@ http {
 
 ## 工作流的调用链路日志（Trace）怎么开启？
 
-1. 在 `docker-compose.yaml` 中取消 `elasticsearch`、`kibana`、`kafka`、`logstash` 四个组件容器的注释。
-
-![取消四个可观测性组件的注释](assets/trace_compose_components.png)
-
-2. 将环境变量 `KAFKA_ENABLE` 置为 `1`。
-3. 重新启动项目，编排页右上角会出现「Trace日志」入口，点击即可查看对应的调用链路。
-
-![编排页的 Trace 日志入口](assets/trace_log_view.png)
+点击工作流编排页右上角的「运行追踪」，在「Trace 日志」面板中选择一条执行记录，即可查看节点详情。
 
 ## 标准 HTTP 插件只支持 JSON Object，但接口要求顶层是 JSON Array 怎么办？
 
@@ -484,9 +254,7 @@ http {
 
 ## Agent 怎么调用 RPA？
 
-1. 确认 `.env` 中的 `HOST_BASE_ADDRESS` 配置正确（远程部署时应为公网 IP / 域名，而非 `localhost`）。
-2. 使用 `docker compose -f docker-compose-with-auth-rpa.yaml up -d` 启动，该 compose 文件会同时拉起 Agent 与 RPA 后端服务，无需额外配置。
-3. 前往 [astron-rpa](https://github.com/iflytek/astron-rpa) 下载客户端，修改安装目录下 `resources` 中的配置文件指向你的 RPA 服务端地址，然后即可在客户端编排并执行机器人。
+RPA 使用外部平台既有 API Key 接入资源管理和工作流执行。外部 RPA 独立部署与登录，Astron Agent 不提供联合登录，也不修改外部 RPA 源码、镜像和部署。
 
 ## Agent 有几种接入 RAG（知识库）的方式？
 
@@ -501,24 +269,10 @@ http {
 
 前端统一按 Markdown 格式标准进行解析与渲染，因此智能体输出时按 Markdown 语法组织内容即可正确显示。
 
-## 开源版有团队空间吗？在哪里创建？
+## Astron Agent 2.x 支持多租户吗？
 
-有。点击左侧导航中「个人空间」旁的 `…`，在弹出的面板中可以「新增空间」，或进入「空间管理」维护已有空间。团队空间中的发布审核规则见上文「智能体发布需要人工审核吗？」。
+支持。Astron Agent 2.x 通过空间组织智能体、工作流等资源。部署或升级后，可以用管理员账号检查空间成员和资源授权，再用普通成员账号进入相应空间验证实际可见资源。测试发布入口时，也应从另一个实际使用账号运行一次并核对结果。
 
-![个人空间旁的团队空间入口](assets/team_space_entry.png)
+2.0 的 Console 后端迁移到 Django，Tenant 服务迁移到 FastAPI。1.x 升级前请按迁移说明备份原数据库和资源，升级后核对现有账号与资源归属，再安排使用者首次登录。
 
-## 智能体配置了 Skill，怎么启用 E2B 沙箱？
-
-Agent Skill 中的脚本需要在 E2B 沙箱中执行，需由管理员先完成配置：
-
-1. 进入「资源管理 → 脚本沙箱」，在 E2B Sandbox 卡片上点击「配置」。
-2. **先打开弹窗中说明文字下方的启用开关**（默认关闭，位置不太显眼），再填写 E2B API Key。
-3. 可点击「测试配置」验证连通性，确认无误后点击「保存配置」。
-
-![E2B Sandbox 配置弹窗中的启用开关](assets/e2b_sandbox_enable_switch.png)
-
-启用后，Agent Skill 脚本和工作流代码节点会优先使用 E2B 沙箱；关闭 E2B 时，工作流代码节点会自动使用内置的 LangChain/Pyodide 隔离执行器，无需额外配置。
-
-## Skill 脚本能读取部署时 `.env` 里配置的环境变量吗？
-
-不能。Skill 脚本运行在 E2B 沙箱中，部署 Astron Agent 时 `.env` 里的变量不会注入到沙箱，脚本中通过 `os.environ` 读取会得到空值。请不要依赖部署机的 `.env` 给 Skill 脚本传递 API Key 等配置，也不要把密钥直接写进 Skill 包。
+[2.0 发布与迁移说明](https://github.com/iflytek/astron-agent/releases/tag/v2.0.0)

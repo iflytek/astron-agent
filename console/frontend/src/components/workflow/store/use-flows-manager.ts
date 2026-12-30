@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { FlowType } from '@/components/workflow/types';
+
 import { FlowsManagerStoreType } from '@/components/workflow/types/zustand/flowsManager';
 import {
   initialStatus,
@@ -7,8 +7,11 @@ import {
   removeTextNodeConfig,
   getFlowDetail,
   initFlowData,
+  adoptWorkflowDraft,
+  hasUnsavedCurrentFlow,
   autoSaveCurrentFlow,
   flushCurrentFlow,
+  saveAdvancedConfig,
   checkFlow,
   canPublishSetNot,
   setModels,
@@ -16,7 +19,6 @@ import {
   getCurrentStore,
   setFlowResult,
   setTextNodeConfigList,
-  setAgentStrategy,
   setKnowledgeProStrategy,
   resetCurrentFlowSave,
 } from './flow-manager-function';
@@ -25,17 +27,17 @@ import useIteratorFlowStore from './use-iterator-flow-store';
 
 const useFlowsManagerStore = create<FlowsManagerStoreType>((set, get) => ({
   ...initialStatus,
-  setWillAddNode: (willAddNode: unknown): void => set({ willAddNode }),
-  setBeforeNode: (beforeNode: unknown): void => set({ beforeNode }),
+  setWillAddNode: (willAddNode): void => set({ willAddNode }),
+  setBeforeNode: (beforeNode): void => set({ beforeNode }),
   setControlMode: (controlMode: string): void => set({ controlMode }),
   setHistoryVersion: (historyVersion: boolean): void => set({ historyVersion }),
-  setHistoryVersionData: (historyVersionData: unknown): void =>
+  setHistoryVersionData: (historyVersionData): void =>
     set({ historyVersionData }),
   setAutonomousMode: (autonomousMode: boolean): void => set({ autonomousMode }),
   setCurrentStore: (type): void => setCurrentStore(type, set),
   setSingleNodeDebuggingInfo: (singleNodeDebuggingInfo: {
     nodeId: string;
-    controller: unknown;
+    controller: AbortController | null;
   }): void => set({ singleNodeDebuggingInfo }),
   getCurrentStore: (): typeof useFlowStore | typeof useIteratorFlowStore =>
     getCurrentStore(get),
@@ -63,7 +65,7 @@ const useFlowsManagerStore = create<FlowsManagerStoreType>((set, get) => ({
   setKnowledgeDetailModalInfo: (knowledgeDetailModalInfo: {
     open: boolean;
     nodeId: string;
-    repoId: string;
+    repoId: string | number;
   }): void => set({ knowledgeDetailModalInfo }),
   setKnowledgeParameterModalInfo: (knowledgeParameterModalInfo: {
     open: boolean;
@@ -78,7 +80,6 @@ const useFlowsManagerStore = create<FlowsManagerStoreType>((set, get) => ({
   }): void => set({ clearFlowCanvasModalInfo }),
   setTextNodeConfigList: (change): void =>
     setTextNodeConfigList(change, get, set),
-  setAgentStrategy: (change): void => setAgentStrategy(change, get, set),
   setKnowledgeProStrategy: (change): void =>
     setKnowledgeProStrategy(change, get, set),
   setNodeList: (change): void => {
@@ -89,18 +90,16 @@ const useFlowsManagerStore = create<FlowsManagerStoreType>((set, get) => ({
     });
   },
   addTextNodeConfig: (params): Promise<void> => addTextNodeConfig(params, get),
-  removeTextNodeConfig: (id): Promise<unknown> => removeTextNodeConfig(id, get),
+  removeTextNodeConfig: id => removeTextNodeConfig(id, get),
   setModels: (appId): void => setModels(appId, set),
-  setErrNodes: (errNodes: unknown): void => {
+  setErrNodes: (errNodes): void => {
     set({
       errNodes,
     });
   },
   setCurrentFlow: (change): void => {
     const newChange =
-      typeof change === 'function'
-        ? change(get().currentFlow as FlowType)
-        : change;
+      typeof change === 'function' ? change(get().currentFlow) : change;
     set({
       currentFlow: newChange,
     });
@@ -108,10 +107,6 @@ const useFlowsManagerStore = create<FlowsManagerStoreType>((set, get) => ({
   setIteratorId: (iteratorId: string): void => set({ iteratorId }),
   setShowIterativeModal: (showIterativeModal: boolean): void =>
     set({ showIterativeModal }),
-  setSelectAgentPromptModalInfo: (selectAgentPromptModalInfo: {
-    open: boolean;
-    nodeId: string;
-  }): void => set({ selectAgentPromptModalInfo }),
   setDefaultValueModalInfo: (change): void => {
     const defaultValueModalInfo =
       typeof change === 'function'
@@ -160,16 +155,17 @@ const useFlowsManagerStore = create<FlowsManagerStoreType>((set, get) => ({
     set({ showMultipleCanvasesTip }),
   setShowNodeList: (showNodeList: boolean): void => set({ showNodeList }),
   setIsLoading: (isLoading: boolean): void => set({ isLoading }),
-  setLoadingModels: (loadingModels: boolean): void => set({ loadingModels }),
   setEdgeType: (edgeType: string): void => set({ edgeType }),
-  setFlowChatResultOpen: (flowChatResultOpen: boolean): void =>
-    set({ flowChatResultOpen }),
   setWorkflowTracePanelOpen: (workflowTracePanelOpen: boolean): void =>
     set({ workflowTracePanelOpen }),
   getFlowDetail: (): void => getFlowDetail(get),
   initFlowData: (id): Promise<void> => initFlowData(id, set),
+  adoptWorkflowDraft: (flow): void => adoptWorkflowDraft(flow, set),
+  hasUnsavedCurrentFlow: (): boolean => hasUnsavedCurrentFlow(get),
   autoSaveCurrentFlow: (): void => autoSaveCurrentFlow(get),
   flushCurrentFlow: (): Promise<void> => flushCurrentFlow(get),
+  saveAdvancedConfig: (patch, delayed, generation): void =>
+    saveAdvancedConfig(get, patch, delayed, generation),
   checkFlow: (): boolean => checkFlow(get),
   resetFlowsManager: (): void => {
     resetCurrentFlowSave();
