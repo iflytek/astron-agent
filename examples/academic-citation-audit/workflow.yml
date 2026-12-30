@@ -1,0 +1,623 @@
+flowMeta:
+  dslVersion: v1
+  name: 学术引文可信审计工作流
+  description: 零外部依赖的自包含学术引文预检辅助工作流：结合结构化抽取大模型、内置 Pyodide Python 确定性审计引擎（DOI/arXiv
+    强标识正则与伪造前缀拦截、not_recoverable 缺失三态、去重冲突与正文 [n] 编号一致性门禁）及风险分支生成审稿报告；免责声明：本工作流仅作离线结构预检与审稿辅助工具，不替代实网权威数据库核验、同行评议或学术诚信裁定，需搭配用户自有对话模型、权威检索源及人工核对原始全文使用
+  avatarIcon: null
+  avatarColor: null
+  edgeType: null
+  category: null
+  advancedConfig: {}
+dependencyManifest:
+- type: model
+  nodeId: spark-llm::b2d4c50d-0964-568a-ad2b-b973a9428bbd
+  sourceId: '2'
+- type: model
+  nodeId: spark-llm::35ffd932-55e0-574f-a0fd-cda432f76c35
+  sourceId: '2'
+- type: model
+  nodeId: spark-llm::fa310b5a-4f53-5e94-8032-13b3d17efb69
+  sourceId: '2'
+flowData:
+  nodes:
+  - id: node-start::8663640b-6d1b-48c5-9964-721cc93a3e83
+    type: custom
+    position:
+      x: 0
+      y: 200
+    data:
+      label: 开始
+      nodeMeta:
+        nodeType: 基础节点
+      nodeParam: {}
+      inputs: []
+      outputs:
+      - id: 2a8d5f61-9889-4458-b4f2-4b413240fbaa
+        name: AGENT_USER_INPUT
+        required: true
+        schema:
+          type: string
+          default: 用户本轮输入
+  - id: node-end::7b703704-c288-4f63-935f-4fc5580fde28
+    type: custom
+    position:
+      x: 800
+      y: 200
+    data:
+      label: 结束
+      nodeMeta:
+        nodeType: 基础节点
+      nodeParam:
+        template: '{{matched}}{{otherwise}}'
+        outputMode: 1
+        streamOutput: false
+      inputs:
+      - id: 9bf5e4f5-e00c-5fa9-9f4f-48ee8046c440
+        name: matched
+        schema:
+          type: string
+          value:
+            type: ref
+            content:
+              id: feb35e48-4044-54f9-851b-f54dfb197399
+              nodeId: text-joiner::5cbe2190-897f-5f30-ab22-06240419def0
+              name: output
+      - id: 130b0f07-e169-5901-8c72-b7b4d4018350
+        name: otherwise
+        schema:
+          type: string
+          value:
+            type: ref
+            content:
+              id: d5fd25fa-74c7-53ec-aabc-240f30251c2e
+              nodeId: text-joiner::b532e52e-4780-50a6-901c-2e7403c75283
+              name: output
+      outputs: []
+      branchReturnRoute: if-else::42573380-30a6-520c-b653-fa344d9e175b
+  - id: spark-llm::b2d4c50d-0964-568a-ad2b-b973a9428bbd
+    type: custom
+    nodeType: spark-llm
+    data:
+      nodeMeta:
+        nodeType: 基础节点
+        aliasName: 大模型
+      inputs:
+      - id: 64b2f21f-f579-508c-9260-809958a68900
+        name: draft_text
+        schema:
+          type: string
+          value:
+            type: ref
+            content:
+              id: 2a8d5f61-9889-4458-b4f2-4b413240fbaa
+              nodeId: node-start::8663640b-6d1b-48c5-9964-721cc93a3e83
+              name: AGENT_USER_INPUT
+      outputs:
+      - id: c4558813-6e67-538c-95fd-b8161cf4565a
+        name: output
+        schema:
+          type: string
+          default: ''
+      nodeParam:
+        maxTokens: 2048
+        temperature: 0.5
+        topK: 4
+        auditing: default
+        template: '请从以下文本中严格抽取所有引文条目为 JSON 数组（缺失字段填 null，禁止编造）：
+
+
+          {{draft_text}}'
+        respFormat: 0
+        patchId: '0'
+        enableChatHistoryV2:
+          isEnabled: false
+          rounds: 1
+        modelId: 2
+        modelName: YOUR_CHAT_MODEL
+        llmId: 243013640
+        serviceId: YOUR_MODEL_ID
+        domain: YOUR_MODEL_ID
+        modelEnabled: true
+        source: anthropic
+        multiMode: false
+        isThink: true
+        systemTemplate: 你是严格的学术题录抽取器——只从用户提供的学术草稿或引文列表中如实抽取所有参考文献条目，输出纯 JSON 数组，不要输出多余解释。数组每个元素包含字段：title、authors、year（整数或
+          null）、venue、doi（原文中的 DOI 字符串或 null）、arxiv_id（原文中的 arXiv ID 或 null）。铁律：严禁脑补或补全原文未出现的
+          DOI、年份、作者或期刊名，原文没有的字段必须填 null。
+      references: []
+      allowInputReference: true
+      allowOutputReference: true
+      icon: https://oss-beijing-m8.openstorage.cn/pro-bucket/sparkBot/common/workflow/icon/largeModelIcon.png
+      label: 引文结构化抽取
+      description: 根据输入的提示词，调用选定的大模型，对提示词作出回答
+    position:
+      x: 500
+      y: 500
+  - id: ifly-code::7ae77c57-2e73-52b8-bc7e-7bf963aa5a4d
+    type: custom
+    nodeType: ifly-code
+    data:
+      nodeMeta:
+        nodeType: 工具
+        aliasName: 代码
+      inputs:
+      - id: 3259b607-3317-598c-b267-e7f393823641
+        name: draft_text
+        schema:
+          type: string
+          value:
+            type: ref
+            content:
+              id: 2a8d5f61-9889-4458-b4f2-4b413240fbaa
+              nodeId: node-start::8663640b-6d1b-48c5-9964-721cc93a3e83
+              name: AGENT_USER_INPUT
+      - id: fecf04eb-1c7e-5d6c-8505-5228ca05d321
+        name: extracted_json
+        schema:
+          type: string
+          value:
+            type: ref
+            content:
+              id: c4558813-6e67-538c-95fd-b8161cf4565a
+              nodeId: spark-llm::b2d4c50d-0964-568a-ad2b-b973a9428bbd
+              name: output
+      outputs:
+      - id: f1cd3279-6170-5951-8dc8-b9a96bfae10e
+        name: risk_flag
+        schema:
+          type: string
+      - id: c694c3ab-0833-514f-9f0d-4e192b02a1fd
+        name: audit_json
+        schema:
+          type: string
+      - id: 2405a30f-f459-563f-8368-5a44afcb3fbd
+        name: gate_summary
+        schema:
+          type: string
+      nodeParam:
+        code: "def main(draft_text, extracted_json):\n    import hashlib\n    import\
+          \ json\n    import re\n\n    DOI_RE = re.compile(r\"^10\\.\\d{4,9}/\\S+$\"\
+          )\n    ARXIV_RE = re.compile(r\"^(?:arXiv:)?\\d{4}\\.\\d{4,5}(?:v\\d+)?$\"\
+          , re.IGNORECASE)\n    SUSPICIOUS_DOI_PREFIXES = (\"10.9999/\", \"10.0000/\"\
+          , \"10.1234/\", \"10.5555/fake\")\n\n    def parse_json_payload(raw):\n\
+          \        if isinstance(raw, (list, dict)):\n            return raw\n   \
+          \     s = (raw or \"\").strip()\n        fence = re.search(r\"```(?:json)?\\\
+          s*([\\s\\S]*?)\\s*```\", s, re.IGNORECASE)\n        if fence:\n        \
+          \    s = fence.group(1).strip()\n        start_arr = s.find(\"[\")\n   \
+          \     start_obj = s.find(\"{\")\n        candidates = [i for i in (start_arr,\
+          \ start_obj) if i >= 0]\n        if candidates:\n            s = s[min(candidates):]\n\
+          \        try:\n            return json.loads(s)\n        except Exception:\n\
+          \            return []\n\n    parsed = parse_json_payload(extracted_json)\n\
+          \    if isinstance(parsed, dict):\n        items = parsed.get(\"citations\"\
+          ) or parsed.get(\"references\") or parsed.get(\"items\") or []\n    elif\
+          \ isinstance(parsed, list):\n        items = parsed\n    else:\n       \
+          \ items = []\n\n    def norm_doi(val):\n        s = (str(val) if val is\
+          \ not None else \"\").strip()\n        if not s or s.lower() in (\"null\"\
+          , \"none\", \"n/a\", \"not_recoverable\", \"缺失\", \"无\"):\n            return\
+          \ \"\"\n        for p in (\"https://doi.org/\", \"http://doi.org/\", \"\
+          doi:\", \"DOI:\"):\n            if s.startswith(p):\n                s =\
+          \ s[len(p):].strip()\n        return s\n\n    def norm_arxiv(val):\n   \
+          \     s = (str(val) if val is not None else \"\").strip()\n        if not\
+          \ s or s.lower() in (\"null\", \"none\", \"n/a\", \"not_recoverable\", \"\
+          缺失\", \"无\"):\n            return \"\"\n        return re.sub(r\"^arXiv:\\\
+          s*\", \"\", s, flags=re.IGNORECASE)\n\n    # 1. Deterministic citation format,\
+          \ suspicious prefix, dedup, and missing-field tri-state check\n    audited\
+          \ = []\n    seen_keys = {}\n    risk_reasons = []\n    flagged_count = 0\n\
+          \    missing_id_count = 0\n    duplicate_or_conflict = 0\n\n    for idx,\
+          \ item in enumerate(items, start=1):\n        if not isinstance(item, dict):\n\
+          \            continue\n        title = (str(item.get(\"title\") or \"\"\
+          ).strip()) or \"not_recoverable\"\n        authors = (str(item.get(\"authors\"\
+          ) or \"\").strip()) or \"not_recoverable\"\n        venue = (str(item.get(\"\
+          venue\") or \"\").strip()) or \"not_recoverable\"\n        year_raw = item.get(\"\
+          year\")\n        year = None\n        if isinstance(year_raw, int):\n  \
+          \          year = year_raw\n        elif isinstance(year_raw, str) and re.fullmatch(r\"\
+          \\d{4}\", year_raw.strip()):\n            year = int(year_raw.strip())\n\
+          \n        doi = norm_doi(item.get(\"doi\"))\n        arxiv_id = norm_arxiv(item.get(\"\
+          arxiv_id\"))\n        issues = []\n\n        if doi:\n            doi_low\
+          \ = doi.lower()\n            if any(doi_low.startswith(pref) for pref in\
+          \ SUSPICIOUS_DOI_PREFIXES) or \"fake\" in doi_low or \"hallucination\" in\
+          \ doi_low:\n                issues.append(\"suspicious_or_reserved_doi_prefix\"\
+          )\n                doi_status = \"suspicious_invalid\"\n            elif\
+          \ not DOI_RE.match(doi):\n                issues.append(\"malformed_doi_syntax\"\
+          )\n                doi_status = \"malformed\"\n            else:\n     \
+          \           doi_status = \"syntax_valid_unverified_online\"\n        else:\n\
+          \            doi_status = \"not_recoverable\"\n\n        if arxiv_id:\n\
+          \            if not ARXIV_RE.match(arxiv_id):\n                issues.append(\"\
+          malformed_arxiv_id\")\n                arxiv_status = \"malformed\"\n  \
+          \          else:\n                arxiv_status = \"syntax_valid_unverified_online\"\
+          \n        else:\n            arxiv_status = \"not_recoverable\"\n\n    \
+          \    if not doi and not arxiv_id:\n            missing_id_count += 1\n \
+          \           issues.append(\"missing_persistent_identifier\")\n\n       \
+          \ if year is None:\n            year_val = \"not_recoverable\"\n       \
+          \     issues.append(\"missing_year\")\n        elif year < 1900 or year\
+          \ > 2027:\n            year_val = year\n            issues.append(\"anomalous_year\"\
+          )\n        else:\n            year_val = year\n\n        title_norm = re.sub(r\"\
+          [^a-z0-9一-鿿]+\", \"\", title.lower())\n        dedup_key = f\"doi:{doi.lower()}\"\
+          \ if doi else (f\"arxiv:{arxiv_id.lower()}\" if arxiv_id else f\"title:{title_norm}\"\
+          )\n        if dedup_key in seen_keys:\n            prev = seen_keys[dedup_key]\n\
+          \            duplicate_or_conflict += 1\n            if prev[\"year\"] !=\
+          \ year_val:\n                issues.append(f\"duplicate_with_year_conflict_vs_ref_{prev['index']}\"\
+          )\n            else:\n                issues.append(f\"duplicate_of_ref_{prev['index']}\"\
+          )\n        else:\n            seen_keys[dedup_key] = {\"index\": idx, \"\
+          year\": year_val}\n\n        if any(k in issues for k in (\"suspicious_or_reserved_doi_prefix\"\
+          , \"malformed_doi_syntax\", \"malformed_arxiv_id\", \"anomalous_year\")):\n\
+          \            verdict = \"高风险异常或疑似伪造\"\n            flagged_count += 1\n\
+          \            risk_reasons.append(f\"引文 #{idx}（{title[:32]}）触发异常：{', '.join(issues)}\"\
+          )\n        elif issues:\n            verdict = \"待联网与人工复核\"\n          \
+          \  flagged_count += 1\n            risk_reasons.append(f\"引文 #{idx}（{title[:32]}）存在缺项或重复：{',\
+          \ '.join(issues)}\")\n        else:\n            verdict = \"离线结构预检通过（待实网核验）\"\
+          \n\n        audited.append({\n            \"index\": idx,\n            \"\
+          title\": title,\n            \"authors\": authors,\n            \"year\"\
+          : year_val,\n            \"venue\": venue,\n            \"doi\": doi or\
+          \ \"not_recoverable\",\n            \"doi_status\": doi_status,\n      \
+          \      \"arxiv_id\": arxiv_id or \"not_recoverable\",\n            \"arxiv_status\"\
+          : arxiv_status,\n            \"issues\": issues,\n            \"offline_verdict\"\
+          : verdict,\n        })\n\n    # 2. Deterministic inline [n] vs bottom reference\
+          \ list consistency check\n    text = draft_text or \"\"\n    split_match\
+          \ = re.search(r\"(?m)^(?:#{1,4}\\s*)?(?:参考文献|References|Bibliography)\\\
+          s*$\", text, re.IGNORECASE)\n    if split_match:\n        body_part = text[:split_match.start()]\n\
+          \        ref_part = text[split_match.end():]\n    else:\n        body_part\
+          \ = text\n        ref_part = text\n\n    cited_nums = set()\n    for m in\
+          \ re.finditer(r\"\\[(\\d+(?:\\s*[-,~，]\\s*\\d+)*)\\]\", body_part):\n  \
+          \      grp = m.group(1)\n        for token in re.split(r\"[,，]\", grp):\n\
+          \            token = token.strip()\n            rng = re.match(r\"^(\\d+)\\\
+          s*[-~]\\s*(\\d+)$\", token)\n            if rng:\n                a, b =\
+          \ int(rng.group(1)), int(rng.group(2))\n                if 0 < a <= b and\
+          \ b - a <= 50:\n                    cited_nums.update(range(a, b + 1))\n\
+          \            elif token.isdigit():\n                cited_nums.add(int(token))\n\
+          \n    listed_nums = set()\n    for m in re.finditer(r\"(?m)^\\s*(?:\\[(\\\
+          d+)\\]|(\\d+)\\.)\\s+\\S+\", ref_part):\n        num = int(m.group(1) or\
+          \ m.group(2))\n        listed_nums.add(num)\n\n    missing_in_refs = sorted(cited_nums\
+          \ - listed_nums) if split_match else []\n    uncited_in_body = sorted(listed_nums\
+          \ - cited_nums) if (split_match and cited_nums) else []\n    if missing_in_refs:\n\
+          \        risk_reasons.append(f\"正文引用编号在文末参考文献表缺失：{missing_in_refs}\")\n\
+          \    if uncited_in_body:\n        risk_reasons.append(f\"文末参考文献未被正文引用：{uncited_in_body}\"\
+          )\n    if not audited:\n        risk_reasons.append(\"未从输入草稿中提取到任何可审计引文条目\"\
+          )\n\n    risk_flag = \"RISK\" if risk_reasons else \"PASS\"\n    payload_obj\
+          \ = {\n        \"risk_flag\": risk_flag,\n        \"total_citations\": len(audited),\n\
+          \        \"flagged_count\": flagged_count,\n        \"missing_strong_id_count\"\
+          : missing_id_count,\n        \"duplicate_or_conflict_count\": duplicate_or_conflict,\n\
+          \        \"reference_consistency\": {\n            \"has_reference_section\"\
+          : bool(split_match),\n            \"cited_in_body\": sorted(cited_nums),\n\
+          \            \"listed_in_references\": sorted(listed_nums),\n          \
+          \  \"missing_in_reference_list\": missing_in_refs,\n            \"uncited_in_body\"\
+          : uncited_in_body,\n            \"passed\": not missing_in_refs and not\
+          \ uncited_in_body,\n        },\n        \"risk_reasons\": risk_reasons,\n\
+          \        \"citations\": audited,\n    }\n    canonical = json.dumps(payload_obj,\
+          \ ensure_ascii=False, sort_keys=True)\n    sha_prefix = hashlib.sha256(canonical.encode(\"\
+          utf-8\")).hexdigest()[:16]\n    payload_obj[\"audit_sha256_prefix\"] = sha_prefix\n\
+          \    summary = (\n        f\"门禁={risk_flag} | 引文总数={len(audited)} | 异常标记={flagged_count}\
+          \ | \"\n        f\"缺强标识={missing_id_count} | 编号缺链={len(missing_in_refs)}\
+          \ | 冗余未引={len(uncited_in_body)} | sha256={sha_prefix}\"\n    )\n    return\
+          \ {\n        \"risk_flag\": risk_flag,\n        \"audit_json\": json.dumps(payload_obj,\
+          \ ensure_ascii=False),\n        \"gate_summary\": summary,\n    }\n"
+        codeLanguage: python
+      references: []
+      allowInputReference: true
+      allowOutputReference: true
+      icon: https://oss-beijing-m8.openstorage.cn/pro-bucket/sparkBot/common/workflow/icon/codeIcon.png
+      label: 确定性引文审计门禁
+      description: 面向开发者提供代码开发能力，目前仅支持python语言，允许使用该节点已定义的变量作为参数传入，返回语句用于输出函数的结果
+    position:
+      x: 1000
+      y: 500
+  - id: spark-llm::35ffd932-55e0-574f-a0fd-cda432f76c35
+    type: custom
+    nodeType: spark-llm
+    data:
+      nodeMeta:
+        nodeType: 基础节点
+        aliasName: 大模型
+      inputs:
+      - id: c1aa3d09-b02b-5fc6-8ab3-13e34ebf644d
+        name: gate_summary
+        schema:
+          type: string
+          value:
+            type: ref
+            content:
+              id: 2405a30f-f459-563f-8368-5a44afcb3fbd
+              nodeId: ifly-code::7ae77c57-2e73-52b8-bc7e-7bf963aa5a4d
+              name: gate_summary
+      - id: 5a2bb156-d435-54a9-83fb-5cfd5a797e55
+        name: audit_json
+        schema:
+          type: string
+          value:
+            type: ref
+            content:
+              id: c694c3ab-0833-514f-9f0d-4e192b02a1fd
+              nodeId: ifly-code::7ae77c57-2e73-52b8-bc7e-7bf963aa5a4d
+              name: audit_json
+      outputs:
+      - id: 3d4a92a4-b3a1-5ace-9fe2-c0005530e36e
+        name: output
+        schema:
+          type: string
+          default: ''
+      nodeParam:
+        maxTokens: 2048
+        temperature: 0.5
+        topK: 4
+        auditing: default
+        template: '门禁摘要：{{gate_summary}}
+
+
+          确定性审计 JSON：
+
+          {{audit_json}}'
+        respFormat: 0
+        patchId: '0'
+        enableChatHistoryV2:
+          isEnabled: false
+          rounds: 1
+        modelId: 2
+        modelName: YOUR_CHAT_MODEL
+        llmId: 243013640
+        serviceId: YOUR_MODEL_ID
+        domain: YOUR_MODEL_ID
+        modelEnabled: true
+        source: anthropic
+        multiMode: false
+        isThink: true
+        systemTemplate: 你是严格遵循强标识单射与三态边界的学术审稿助手——仅依据输入的确定性审计结果生成简明中文「高风险阻断审稿报告」：1.
+          开头标出【高风险阻断】、门禁摘要与 audit_sha256_prefix 审计指纹；2. 输出逐条审计表，对疑似伪造前缀 DOI、格式损坏或缺失强标识的条目明确标出风险状态，缺失字段必须显式写为
+          not_recoverable；3. 若存在正文 [n] 引用断链、未引用冗余文献或重复年份冲突，单独列出可执行修复清单；4. 末尾必须附免责声明：本报告由零外部依赖离线预检工作流辅助生成，仅覆盖格式、伪造前缀与编号一致性校验，须搭配
+          CrossRef/OpenAlex/arXiv 等实网数据库与人工核对原始全文使用，不替代正式同行评议；5. 正文严禁编造输入中不存在的文献，且绝对不要使用全角句末标点
+      references: []
+      allowInputReference: true
+      allowOutputReference: true
+      icon: https://oss-beijing-m8.openstorage.cn/pro-bucket/sparkBot/common/workflow/icon/largeModelIcon.png
+      label: 高风险阻断审稿报告
+      description: 根据输入的提示词，调用选定的大模型，对提示词作出回答
+    position:
+      x: 2000
+      y: 500
+  - id: spark-llm::fa310b5a-4f53-5e94-8032-13b3d17efb69
+    type: custom
+    nodeType: spark-llm
+    data:
+      nodeMeta:
+        nodeType: 基础节点
+        aliasName: 大模型
+      inputs:
+      - id: f1238f34-9c2b-56ea-8c29-46d4e4e676ec
+        name: gate_summary
+        schema:
+          type: string
+          value:
+            type: ref
+            content:
+              id: 2405a30f-f459-563f-8368-5a44afcb3fbd
+              nodeId: ifly-code::7ae77c57-2e73-52b8-bc7e-7bf963aa5a4d
+              name: gate_summary
+      - id: 434171e5-1069-5d0b-95b8-8701a7cd4558
+        name: audit_json
+        schema:
+          type: string
+          value:
+            type: ref
+            content:
+              id: c694c3ab-0833-514f-9f0d-4e192b02a1fd
+              nodeId: ifly-code::7ae77c57-2e73-52b8-bc7e-7bf963aa5a4d
+              name: audit_json
+      outputs:
+      - id: bc47d99b-a3fb-528d-9d6b-de3f6d04c600
+        name: output
+        schema:
+          type: string
+          default: ''
+      nodeParam:
+        maxTokens: 2048
+        temperature: 0.5
+        topK: 4
+        auditing: default
+        template: '门禁摘要：{{gate_summary}}
+
+
+          确定性审计 JSON：
+
+          {{audit_json}}'
+        respFormat: 0
+        patchId: '0'
+        enableChatHistoryV2:
+          isEnabled: false
+          rounds: 1
+        modelId: 2
+        modelName: YOUR_CHAT_MODEL
+        llmId: 243013640
+        serviceId: YOUR_MODEL_ID
+        domain: YOUR_MODEL_ID
+        modelEnabled: true
+        source: anthropic
+        multiMode: false
+        isThink: true
+        systemTemplate: 你是严谨的学术引用质检助手——仅依据输入的确定性审计结果生成简明中文「离线预检通过报告」：1. 开头标出【离线预检通过】、门禁摘要与
+          audit_sha256_prefix 审计指纹；2. 输出规范化引文清点表，如实展示强标识（DOI / arXiv ID）与年份信息，缺失字段显式写为
+          not_recoverable，确认正文 [n] 与文末参考文献编号完全对齐；3. 末尾必须附免责声明：离线格式与一致性预检通过不等同于实网文献存在性或同行评议认证，正式投稿前仍须搭配
+          CrossRef/OpenAlex/arXiv 等实网权威库与人工核对原始全文；4. 正文绝对不要使用全角句末标点
+      references: []
+      allowInputReference: true
+      allowOutputReference: true
+      icon: https://oss-beijing-m8.openstorage.cn/pro-bucket/sparkBot/common/workflow/icon/largeModelIcon.png
+      label: 离线预检通过报告
+      description: 根据输入的提示词，调用选定的大模型，对提示词作出回答
+    position:
+      x: 2000
+      y: 800
+  - id: if-else::42573380-30a6-520c-b653-fa344d9e175b
+    type: custom
+    nodeType: if-else
+    data:
+      nodeMeta:
+        nodeType: 分支器
+        aliasName: 分支器
+      nodeParam:
+        cases:
+        - id: branch_one_of::e1395bb7-9b12-5808-b467-12b15802d4cc
+          level: 1
+          logicalOperator: and
+          conditions:
+          - id: 12dc5622-c692-5f8f-80a3-06cf306c473b
+            leftVarIndex: 8f909b10-75b4-5e95-94ff-e0c92ece21c5
+            rightVarIndex: c9ce23cb-0dcd-555a-ae10-9c4c31bad396
+            compareOperator: is
+        - id: branch_one_of::d9aec38b-8b4b-5bff-8abb-afea6099fe4f
+          level: 999
+          logicalOperator: and
+          conditions: []
+      inputs:
+      - id: 8f909b10-75b4-5e95-94ff-e0c92ece21c5
+        name: subject
+        schema:
+          type: string
+          value:
+            type: ref
+            content:
+              id: f1cd3279-6170-5951-8dc8-b9a96bfae10e
+              nodeId: ifly-code::7ae77c57-2e73-52b8-bc7e-7bf963aa5a4d
+              name: risk_flag
+      - id: c9ce23cb-0dcd-555a-ae10-9c4c31bad396
+        name: expected
+        schema:
+          type: string
+          value:
+            type: literal
+            content: RISK
+      outputs: []
+      references: []
+      allowInputReference: true
+      allowOutputReference: false
+      icon: https://oss-beijing-m8.openstorage.cn/pro-bucket/sparkBot/common/workflow/icon/if-else-node-icon.png
+      label: 判断返回分支
+      description: 根据设立的条件，判断选择分支走向
+    position:
+      x: 1500
+      y: 500
+  - id: text-joiner::5cbe2190-897f-5f30-ab22-06240419def0
+    type: custom
+    nodeType: text-joiner
+    data:
+      nodeMeta:
+        nodeType: 工具
+        aliasName: 文本拼接
+      nodeParam:
+        prompt: '{{result}}'
+        mode: 0
+      inputs:
+      - id: a0175026-4f89-5f6d-9adc-bf067bc000e3
+        name: result
+        schema:
+          type: string
+          value:
+            type: ref
+            content:
+              id: 3d4a92a4-b3a1-5ace-9fe2-c0005530e36e
+              nodeId: spark-llm::35ffd932-55e0-574f-a0fd-cda432f76c35
+              name: output
+      outputs:
+      - id: feb35e48-4044-54f9-851b-f54dfb197399
+        name: output
+        schema:
+          type: string
+          default: ''
+      references: []
+      allowInputReference: true
+      allowOutputReference: true
+      icon: https://oss-beijing-m8.openstorage.cn/pro-bucket/sparkBot/common/workflow/icon/text-splicing-icon.png
+      label: 条件成立时返回
+      description: 用于按照指定格式规则处理多个字符串变量
+    position:
+      x: 2500
+      y: 500
+  - id: text-joiner::b532e52e-4780-50a6-901c-2e7403c75283
+    type: custom
+    nodeType: text-joiner
+    data:
+      nodeMeta:
+        nodeType: 工具
+        aliasName: 文本拼接
+      nodeParam:
+        prompt: '{{result}}'
+        mode: 0
+      inputs:
+      - id: 407e6778-2efd-5a60-9b5a-00646ef91568
+        name: result
+        schema:
+          type: string
+          value:
+            type: ref
+            content:
+              id: bc47d99b-a3fb-528d-9d6b-de3f6d04c600
+              nodeId: spark-llm::fa310b5a-4f53-5e94-8032-13b3d17efb69
+              name: output
+      outputs:
+      - id: d5fd25fa-74c7-53ec-aabc-240f30251c2e
+        name: output
+        schema:
+          type: string
+          default: ''
+      references: []
+      allowInputReference: true
+      allowOutputReference: true
+      icon: https://oss-beijing-m8.openstorage.cn/pro-bucket/sparkBot/common/workflow/icon/text-splicing-icon.png
+      label: 其他情况返回
+      description: 用于按照指定格式规则处理多个字符串变量
+    position:
+      x: 2500
+      y: 800
+  edges:
+  - id: reactflow__edge-node-start::8663640b-6d1b-48c5-9964-721cc93a3e83-spark-llm::b2d4c50d-0964-568a-ad2b-b973a9428bbd
+    source: node-start::8663640b-6d1b-48c5-9964-721cc93a3e83
+    target: spark-llm::b2d4c50d-0964-568a-ad2b-b973a9428bbd
+    sourceHandle: null
+    targetHandle: null
+    type: customEdge
+  - id: reactflow__edge-spark-llm::b2d4c50d-0964-568a-ad2b-b973a9428bbd-ifly-code::7ae77c57-2e73-52b8-bc7e-7bf963aa5a4d
+    source: spark-llm::b2d4c50d-0964-568a-ad2b-b973a9428bbd
+    target: ifly-code::7ae77c57-2e73-52b8-bc7e-7bf963aa5a4d
+    sourceHandle: null
+    targetHandle: null
+    type: customEdge
+  - id: reactflow__edge-ifly-code::7ae77c57-2e73-52b8-bc7e-7bf963aa5a4d-if-else::42573380-30a6-520c-b653-fa344d9e175b
+    source: ifly-code::7ae77c57-2e73-52b8-bc7e-7bf963aa5a4d
+    target: if-else::42573380-30a6-520c-b653-fa344d9e175b
+    sourceHandle: null
+    targetHandle: null
+    type: customEdge
+  - id: reactflow__edge-if-else::42573380-30a6-520c-b653-fa344d9e175bbranch_one_of::e1395bb7-9b12-5808-b467-12b15802d4cc-spark-llm::35ffd932-55e0-574f-a0fd-cda432f76c35
+    source: if-else::42573380-30a6-520c-b653-fa344d9e175b
+    target: spark-llm::35ffd932-55e0-574f-a0fd-cda432f76c35
+    sourceHandle: branch_one_of::e1395bb7-9b12-5808-b467-12b15802d4cc
+    targetHandle: null
+    type: customEdge
+  - id: reactflow__edge-spark-llm::35ffd932-55e0-574f-a0fd-cda432f76c35-text-joiner::5cbe2190-897f-5f30-ab22-06240419def0
+    source: spark-llm::35ffd932-55e0-574f-a0fd-cda432f76c35
+    target: text-joiner::5cbe2190-897f-5f30-ab22-06240419def0
+    sourceHandle: null
+    targetHandle: null
+    type: customEdge
+  - id: reactflow__edge-text-joiner::5cbe2190-897f-5f30-ab22-06240419def0-node-end::7b703704-c288-4f63-935f-4fc5580fde28
+    source: text-joiner::5cbe2190-897f-5f30-ab22-06240419def0
+    target: node-end::7b703704-c288-4f63-935f-4fc5580fde28
+    sourceHandle: null
+    targetHandle: null
+    type: customEdge
+  - id: reactflow__edge-if-else::42573380-30a6-520c-b653-fa344d9e175bbranch_one_of::d9aec38b-8b4b-5bff-8abb-afea6099fe4f-spark-llm::fa310b5a-4f53-5e94-8032-13b3d17efb69
+    source: if-else::42573380-30a6-520c-b653-fa344d9e175b
+    target: spark-llm::fa310b5a-4f53-5e94-8032-13b3d17efb69
+    sourceHandle: branch_one_of::d9aec38b-8b4b-5bff-8abb-afea6099fe4f
+    targetHandle: null
+    type: customEdge
+  - id: reactflow__edge-spark-llm::fa310b5a-4f53-5e94-8032-13b3d17efb69-text-joiner::b532e52e-4780-50a6-901c-2e7403c75283
+    source: spark-llm::fa310b5a-4f53-5e94-8032-13b3d17efb69
+    target: text-joiner::b532e52e-4780-50a6-901c-2e7403c75283
+    sourceHandle: null
+    targetHandle: null
+    type: customEdge
+  - id: reactflow__edge-text-joiner::b532e52e-4780-50a6-901c-2e7403c75283-node-end::7b703704-c288-4f63-935f-4fc5580fde28
+    source: text-joiner::b532e52e-4780-50a6-901c-2e7403c75283
+    target: node-end::7b703704-c288-4f63-935f-4fc5580fde28
+    sourceHandle: null
+    targetHandle: null
+    type: customEdge
