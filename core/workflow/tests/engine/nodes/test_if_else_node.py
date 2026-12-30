@@ -23,7 +23,9 @@ from workflow.extensions.otlp.trace.span import Span
         ("le", 2.5, 2.5, True),
     ],
 )
-def test_numeric_branch_selection(operator, actual, threshold, matches):
+def test_numeric_branch_selection(
+    operator: str, actual: int | float, threshold: int | float | str, matches: bool
+) -> None:
     node = IFElseNode(
         node_id="if-else::test",
         input_identifier=[{"0": "value", "1": "threshold"}],
