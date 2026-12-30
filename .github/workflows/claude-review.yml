@@ -79,24 +79,32 @@ jobs:
         shell: bash
         run: |
           python3 - <<'PY'
-          import os, re
+          import json, os, re
           from pathlib import Path
 
           log = Path(os.environ["RUNNER_TEMP"]) / "claude-execution-output.json"
           if not log.is_file():
               print("::error::Review failed before Claude produced a result.")
               raise SystemExit(0)
-          text = log.read_text(errors="replace")
+          try:
+              events = json.loads(log.read_text(errors="replace"))
+          except ValueError:
+              print("::error::No readable Claude result.")
+              raise SystemExit(0)
+          if isinstance(events, dict):
+              events = [events]
+          result = next((e for e in reversed(events) if e.get("type") == "result"), {})
+          error = str(result.get("result", "")) if result.get("is_error") else ""
           for pattern, reason in [
-              (r"insufficient|balance|credits?|quota|余额|额度", "Provider billing or quota"),
-              (r"invalid.api.key|authentication_error|unauthorized|\b401\b|令牌无效", "Provider authentication"),
-              (r"permission_error|forbidden|\b403\b", "Provider access denied"),
+              (r"insufficient_quota|insufficient (funds|credit|balance|quota)|credit balance is too low|余额不足|额度不足|配额不足|quota exceeded", "Insufficient provider quota"),
+              (r"invalid.api.key|authentication_error|unauthorized|\b401\b|令牌无效", "Provider authentication failed"),
               (r"model_not_found|not_found_error|\b404\b|模型不存在|无可用渠道", "Model or endpoint unavailable"),
+              (r"permission_error|forbidden|\b403\b", "Provider access denied"),
               (r"overloaded|rate_limit|\b(429|529)\b", "Provider rate limit or overload"),
               (r"invalid_request|\b(400|422)\b", "Unsupported request or model configuration"),
               (r"connection|timeout|certificate|ENOTFOUND|ECONN|\b50[0-4]\b", "Provider connection or server error"),
           ]:
-              if re.search(pattern, text, re.I):
+              if re.search(pattern, error, re.I):
                   print(f"::error::{reason}. Check the configured Claude service.")
                   break
           else:
