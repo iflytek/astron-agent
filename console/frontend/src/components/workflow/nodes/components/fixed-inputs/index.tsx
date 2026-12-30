@@ -1,3 +1,5 @@
+import type { NodeComponentProps } from '@/components/workflow/nodes/types';
+import type { WorkflowInput } from '@/components/workflow/types/domain';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Tooltip } from 'antd';
@@ -14,18 +16,21 @@ import { renderType } from '@/components/workflow/utils/reactflowUtils';
 
 import desciptionIcon from '@/assets/imgs/workflow/desciption-icon.png';
 
-function InputName({ item }: { item: unknown }): React.ReactElement {
+function InputName({ item }: { item: WorkflowInput }): React.ReactElement {
   return (
-    <span className="relative flex items-center gap-1.5 max-w-[80px]">
-      <span className="flex-1 text-overflow" title={item?.name}>
+    <span className="workflow-parameter-fixed-name relative flex items-center gap-1.5">
+      <span className="min-w-0 flex-1 text-overflow" title={item?.name}>
         {item.name}
       </span>
       {item?.required && (
         <span className="text-[#F74E43] flex-shrink-0">*</span>
       )}
-      {(item?.description || item?.default) && (
+      {Boolean(item.description || item.default) && (
         <Tooltip
-          title={item?.description || item?.default}
+          title={
+            item.description ||
+            (typeof item.default === 'string' ? item.default : '')
+          }
           overlayClassName="white-tooltip"
         >
           <img src={desciptionIcon} className="w-[10px] h-[10px]" alt="" />
@@ -35,15 +40,16 @@ function InputName({ item }: { item: unknown }): React.ReactElement {
   );
 }
 
-function InputTypeTag({ item }: { item: unknown }): React.ReactElement {
+function InputTypeTag({ item }: { item: WorkflowInput }): React.ReactElement {
+  const type = renderType(item);
   return (
-    <div className="bg-[#F0F0F0] py-1 px-2.5 rounded text-xs ml-1 flex-shrink-0">
-      {renderType(item)}
+    <div className="workflow-parameter-type" title={type}>
+      {type}
     </div>
   );
 }
 
-function index({ id, data }): React.ReactElement {
+function index({ id, data }: NodeComponentProps): React.ReactElement {
   const { t } = useTranslation();
   const { inputs } = useNodeCommon({ id, data });
   return (
@@ -55,21 +61,21 @@ function index({ id, data }): React.ReactElement {
         </div>
       }
       content={
-        <div className="flex flex-col gap-3 mt-3 mx-[18px]">
+        <div className="workflow-parameter-list">
           {data?.nodeParam?.enableChatHistoryV2?.isEnabled && (
             <ChatHistory id={id} data={data} />
           )}
-          {inputs.map((item, index) => (
-            <div key={index} className="flex flex-col gap-1">
-              <div className="w-full flex items-center gap-3">
-                <div className="flex items-center w-1/3 relative gap-2.5 overflow-hidden">
+          {inputs.map(item => (
+            <div key={item.id} className="workflow-parameter-field">
+              <div className="workflow-parameter-row workflow-parameter-row-fixed">
+                <div className="workflow-parameter-fixed-identity">
                   <InputName item={item} />
                   <InputTypeTag item={item} />
                 </div>
-                <div className="flex flex-col w-1/4">
+                <div>
                   <TypeSelector id={id} data={data} item={item} />
                 </div>
-                <div className="flex flex-col flex-1 overflow-hidden">
+                <div className="min-w-0">
                   <ValueField id={id} data={data} item={item} />
                 </div>
               </div>

@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Alert,
   Button,
   Drawer,
   Input,
@@ -19,6 +20,7 @@ import {
   rejectPublishApproval,
 } from '@/services/release-management';
 
+import { errorText } from '@/pages/agents/errors';
 import styles from './index.module.scss';
 
 const STATUS_COLORS: Record<string, string> = {
@@ -28,6 +30,14 @@ const STATUS_COLORS: Record<string, string> = {
   REJECTED: 'red',
   CANCELED: 'default',
   EXECUTE_FAILED: 'volcano',
+};
+
+const approvalTypes: Record<string, string> = {
+  CURRENT: '切换当前版本',
+  MARKET: '市场',
+  API: 'API',
+  WECHAT: '微信',
+  INTERNAL: '内部调用',
 };
 
 const PAGE_SIZE_OPTIONS = [10, 20, 50];
@@ -46,14 +56,30 @@ const formatJson = (value?: string): string => {
   }
 };
 
-const ApprovalList: React.FC = () => {
+interface ApprovalListProps {
+  /** Approval records are scoped to a team space. Personal scope has no approval queue. */
+  spaceId?: string;
+  spaceType?: string;
+}
+
+const ApprovalList: React.FC<ApprovalListProps> = ({ spaceId, spaceType }) => {
+  const canLoadApprovals = spaceType === 'team' && Boolean(spaceId);
   const { t } = useTranslation();
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [approvals, setApprovals] = useState<PublishApproval[]>([]);
   const [detail, setDetail] = useState<PublishApproval | null>(null);
   const [pageInfo, setPageInfo] = useState({ page: 1, size: 10 });
   const [total, setTotal] = useState(0);
   const [status, setStatus] = useState<string | undefined>('PENDING');
+  const [error, setError] = useState('');
+  const requestId = useRef(0);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [resourceId, setResourceId] = useState('');
 
   const canReviewApproval = useCallback(
@@ -67,7 +93,10 @@ const ApprovalList: React.FC = () => {
   );
 
   const loadApprovals = useCallback(() => {
+    if (!canLoadApprovals) return;
+    const currentRequest = ++requestId.current;
     setLoading(true);
+    setError('');
     getPublishApprovals({
       page: pageInfo.page,
       size: pageInfo.size,
@@ -75,20 +104,35 @@ const ApprovalList: React.FC = () => {
       resourceId: resourceId || undefined,
     })
       .then(res => {
+        if (currentRequest !== requestId.current) return;
         setApprovals(res?.records ?? []);
         setTotal(res?.total ?? 0);
       })
       .catch(err => {
-        err?.msg && message.error(err.msg);
+        if (currentRequest === requestId.current) setError(errorText(err));
       })
       .finally(() => {
-        setLoading(false);
+        if (currentRequest === requestId.current) setLoading(false);
       });
-  }, [pageInfo.page, pageInfo.size, resourceId, status]);
+  }, [
+    canLoadApprovals,
+    pageInfo.page,
+    pageInfo.size,
+    resourceId,
+    spaceId,
+    status,
+  ]);
 
   useEffect(() => {
+    if (!canLoadApprovals) {
+      setLoading(false);
+      return;
+    }
     loadApprovals();
-  }, [loadApprovals]);
+    return () => {
+      requestId.current += 1;
+    };
+  }, [canLoadApprovals, loadApprovals]);
 
   const openReviewModal = (
     approval: PublishApproval,
@@ -114,6 +158,7 @@ const ApprovalList: React.FC = () => {
       okText: t('releaseManagement.confirm'),
       cancelText: t('releaseModal.cancel'),
       onOk: async () => {
+        if (!mounted.current) return;
         if (action === 'approve') {
           await approvePublishApproval(approval.id, reviewComment);
           message.success(t('releaseManagement.approveSuccess'));
@@ -133,6 +178,7 @@ const ApprovalList: React.FC = () => {
       okText: t('releaseManagement.confirm'),
       cancelText: t('releaseModal.cancel'),
       onOk: async () => {
+        if (!mounted.current) return;
         await cancelPublishApproval(approval.id);
         message.success(t('releaseManagement.cancelApprovalSuccess'));
         setDetail(null);
@@ -140,6 +186,19 @@ const ApprovalList: React.FC = () => {
       },
     });
   };
+
+  if (!canLoadApprovals) {
+    return (
+      <div className={styles.approvalPage}>
+        <Alert
+          type="info"
+          showIcon
+          message="发布审批仅适用于团队空间"
+          description="切换到团队空间后，可查看和处理发布审批申请。个人空间中的发布会直接生效。"
+        />
+      </div>
+    );
+  }
 
   const columns = [
     {
@@ -156,6 +215,7 @@ const ApprovalList: React.FC = () => {
       dataIndex: 'publishType',
       title: t('releaseManagement.platform'),
       width: 130,
+      render: (value: string) => approvalTypes[value] || value,
     },
     {
       dataIndex: 'approvalStatus',
@@ -190,23 +250,29 @@ const ApprovalList: React.FC = () => {
       width: 220,
       render: (_: unknown, record: PublishApproval) => (
         <span className={styles.actions}>
-          <span onClick={() => setDetail(record)}>
+          <Button type="link" onClick={() => setDetail(record)}>
             {t('releaseManagement.detail')}
-          </span>
+          </Button>
           {canReviewApproval(record) && record.approvalStatus === 'PENDING' && (
             <>
-              <span onClick={() => openReviewModal(record, 'approve')}>
+              <Button
+                type="link"
+                onClick={() => openReviewModal(record, 'approve')}
+              >
                 {t('releaseManagement.approve')}
-              </span>
-              <span onClick={() => openReviewModal(record, 'reject')}>
+              </Button>
+              <Button
+                type="link"
+                onClick={() => openReviewModal(record, 'reject')}
+              >
                 {t('releaseManagement.reject')}
-              </span>
+              </Button>
             </>
           )}
           {canCancelApproval(record) && record.approvalStatus === 'PENDING' && (
-            <span onClick={() => cancelApproval(record)}>
+            <Button type="link" onClick={() => cancelApproval(record)}>
               {t('releaseManagement.cancelApprovalShort')}
-            </span>
+            </Button>
           )}
         </span>
       ),
@@ -219,6 +285,7 @@ const ApprovalList: React.FC = () => {
         <div className={styles.filters}>
           <Select
             allowClear
+            aria-label={t('releaseManagement.status')}
             value={status}
             placeholder={t('releaseManagement.status')}
             style={{ width: 160 }}
@@ -253,7 +320,11 @@ const ApprovalList: React.FC = () => {
             allowClear
             value={resourceId}
             placeholder={t('releaseManagement.agentId')}
-            onChange={event => setResourceId(event.target.value)}
+            aria-label={t('releaseManagement.agentId')}
+            onChange={event => {
+              setResourceId(event.target.value);
+              setPageInfo(pre => ({ ...pre, page: 1 }));
+            }}
             onSearch={() => setPageInfo(pre => ({ ...pre, page: 1 }))}
             style={{ width: 220 }}
           />
@@ -263,7 +334,19 @@ const ApprovalList: React.FC = () => {
         </Button>
       </div>
 
+      {error && (
+        <Alert
+          type="error"
+          showIcon
+          message={error}
+          action={<Button onClick={loadApprovals}>重试</Button>}
+        />
+      )}
       <Table
+        scroll={{ x: 1100 }}
+        locale={{
+          emptyText: error ? '审批列表未能加载' : '暂无符合条件的审批',
+        }}
         className={approvals.length === 0 ? styles.noData : ''}
         loading={loading}
         dataSource={approvals}
@@ -285,7 +368,7 @@ const ApprovalList: React.FC = () => {
       />
 
       <Drawer
-        width={560}
+        width="min(560px, 100vw)"
         open={Boolean(detail)}
         title={t('releaseManagement.approvalDetail')}
         extra={
@@ -293,18 +376,24 @@ const ApprovalList: React.FC = () => {
             <span className={styles.actions}>
               {canReviewApproval(detail) && (
                 <>
-                  <span onClick={() => openReviewModal(detail, 'approve')}>
+                  <Button
+                    type="link"
+                    onClick={() => openReviewModal(detail, 'approve')}
+                  >
                     {t('releaseManagement.approve')}
-                  </span>
-                  <span onClick={() => openReviewModal(detail, 'reject')}>
+                  </Button>
+                  <Button
+                    type="link"
+                    onClick={() => openReviewModal(detail, 'reject')}
+                  >
                     {t('releaseManagement.reject')}
-                  </span>
+                  </Button>
                 </>
               )}
               {canCancelApproval(detail) && (
-                <span onClick={() => cancelApproval(detail)}>
+                <Button type="link" onClick={() => cancelApproval(detail)}>
                   {t('releaseManagement.cancelApprovalShort')}
-                </span>
+                </Button>
               )}
             </span>
           )
@@ -319,7 +408,15 @@ const ApprovalList: React.FC = () => {
               <span>{t('releaseManagement.agentId')}</span>
               <strong>{detail.resourceId}</strong>
               <span>{t('releaseManagement.platform')}</span>
-              <strong>{detail.publishType}</strong>
+              <strong>
+                {approvalTypes[detail.publishType] || detail.publishType}
+              </strong>
+              {detail.initialAppId && (
+                <>
+                  <span>发布后授权的应用 ID</span>
+                  <strong>{detail.initialAppId}</strong>
+                </>
+              )}
               <span>{t('releaseManagement.status')}</span>
               <strong>
                 {t(`releaseManagement.approvalStatus.${detail.approvalStatus}`)}

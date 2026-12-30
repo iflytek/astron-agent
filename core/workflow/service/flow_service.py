@@ -10,9 +10,11 @@ import time
 from typing import Any, Optional, cast
 
 from common.utils.snowfake import get_id
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session  # type: ignore
 
 from workflow.cache import flow as flow_cache
+from workflow.consts.comparisons import Tag
 from workflow.domain.entities.flow import FlowUpdate
 from workflow.domain.entities.node_debug_vo import NodeDebugRespVo
 from workflow.domain.models.ai_app import App
@@ -37,6 +39,18 @@ from workflow.extensions.otlp.log_trace.workflow_log import WorkflowLog
 from workflow.extensions.otlp.trace.span import Span
 from workflow.repository import flow_dao, license_dao
 from workflow.service import audit_service, ops_service
+from workflow.utils.protocol_sanitization import (
+    sanitize_protocol,
+    sanitize_protocol_document_for_use,
+)
+from workflow.utils.trace_sanitization import serialize_trace_payload
+
+
+def _sanitize_flow_for_use(flow: Flow) -> Flow:
+    """Replace protocol fields with safe copies before return or execution."""
+    flow.data = sanitize_protocol_document_for_use(flow.data)
+    flow.release_data = sanitize_protocol_document_for_use(flow.release_data)
+    return flow
 
 
 def save(flow: Flow, app_info: App, session: Session, span: Span) -> Flow:
@@ -55,22 +69,29 @@ def save(flow: Flow, app_info: App, session: Session, span: Span) -> Flow:
         id=flow_id,
         group_id=flow_id,
         name=flow.name,
-        data=flow.data,
+        data=sanitize_protocol(flow.data),
         description=flow.description,
         app_id=flow.app_id,
         source=app_info.actual_source,
         version="-1",  # Initial version for new flows
     )
 
-    # Persist to database
-    session.add(db_flow)
-    session.commit()
-    session.refresh(db_flow)
+    # Persist to database. DatabaseService configures SQLAlchemy to hide bound
+    # parameters so protocol contents cannot leak through the re-raised exception.
+    try:
+        session.add(db_flow)
+        session.commit()
+        session.refresh(db_flow)
+    except SQLAlchemyError:
+        session.rollback()
+        raise
     return db_flow
 
 
 def update(
-    session: Session, db_flow: Flow, flow: FlowUpdate, flow_id: str, current_span: Span
+    session: Session,
+    db_flow: Flow,
+    flow: FlowUpdate,
 ) -> None:
     """
     Update an existing workflow with new data and clear related cache.
@@ -78,10 +99,8 @@ def update(
     :param session: Database session for transaction management
     :param db_flow: The existing flow object to be updated
     :param flow: The flow update object containing new values
-    :param flow_id: The ID of the flow being updated
-    :param current_span: Tracing span for logging operations
-    :raises Exception: If update fails, transaction is rolled back and exception
-                       is re-raised
+    :raises SQLAlchemyError: If persistence fails, the transaction is rolled back. The
+                             configured engine hides database parameters from logs.
     """
     try:
         # Update flow properties if provided
@@ -92,15 +111,14 @@ def update(
         if flow.app_id:
             db_flow.app_id = flow.app_id
         if flow.data:
-            db_flow.data = flow.data
+            db_flow.data = sanitize_protocol(flow.data)
 
         session.add(db_flow)
         session.commit()
 
-    except Exception as e:
-        current_span.record_exception(e)
+    except SQLAlchemyError:
         session.rollback()
-        raise  # Re-raise the exception to be handled by the main function
+        raise
 
 
 def get(flow_id: str, session: Session, span: Span) -> Flow:
@@ -115,10 +133,11 @@ def get(flow_id: str, session: Session, span: Span) -> Flow:
     """
     db_flow = flow_cache.get_flow_by_id(flow_id)
     if db_flow:
-        return db_flow
+        return _sanitize_flow_for_use(db_flow)
     db_flow = session.query(Flow).filter_by(id=int(flow_id)).first()
     if not db_flow:
         raise CustomException(CodeEnum.FLOW_NOT_FOUND_ERROR)
+    _sanitize_flow_for_use(db_flow)
     flow_cache.set_flow_by_id(flow_id, db_flow)
     return db_flow
 
@@ -146,7 +165,24 @@ def get_flow_by_version(
         )
 
     if db_flow:
-        return db_flow
+        return _sanitize_flow_for_use(db_flow)
+    raise CustomException(CodeEnum.FLOW_NOT_FOUND_ERROR)
+
+
+def get_comparison(flow_id: str, version: str, session: Session, span: Span) -> Flow:
+    """Retrieve the exact comparison snapshot belonging to an original flow."""
+    db_flow = get(flow_id, session, span)
+    comparison = (
+        session.query(Flow)
+        .filter_by(
+            group_id=db_flow.group_id,
+            version=version,
+            tag=Tag.COMPARISON.value,
+        )
+        .first()
+    )
+    if comparison:
+        return _sanitize_flow_for_use(comparison)
     raise CustomException(CodeEnum.FLOW_NOT_FOUND_ERROR)
 
 
@@ -172,7 +208,7 @@ def get_latest_published(
     else:
         flow = flow_cache.get_flow_by_flow_id_version(int(flow_id), version)
     if flow:
-        return flow
+        return _sanitize_flow_for_use(flow)
 
     # Query database if not found in cache
     db_flow = get(flow_id, session, span)
@@ -183,6 +219,8 @@ def get_latest_published(
     )
     if not published_flow:
         raise CustomException(CodeEnum.FLOW_NOT_PUBLISH_ERROR)
+
+    _sanitize_flow_for_use(published_flow)
 
     # Cache the result for future requests
     if not version:
@@ -285,7 +323,11 @@ def gen_mcp_input_schema(flow: Flow) -> dict:
 
 
 async def node_debug(
-    workflow_dsl: WorkflowDSL, flow_id: str, uid: str, span: Span
+    workflow_dsl: WorkflowDSL,
+    flow_id: str,
+    uid: str,
+    span: Span,
+    console_context: dict | None = None,
 ) -> NodeDebugRespVo:
     """
     Execute node debugging for a single workflow node.
@@ -298,9 +340,14 @@ async def node_debug(
     :return: Node debug response containing execution results and metrics
     :raises CustomExceptionCM: If node execution fails
     """
+    workflow_dsl = WorkflowDSL.model_validate(
+        sanitize_protocol(workflow_dsl.model_dump(by_alias=True))
+    )
     # Record start time for performance measurement
     time_start = time.time() * 1000
-    await span.add_info_event_async(f"node debug dsl: {workflow_dsl.dict()}")
+    await span.add_info_event_async(
+        f"node debug dsl: {serialize_trace_payload(workflow_dsl.dict())}"
+    )
 
     # Perform input audit for security and compliance
     await audit_service.node_debug_input_audit(workflow_dsl.dict(), span)
@@ -309,18 +356,33 @@ async def node_debug(
     variable_pool = VariablePool(protocol=workflow_dsl.nodes)
     node_instance = WorkflowEngineFactory.create_debug_node(workflow_dsl, span)
 
+    if console_context:
+        from workflow.infra.console_runtime import control
+
+        await control(console_context)
+        variable_pool.system_params.set(ParamKey.ConsoleContext, console_context)
+
     # Disable retry mechanism for node debugging to get immediate feedback
     node_instance.retry_config.should_retry = False
 
     variable_pool.system_params.set(ParamKey.FlowId, flow_id).set(ParamKey.Uid, uid)
+    variable_pool.system_params.set(ParamKey.ModelFlowId, flow_id)
 
-    if node_instance.node_id.startswith(NodeType.FLOW.value):
+    if node_instance.node_id.startswith(NodeType.FLOW.value) and not console_context:
         await set_flow_node_output_mode(
             variable_pool=variable_pool, node_instance=node_instance, span=span
         )
 
     # Execute the node and get results
-    res: NodeRunResult = await node_instance.async_execute(variable_pool, span=span)
+    res: NodeRunResult
+    if console_context:
+        from workflow.infra.console_runtime import execute_with_control
+
+        res = await execute_with_control(
+            node_instance.async_execute(variable_pool, span=span), console_context
+        )
+    else:
+        res = await node_instance.async_execute(variable_pool, span=span)
 
     # Check execution status and raise exception if failed
     if res.status != WorkflowNodeExecutionStatus.SUCCEEDED and res.error:

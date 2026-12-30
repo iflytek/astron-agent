@@ -26,6 +26,7 @@ export default defineConfig({
         nav: [
           { text: "Home", link: "/" },
           { text: "Quick Start", link: "/guide/quick-start" },
+          { text: "Integration", link: "/guide/integration" },
           { text: "Deployment", link: "/guide/deploy" },
           { text: "Case Studies", link: "/cases/" },
           { text: "Examples", link: "/examples" },
@@ -38,6 +39,7 @@ export default defineConfig({
             items: [
               { text: "Project Overview", link: "/README" },
               { text: "Quick Start", link: "/guide/quick-start" },
+              { text: "Integrate Into Your App", link: "/guide/integration" },
               { text: "FAQ", link: "/faq" }
             ]
           },
@@ -53,8 +55,8 @@ export default defineConfig({
             items: [
               { text: "Deployment Overview", link: "/guide/deploy" },
               { text: "Full Deployment Guide", link: "/DEPLOYMENT_GUIDE" },
-              { text: "Auth Deployment Guide", link: "/DEPLOYMENT_GUIDE_WITH_AUTH" },
-              { text: "Auth + RPA Deployment Guide", link: "/DEPLOYMENT_GUIDE_WITH_AUTH_RPA" },
+              { text: "Account Setup and Migration", link: "/DEPLOYMENT_GUIDE_WITH_AUTH" },
+              { text: "External RPA Integration", link: "/DEPLOYMENT_GUIDE_WITH_AUTH_RPA" },
               { text: "Deployment FAQ", link: "/DEPLOYMENT_FAQ" }
             ]
           },
@@ -63,6 +65,7 @@ export default defineConfig({
             items: [
               { text: "Configuration Guide", link: "/guide/config" },
               { text: "Configuration Reference", link: "/CONFIGURATION" },
+              { text: "Langfuse Observability", link: "/guide/observability" },
               { text: "Project Modules", link: "/PROJECT_MODULES" },
               { text: "Makefile Guide", link: "/Makefile-readme" }
             ]
@@ -113,6 +116,7 @@ export default defineConfig({
         nav: [
           { text: "首页", link: "/zh/" },
           { text: "快速开始", link: "/zh/guide/quick-start" },
+          { text: "集成指南", link: "/zh/guide/integration" },
           { text: "部署与配置", link: "/zh/guide/deploy" },
           { text: "案例实践", link: "/zh/cases/" },
           { text: "工作流示例", link: "/zh/examples" },
@@ -125,6 +129,7 @@ export default defineConfig({
             items: [
               { text: "项目概览", link: "/zh/README" },
               { text: "快速开始", link: "/zh/guide/quick-start" },
+              { text: "集成到现有项目", link: "/zh/guide/integration" },
               { text: "FAQ", link: "/zh/faq" }
             ]
           },
@@ -140,8 +145,8 @@ export default defineConfig({
             items: [
               { text: "部署总览", link: "/zh/guide/deploy" },
               { text: "标准部署指南", link: "/zh/DEPLOYMENT_GUIDE" },
-              { text: "鉴权部署指南", link: "/zh/DEPLOYMENT_GUIDE_WITH_AUTH" },
-              { text: "鉴权 + RPA 部署指南", link: "/zh/DEPLOYMENT_GUIDE_WITH_AUTH_RPA" },
+              { text: "账号配置与迁移", link: "/zh/DEPLOYMENT_GUIDE_WITH_AUTH" },
+              { text: "外部 RPA 集成", link: "/zh/DEPLOYMENT_GUIDE_WITH_AUTH_RPA" },
               { text: "部署 FAQ", link: "/zh/DEPLOYMENT_FAQ" }
             ]
           },
@@ -150,6 +155,7 @@ export default defineConfig({
             items: [
               { text: "配置说明", link: "/zh/guide/config" },
               { text: "配置参考", link: "/zh/CONFIGURATION" },
+              { text: "Langfuse 可观测性", link: "/zh/guide/observability" },
               { text: "模块说明", link: "/zh/PROJECT_MODULES" },
               { text: "Makefile 使用指南", link: "/zh/Makefile-readme" }
             ]
@@ -199,13 +205,15 @@ export default defineConfig({
         siteTitle: "Astron Agent",
         nav: [
           { text: "ホーム", link: "/ja/README" },
-          { text: "プロジェクト概要", link: "/ja/README" }
+          { text: "クイックスタート", link: "/ja/guide/quick-start" }
         ],
         sidebar: [
           {
             text: "はじめに",
             items: [
-              { text: "プロジェクト概要", link: "/ja/README" }
+              { text: "プロジェクト概要", link: "/ja/README" },
+              { text: "クイックスタート", link: "/ja/guide/quick-start" },
+              { text: "FAQ", link: "/ja/faq" }
             ]
           }
         ],

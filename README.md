@@ -1,6 +1,10 @@
 <div align="center">
 
+<!-- osai-verify: 47a03548c83092cc7722 -->
+
 [![Astron Agent Logo](./logo.svg)](https://iflytek.github.io/astron-agent/)
+
+[Getting started · Run Astron Agent locally](docs/guide/quick-start.md)
 
 [![Astron_Readme](./docs/imgs/Astron_Readme.png)](https://agent.xfyun.cn)
 
@@ -72,39 +76,27 @@ We offer two deployment methods to meet different scenarios:
 
 ### Option 1: Docker Compose (Recommended for Quick Start)
 
+> After startup, open the console and select **Register** to create an account, then sign in.
+
 ```bash
 # Clone the repository
 git clone https://github.com/iflytek/astron-agent.git
 
 # Navigate to the Docker deployment directory
-cd docker/astronAgent
+cd astron-agent/docker/astronAgent
 
-# Copy environment configuration
-cp .env.example .env
-
-# Configure environment variables
-vim .env
+docker compose up -d --build
 ```
 
-For environment variable configuration, please refer to the documentation:[DEPLOYMENT_GUIDE_WITH_AUTH.md](https://github.com/iflytek/astron-agent/blob/main/docs/DEPLOYMENT_GUIDE_WITH_AUTH.md#step-2-configure-astronagent-environment-variables)
-
-```bash
-# Start all services (including Casdoor)
-docker compose -f docker-compose-with-auth.yaml up -d
-```
+No `.env` file needs to be copied or edited, and no environment variables need to be set. Open `http://localhost/` locally, or `http://<server-ip>/` from another machine; the default port is 80. Register an account and sign in. Optional domain, HTTPS, and external-service settings are described in the [deployment guide](docs/DEPLOYMENT_GUIDE.md).
 
 #### 📊 Service Access Addresses
 
 After startup, you can access the services at the following addresses:
 
-**Authentication Service**
-- **Casdoor Admin Interface**: http://localhost:8000
 
 **AstronAgent**
 - **Application Frontend (nginx proxy)**: http://localhost/
-
-**Note**
-- Default Casdoor login credentials: username: `admin`, password: `123`
 
 ### Option 2: Helm (For Kubernetes Environments)
 
@@ -118,7 +110,7 @@ After startup, you can access the services at the following addresses:
 
 ---
 
-> 📖 For complete deployment instructions and configuration details, see [Deployment Guide](docs/DEPLOYMENT_GUIDE_WITH_AUTH.md)
+> 📖 For complete deployment instructions and configuration details, see [Deployment Guide](docs/DEPLOYMENT_GUIDE.md)
 
 ## 📖 Using Astron Cloud
 
@@ -128,6 +120,7 @@ After startup, you can access the services at the following addresses:
 
 ## 📚 Documentation
 
+- [🔌 Integration Guide](docs/guide/integration.md) — call published workflows from an existing project via HTTP/SSE
 - [🚀 Deployment Guide](docs/DEPLOYMENT_GUIDE.md)
 - [🔧 Configuration](docs/CONFIGURATION.md)
 - [🚀 Quick Start](https://www.xfyun.cn/doc/spark/Agent02-%E5%BF%AB%E9%80%9F%E5%BC%80%E5%A7%8B.html)
@@ -158,6 +151,13 @@ We welcome contributions of all kinds! Please see our [Contributing Guide](CONTR
 <div align="center">
   <img src="./docs/imgs/WeCom_Group.png" alt="WeChat Work Group" width="300">
 </div>
+
+## 🌐 Related Projects
+
+Astron Agent is part of the **[iFlytek Astron](https://github.com/iflytek)** open-source ecosystem. These sibling projects work well alongside it:
+
+- **[SkillHub](https://github.com/iflytek/skillhub)** — Self-hosted, open-source agent skill registry. Publish, version, and govern skill packages, then load and run them from Astron Agent for a managed skill lifecycle from development to production.
+- **[AstronRPA](https://github.com/iflytek/astron-rpa)** — Agent-ready RPA suite with out-of-the-box automation tools. Call RPA workflow nodes directly inside Astron Agent to combine intelligent agents with robotic process automation.
 
 ## 📄 Open Source License
 

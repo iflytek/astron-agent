@@ -4,9 +4,15 @@ import json
 import os
 import time
 from typing import Any, Dict, Optional, Tuple
+from uuid import uuid4
 
 import aiohttp
 from aiohttp import ClientTimeout
+from common.otlp.trace.langfuse import (
+    WORKFLOW_TRACE_AUDIENCE,
+    inject_trusted_langfuse_context,
+    redact_trusted_trace_headers,
+)
 from pydantic import Field
 
 from workflow.consts.engine.chat_status import ChatStatus
@@ -29,6 +35,10 @@ from workflow.exception.errors.err_code import CodeEnum
 from workflow.extensions.middleware.database.utils import session_getter
 from workflow.extensions.otlp.log_trace.node_log import NodeLog
 from workflow.extensions.otlp.trace.span import Span
+from workflow.infra import console_runtime
+from workflow.utils.credentials import credential_from_env_or_file
+
+WORKFLOW_INTERNAL_API_KEY_PLACEHOLDER = "CHANGE_ME_WORKFLOW_INTERNAL_API_KEY"
 
 
 class FlowNode(BaseNode):
@@ -99,14 +109,25 @@ class FlowNode(BaseNode):
             )
 
             # Execute the nested workflow via SSE API
-            outputs, token_usage = await self.req_flow_api_with_see(
-                sparkflow_url_sse,
-                inputs,
-                variable_pool,
-                span,
-                event_log_node_trace=event_log_node_trace,
-                msg_or_end_node_deps=msg_or_end_node_deps,
+            context = variable_pool.system_params.get(
+                ParamKey.ConsoleContext, default={}
             )
+            if context:
+                outputs, token_usage = await self._console_execute(
+                    inputs,
+                    context,
+                    variable_pool,
+                    msg_or_end_node_deps,
+                )
+            else:
+                outputs, token_usage = await self.req_flow_api_with_see(
+                    sparkflow_url_sse,
+                    inputs,
+                    variable_pool,
+                    span,
+                    event_log_node_trace=event_log_node_trace,
+                    msg_or_end_node_deps=msg_or_end_node_deps,
+                )
 
             # Order outputs according to the defined output identifiers
             order_outputs = {}
@@ -290,6 +311,58 @@ class FlowNode(BaseNode):
         )
         return outputs, token_usage
 
+    async def _console_execute(
+        self,
+        inputs: dict,
+        context: dict,
+        variable_pool: VariablePool,
+        dependencies: Dict[str, MsgOrEndDepInfo],
+    ) -> Tuple[dict, dict]:
+        context = {**context, "node_id": self.node_id, "source": "flow-node"}
+        schema = await console_runtime.request(
+            "tool-schema",
+            {
+                "context": context,
+                "flowId": self.flowId,
+            },
+        )
+        output_mode = schema.get("outputMode", 0)
+        content = reasoning = ""
+        usage: dict = {}
+        node_outputs = None
+        async for message in console_runtime.tool_stream(
+            {
+                "context": context,
+                "flowId": self.flowId,
+                "parameters": inputs,
+                "invocationId": str(uuid4()),
+            }
+        ):
+            node = (message.get("workflow_step") or {}).get("node") or {}
+            if (
+                str(node.get("id", "")).startswith("node-end::")
+                and node.get("outputs") is not None
+            ):
+                node_outputs = node["outputs"]
+            choice = message["choices"][0]
+            delta = choice.get("delta") or {}
+            content += delta.get("content") or ""
+            reasoning += delta.get("reasoning_content") or ""
+            usage = message.get("usage") or usage
+            if output_mode == 1:
+                await self.put_stream_content(
+                    self.node_id,
+                    variable_pool,
+                    dependencies,
+                    NodeType.FLOW.value,
+                    message,
+                )
+        if output_mode == 0 and isinstance(node_outputs, dict):
+            return node_outputs, usage
+        if output_mode == 1 and len(self.output_identifier) == 1:
+            output_mode = EndNodeOutputModeEnum.OLD_PROMPT_MODE.value
+        return self._handle_outputs(output_mode, content, reasoning), usage
+
     async def _assemble_request(
         self,
         url: str,
@@ -315,6 +388,13 @@ class FlowNode(BaseNode):
         """
         # Initialize request headers
         headers = {"Content-Type": "application/json"}
+        headers.update(
+            inject_trusted_langfuse_context(
+                method="POST",
+                audience=WORKFLOW_TRACE_AUDIENCE,
+                tenant_id=self.appId,
+            )
+        )
 
         chat_id: str = variable_pool.system_params.get(ParamKey.ChatId, default="")
         uid: str = variable_pool.system_params.get(ParamKey.Uid, default="")
@@ -343,7 +423,7 @@ class FlowNode(BaseNode):
             "flow_id": self.flowId,
             "uid": uid,
             "parameters": origin_inputs,
-            "ext": {},
+            "ext": {"caller": "workflow"},
             "chat_id": chat_id,
             "stream": True,
             "history": history,
@@ -358,7 +438,7 @@ class FlowNode(BaseNode):
             event_log_node_trace.append_config_data(
                 {
                     "url": url,
-                    "req_headers": headers,
+                    "req_headers": redact_trusted_trace_headers(headers),
                     "req_body": json.dumps(req_body, ensure_ascii=False),
                 }
             )
@@ -393,8 +473,21 @@ class FlowNode(BaseNode):
             # Use bearer token for production environments
             headers["Authorization"] = authorization
         else:
-            # Use consumer username for local environments
+            # Development/test calls use a trusted identity only when the same
+            # deployment-internal credential is present.
+            internal_api_key = credential_from_env_or_file(
+                "WORKFLOW_INTERNAL_API_KEY",
+                "WORKFLOW_INTERNAL_API_KEY_FILE",
+                min_length=32,
+                placeholders=(WORKFLOW_INTERNAL_API_KEY_PLACEHOLDER,),
+            )
+            if not internal_api_key:
+                raise CustomException(
+                    err_code=CodeEnum.WORKFLOW_EXECUTION_ERROR,
+                    err_msg="Workflow internal API authentication is not configured",
+                )
             headers["X-Consumer-Username"] = self.appId
+            headers["X-Workflow-Internal-Key"] = internal_api_key
 
         return headers, req_body
 

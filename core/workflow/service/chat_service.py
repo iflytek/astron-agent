@@ -1,5 +1,4 @@
 import asyncio
-import copy
 import json
 import os
 import time
@@ -7,7 +6,14 @@ from asyncio import Queue
 from datetime import datetime
 from typing import Any, AsyncIterator, Dict, Iterable, List, Optional, Tuple, cast
 
+from common.otlp.trace.langfuse import (
+    LangfuseConfig,
+    langfuse_observation_attributes,
+    langfuse_trace_attributes,
+    langfuse_trace_context,
+)
 from loguru import logger
+from opentelemetry import baggage as otel_baggage
 
 from workflow.consts.runtime_env import RuntimeEnv
 from workflow.consts.tenant_publish_matrix import Platform, TenantPublishMatrix
@@ -21,7 +27,6 @@ except ImportError:
 from workflow.cache.event_registry import Event, EventRegistry
 from workflow.consts.app_audit import AppAuditPolicy
 from workflow.consts.engine.chat_status import ChatStatus
-from workflow.consts.engine.model_provider import ModelProviderEnum
 from workflow.consts.engine.timeout import QueueTimeout
 from workflow.domain.entities.chat import ChatVo
 from workflow.domain.entities.response import Streaming
@@ -55,6 +60,11 @@ from workflow.service import app_service, audit_service, flow_service
 from workflow.service.flow_service import set_flow_node_output_mode
 from workflow.service.history_service import get_history
 from workflow.service.ops_service import kafka_report
+from workflow.utils.protocol_sanitization import sanitize_protocol_document_for_use
+from workflow.utils.trace_sanitization import (
+    redact_private_workflow_upload_urls,
+    serialize_trace_payload,
+)
 
 
 async def event_stream(
@@ -66,6 +76,7 @@ async def event_stream(
     is_release: bool,
     app_audit_policy: AppAuditPolicy,
     span: Span,
+    model_flow_id: str = "",
 ) -> AsyncIterator[str]:
     """
     Event stream processing function for handling chat requests and generating
@@ -87,7 +98,7 @@ async def event_stream(
     response_queue: Queue = Queue()
 
     task = asyncio.create_task(
-        _run(
+        _run_controlled(
             app_alias_id,
             event_id,
             workflow_dsl,
@@ -97,6 +108,7 @@ async def event_stream(
             app_audit_policy,
             response_queue,
             span,
+            model_flow_id=model_flow_id,
         )
     )
 
@@ -110,6 +122,81 @@ async def event_stream(
         span,
         task,
     )
+
+
+async def _run_controlled(
+    app_alias_id: str,
+    event_id: str,
+    workflow_dsl: Dict,
+    workflow_dsl_update_time: datetime,
+    chat_vo: ChatVo,
+    is_release: bool,
+    app_audit_policy: AppAuditPolicy,
+    response_queue: Queue,
+    span: Span,
+    model_flow_id: str = "",
+) -> None:
+    """Keep the existing engine alive across pause while observing root cancellation."""
+    from workflow.infra.console_runtime import control
+
+    context = chat_vo.ext.get("console_context")
+    if not context:
+        return await _run(
+            app_alias_id,
+            event_id,
+            workflow_dsl,
+            workflow_dsl_update_time,
+            chat_vo,
+            is_release,
+            app_audit_policy,
+            response_queue,
+            span,
+            model_flow_id,
+        )
+
+    async def monitor() -> None:
+        while True:
+            await control(context)
+            if await asyncio.to_thread(EventRegistry.is_cancelled, event_id):
+                raise CustomException(
+                    CodeEnum.WORKFLOW_EXECUTION_ERROR, err_msg="Workflow cancelled"
+                )
+            await asyncio.sleep(0.5)
+
+    execution = asyncio.create_task(
+        _run(
+            app_alias_id,
+            event_id,
+            workflow_dsl,
+            workflow_dsl_update_time,
+            chat_vo,
+            is_release,
+            app_audit_policy,
+            response_queue,
+            span,
+            model_flow_id,
+        )
+    )
+    watcher = asyncio.create_task(monitor())
+    try:
+        completed, _ = await asyncio.wait(
+            {execution, watcher}, return_when=asyncio.FIRST_COMPLETED
+        )
+        if watcher in completed:
+            await watcher
+        await execution
+    except CustomException as exc:
+        await response_queue.put(
+            LLMGenerate.workflow_end_error(
+                sid=span.sid,
+                code=exc.code,
+                message=exc.message,
+            )
+        )
+    finally:
+        for task in (execution, watcher):
+            task.cancel()
+        await asyncio.gather(execution, watcher, return_exceptions=True)
 
 
 def _init_workflow_trace(
@@ -135,7 +222,11 @@ def _init_workflow_trace(
         log_caller="chat_sse" if is_release else "chat_sse_debug",
     )
     wl.add_srv(key="workflow_version", value=chat_vo.version)
-    wl.add_q(json.dumps(chat_vo.parameters, ensure_ascii=False))
+    wl.add_q(
+        redact_private_workflow_upload_urls(
+            json.dumps(chat_vo.parameters, ensure_ascii=False)
+        )
+    )
     return wl
 
 
@@ -143,6 +234,7 @@ async def _get_or_build_workflow_engine(
     is_release: bool,
     workflow_dsl: Dict,
     span_context: Span,
+    console_context: dict | None = None,
 ) -> WorkflowEngine:
     """
     Get or build workflow engine with caching mechanism.
@@ -168,7 +260,7 @@ async def _get_or_build_workflow_engine(
     )
 
     for key in sparkflow_engine.engine_ctx.built_nodes:
-        if key.startswith(NodeType.FLOW.value):
+        if key.startswith(NodeType.FLOW.value) and not console_context:
             await set_flow_node_output_mode(
                 variable_pool=sparkflow_engine.engine_ctx.variable_pool,
                 node_instance=sparkflow_engine.engine_ctx.built_nodes[
@@ -323,6 +415,9 @@ async def _get_chat_history(
     :param span_context: Distributed tracing span context
     :return: List of historical chat records or empty list
     """
+    if chat_vo.ext.get("console_context"):
+        # Console supplied scoped history; never load the legacy whole-flow history.
+        return []
     uid = chat_vo.uid
     history = []
 
@@ -399,9 +494,17 @@ async def _process_and_report_result(
     outputs_assemble = {**outputs, **(result.inputs or {})}
 
     # Record trace information
-    workflow_trace.add_a(json.dumps(outputs_assemble, ensure_ascii=False))
+    workflow_trace.add_a(
+        redact_private_workflow_upload_urls(
+            json.dumps(outputs_assemble, ensure_ascii=False)
+        )
+    )
     await span_context.add_info_events_async(
-        {"workflow_output": result.model_dump_json()}
+        {
+            "workflow_output": redact_private_workflow_upload_urls(
+                result.model_dump_json()
+            )
+        }
     )
 
     # Wait for consumer tasks to complete
@@ -439,6 +542,7 @@ async def _run(
     app_audit_policy: AppAuditPolicy,
     response_queue: Queue,
     span: Span,
+    model_flow_id: str = "",
 ) -> None:
     """
     Process chat request and execute workflow.
@@ -461,12 +565,67 @@ async def _run(
     m = Meter(app_id=app_alias_id, func=func_name)
     m.set_label("flow_id", chat_vo.flow_id)
 
-    with span.start(
-        attributes={"flow_id": chat_vo.flow_id},
+    config = LangfuseConfig.from_env()
+    caller = chat_vo.ext.get("caller", "")
+    has_trusted_trace_attributes = any(
+        str(key).startswith("langfuse.") for key in otel_baggage.get_all()
+    )
+    is_nested_trace = bool(
+        caller in {"agent", "workflow"} and has_trusted_trace_attributes
+    )
+    trace_attributes = (
+        {}
+        if is_nested_trace
+        else langfuse_trace_attributes(
+            f"workflow:{chat_vo.flow_id}",
+            user_id=chat_vo.uid,
+            session_id=chat_vo.chat_id or event_id,
+            tags=[
+                "astron-agent",
+                "workflow",
+                "root",
+                "release" if is_release else "debug",
+            ],
+            metadata={
+                "app_id": app_alias_id,
+                "flow_id": chat_vo.flow_id,
+                "workflow_version": chat_vo.version,
+            },
+        )
+    )
+    root_attributes = langfuse_observation_attributes(
+        "chain",
+        input_value=chat_vo.parameters,
+        metadata={
+            "app_id": app_alias_id,
+            "flow_id": chat_vo.flow_id,
+            "event_id": event_id,
+            "is_release": is_release,
+        },
+    )
+    root_attributes.update(trace_attributes)
+    if config.is_effectively_enabled:
+        root_attributes.update(
+            {
+                "astron.workflow.flow.id": chat_vo.flow_id,
+                "astron.workflow.event.id": event_id,
+                "astron.workflow.release": is_release,
+            }
+        )
+    else:
+        root_attributes = {"flow_id": chat_vo.flow_id}
+
+    with langfuse_trace_context(
+        trace_attributes, trust_parent=is_nested_trace
+    ), span.start(
+        "workflow.run" if config.is_effectively_enabled else "",
+        attributes=root_attributes,
     ) as span_context:
-        await span.add_info_event_async(f"user input: {chat_vo.json()}")
         await span.add_info_event_async(
-            f"spark dsl: {json.dumps(workflow_dsl, ensure_ascii=False)}"
+            f"user input: {serialize_trace_payload(json.loads(chat_vo.json()))}"
+        )
+        await span.add_info_event_async(
+            f"spark dsl: {serialize_trace_payload(workflow_dsl)}"
         )
 
         workflow_trace = _init_workflow_trace(
@@ -478,7 +637,10 @@ async def _run(
 
             # Get or build workflow engine
             sparkflow_engine = await _get_or_build_workflow_engine(
-                is_release, workflow_dsl, span_context
+                is_release,
+                workflow_dsl,
+                span_context,
+                chat_vo.ext.get("console_context"),
             )
             # Initialize streaming processing components
             need_order_stream_result_q: asyncio.Queue[Any] = asyncio.Queue()
@@ -490,7 +652,12 @@ async def _run(
             ).set(ParamKey.ChatId, chat_vo.chat_id).set(ParamKey.Uid, chat_vo.uid).set(
                 ParamKey.AppId, app_alias_id
             ).set(
+                ParamKey.ModelFlowId, model_flow_id
+            ).set(
                 ParamKey.Ext, {"phone_number": chat_vo.ext.get("phone_number", "")}
+            )
+            sparkflow_engine.engine_ctx.variable_pool.system_params.set(
+                ParamKey.ConsoleContext, chat_vo.ext.get("console_context", {})
             )
             # Initialize model content output queues
             await _init_stream_q(
@@ -530,6 +697,14 @@ async def _run(
                 history_v2=chat_vo.history,
                 event_log_trace=workflow_trace,
             )
+            output = (
+                {"output": result.node_answer_content}
+                if result.node_answer_content
+                else result.outputs
+            )
+            span_context.set_attributes(
+                langfuse_observation_attributes("chain", output_value=output)
+            )
 
             # Process results and upload trace information
             await _process_and_report_result(
@@ -548,6 +723,8 @@ async def _run(
             code = err.code
             error_message = err.message
         except asyncio.exceptions.CancelledError:
+            code = CodeEnum.WORKFLOW_EXECUTION_ERROR.code
+            error_message = "Workflow execution cancelled"
             raise
         except Exception as err:
             llm_resp = LLMGenerate.workflow_end_error(
@@ -607,44 +784,28 @@ async def _init_stream_q(
                 ] = asyncio.Queue()
 
 
-def change_dsl_triplets(
-    spark_dsl: dict, app_id: str, api_key: str, api_secret: str
+def bind_runtime_app_context(
+    workflow_dsl: dict, app_id: str, api_key: str, api_secret: str
 ) -> dict:
-    """
-    Replace model provider triplets (app_id, api_key, api_secret) in workflow DSL.
-
-    This function replaces the model provider credentials in the workflow DSL
-    for open API usage scenarios.
-
-    :param spark_dsl: Original workflow DSL dictionary
-    :param app_id: Application ID for model provider
-    :param api_key: API key for model provider
-    :param api_secret: API secret for model provider
-    :return: Modified DSL dictionary with updated credentials
-    """
-    dsl = copy.deepcopy(spark_dsl)
-    nodes = dsl["data"]["nodes"]
-    for index, node in enumerate(nodes):
-        node_id = node["id"]
-        if node_id.split(":")[0] in [
-            NodeType.LLM.value,
-            NodeType.DECISION_MAKING.value,
-            NodeType.PARAMETER_EXTRACTOR.value,
-            NodeType.AGENT.value,
-            NodeType.DATABASE.value,
-        ]:
-            model_source = (
-                node["data"]
-                .get("nodeParam", {})
-                .get("source", ModelProviderEnum.XINGHUO.value)
-            )
-            if model_source == ModelProviderEnum.XINGHUO.value:
-                dsl["data"]["nodes"][index]["data"]["nodeParam"]["appId"] = app_id
-                dsl["data"]["nodes"][index]["data"]["nodeParam"]["apiKey"] = api_key
-                dsl["data"]["nodes"][index]["data"]["nodeParam"][
-                    "apiSecret"
-                ] = api_secret
-
+    """Bind platform identity while keeping model credentials out of the DSL."""
+    dsl = sanitize_protocol_document_for_use(workflow_dsl)
+    model_nodes = {
+        NodeType.LLM.value,
+        NodeType.DECISION_MAKING.value,
+        NodeType.PARAMETER_EXTRACTOR.value,
+        NodeType.AGENT.value,
+        NodeType.QUESTION_ANSWER.value,
+        NodeType.KNOWLEDGE_BASE.value,
+    }
+    for node in dsl["data"]["nodes"]:
+        node_type = node["id"].split(":")[0]
+        if node_type in model_nodes or node_type == NodeType.DATABASE.value:
+            params = node["data"].setdefault("nodeParam", {})
+            params["appId"] = app_id
+            if node_type == NodeType.DATABASE.value:
+                # Database nodes authenticate a platform service, not a model.
+                params["apiKey"] = api_key
+                params["apiSecret"] = api_secret
     return dsl
 
 
@@ -855,6 +1016,16 @@ def _cache_content_and_reasoning_content(
         )
 
 
+def _clear_streamed_terminal_content(response: LLMGenerate, final_content: str) -> None:
+    """Keep aggregate stop content only when no node content was emitted."""
+    if (
+        response.choices[0].finish_reason == ChatStatus.FINISH_REASON.value
+        and final_content
+    ):
+        response.choices[0].delta.content = ""
+        response.choices[0].delta.reasoning_content = ""
+
+
 async def _chat_response_stream(
     response_queue: Queue,
     flow_id: str,
@@ -938,12 +1109,7 @@ async def _chat_response_stream(
                     )
                     return
 
-                if (
-                    response.choices[0].finish_reason == ChatStatus.FINISH_REASON.value
-                    and final_content
-                ):
-                    response.choices[0].delta.content = ""
-                    response.choices[0].delta.reasoning_content = ""
+                _clear_streamed_terminal_content(response, final_content)
 
                 final_content += response.choices[0].delta.content
                 final_reasoning_content += response.choices[0].delta.reasoning_content
@@ -1234,6 +1400,8 @@ async def chat_resume_response_stream(
                     )
                     return
 
+                _clear_streamed_terminal_content(response, final_content)
+
                 final_content += response.choices[0].delta.content
                 final_reasoning_content += response.choices[0].delta.reasoning_content
 
@@ -1281,6 +1449,9 @@ async def chat_resume_response_stream(
             yield Streaming.generate_data(llm_resp.model_dump(exclude_none=True))
             return
 
+        except asyncio.CancelledError:
+            await asyncio.to_thread(EventRegistry.request_cancel, event_id)
+            raise
         finally:
             if EventRegistry().check_event_lock(event_id=event_id):
                 EventRegistry().unlock_event(event_id=event_id)
@@ -1324,8 +1495,8 @@ async def get_and_validate_published_flow(
         RuntimeEnv.Dev.value,
         RuntimeEnv.Test.value,
     ]:
-        # Replace app_id, api_key, api_secret in protocol
-        db_flow.release_data = change_dsl_triplets(
+        # Bind platform identity without replacing model credentials
+        db_flow.release_data = bind_runtime_app_context(
             spark_dsl,
             app_id=app_id,
             api_key=app_info.api_key,

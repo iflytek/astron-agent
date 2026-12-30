@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" role="img">
+  <title>Super Agent</title>
+  <g fill="none" stroke="#2752E3" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M8.9 9.5L6.5 7.4M15.1 9.5l2.4-2.1M12 15.6v2.7"/>
+    <circle cx="12" cy="11.5" r="4.1" fill="#C9DBFF" fill-opacity=".85"/>
+    <path d="M12 9.45l.55 1.5 1.5.55-1.5.55-.55 1.5-.55-1.5-1.5-.55 1.5-.55z" fill="#2752E3" stroke="none"/>
+    <circle cx="5.2" cy="6.2" r="2.15" fill="#DCE8FF"/>
+    <circle cx="18.8" cy="6.2" r="2.15" fill="#DCE8FF"/>
+    <circle cx="12" cy="20.1" r="2.15" fill="#DCE8FF"/>
+  </g>
+</svg>

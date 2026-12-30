@@ -1,28 +1,49 @@
+import type { Edge } from 'reactflow';
+import { message } from 'antd';
+import { shouldShowRequestError } from '@/utils/http-error';
+import { createAdvancedConfigPersistence } from './advanced-config-persistence';
+import type { AdvancedConfigUpdate } from '../types/drawer/advanced-config';
+import type { WorkflowNode, WorkflowNodeData } from '../types/domain';
+import type {
+  FlowsManagerGetter,
+  FlowsManagerSetter,
+  FlowsManagerStoreType,
+} from '../types/zustand/flowsManager';
 import { cloneDeep } from 'lodash';
 import { Node } from 'reactflow';
 import i18next from 'i18next';
-import { ErrNodeType } from '@/components/workflow/types';
+import { FlowType, ErrNodeType } from '@/components/workflow/types';
 import {
   getFlowDetailAPI,
   saveFlowAPI,
+  waitForWorkflowSaves,
+  hasPendingWorkflowSaves,
   flowsNodeTemplate,
   textNodeConfigList as textNodeConfigListAPI,
   textNodeConfigSave as textNodeConfigSaveAPI,
   textNodeConfigClear as textNodeConfigClearAPI,
-  getAgentStrategyAPI,
   getKnowledgeProStrategyAPI,
   getFlowModelList,
-  canPublishSetNotAPI,
 } from '@/services/flow';
-import { getModelConfigDetail } from '@/services/common';
+
 import { appendVariableAggregationNodeTemplate } from '../utils/variable-aggregation';
 import useFlowStore from './use-flow-store';
 import useIteratorFlowStore from './use-iterator-flow-store';
 import { FlowStoreType } from '../types/zustand/flow';
 import { UseBoundStore, StoreApi } from 'zustand';
-import loopNodeIcon from '@/assets/imgs/workflow/loop-node-icon.svg';
+import { normalizeWorkflowNodeIcons } from '../nodes/node-icon-source';
+import { getActiveImportDependencyIssues } from '@/components/workflow/utils/workflow-import-dependencies';
+import {
+  createSaveCoordinator,
+  SaveCoordinator,
+  SaveSnapshot,
+  shouldPersistWorkflowDraft,
+} from './workflow-save-coordinator';
 
 export const initialStatus = {
+  draftSaveGeneration: 0,
+  draftLoaded: false,
+  initializationError: '',
   willAddNode: null, //Pending Node Information
   beforeNode: null, //Previous Node Information
   autonomousMode: false, //Whether to enable autonomous mode
@@ -30,7 +51,6 @@ export const initialStatus = {
   sparkLlmModels: [], //Spark LLM Node Model List
   decisionMakingModels: [], //Decision Node Model List
   extractorParameterModels: [], //Parameter Extractor Node Model List
-  agentModels: [], //Agent Node Model List
   knowledgeProModels: [], //Knowledge Base Pro Node Model List
   questionAnswerModels: [], //Question Answer Node Model List
   flowResult: {
@@ -44,15 +64,11 @@ export const initialStatus = {
   isLoading: true, //Initialize flow data loading
   canPublish: false, //Whether the flow can be published
   showIterativeModal: false, //Whether to display the iterative node modal
-  selectAgentPromptModalInfo: {
-    open: false,
-    nodeId: '',
-  }, //Select Agent Prompt Modal Information
   defaultValueModalInfo: {
     open: false,
     nodeId: '',
     paramsId: '',
-    data: {},
+    data: undefined,
   }, //Default Value Modal Information
   promptOptimizeModalInfo: {
     open: false,
@@ -72,15 +88,13 @@ export const initialStatus = {
   }, //Code IDEA Modal Information
   iteratorId: '', //Iterator Node ID
   currentStore: undefined, //Current Store
-  flowChatResultOpen: false, //Flow Last Session Input Output Modal
   workflowTracePanelOpen: false, //Workflow Trace Panel
   edgeType: 'curve', //Edge Type
-  loadingModels: false, //Load Model List
+  modelCatalog: null,
   canvasesDisabled: false, //Disable Canvas
   showMultipleCanvasesTip: false, //Multiple Open Modal Tip
   updateNodeInputData: false, //Update Node Input Data
   textNodeConfigList: [], //Text Node Separator Configuration List
-  agentStrategy: [], //Agent Node Strategy
   knowledgeProStrategy: [], //Knowledge Base Pro Node Strategy
   openOperationResult: false, //Node Validation Result Modal
   knowledgeModalInfo: {
@@ -121,39 +135,29 @@ export const initialStatus = {
     nodeId: '',
     controller: null, //Node Controller
   }, //Single Node Debug Modal
-};
+} satisfies Partial<FlowsManagerStoreType>;
+
+interface NodeValidationContext {
+  currentCheckNode: WorkflowNode;
+  outgoingEdges: Edge[];
+  errNodes: ErrNodeType[];
+}
+
+interface TraversalContext extends NodeValidationContext {
+  nodes: WorkflowNode[];
+  recStack: Set<string>;
+  visitedNodes: Set<string>;
+  stack: { nodeId: string }[];
+  cycleEdges: Edge[];
+  dfs: () => void;
+}
 
 export interface ModelConfig {
   llmId: string;
   llmSource: string;
   serviceId: string;
   domain: string;
-  patchId: string;
   url: string;
-}
-
-interface NodeParam {
-  configs: unknown[];
-  domain: string;
-  serviceId: string;
-  patchId: string;
-  url: string;
-  [key: string]: unknown;
-}
-
-interface NodeData {
-  nodeParam: NodeParam;
-  label: string;
-  icon?: string;
-  inputs?: unknown[];
-  outputs?: unknown[];
-  retryConfig?: {
-    shouldRetry: boolean;
-    errorStrategy: number;
-  };
-  references?: unknown[];
-  childErrList?: ErrNodeType[];
-  parentId?: string;
 }
 
 const intentOrderList = i18next.t('workflow.nodes.flow.intentNumbers', {
@@ -170,213 +174,501 @@ export const getFlowErrorMsg = (
 // Add Text Node Separator Config
 export const addTextNodeConfig = async (
   params: unknown,
-  get
+  get: FlowsManagerGetter
 ): Promise<void> => {
-  const res = await textNodeConfigSaveAPI(params);
+  await textNodeConfigSaveAPI(params);
   const textNodeConfigList = await textNodeConfigListAPI();
   get().setTextNodeConfigList(textNodeConfigList);
-  return res;
 };
 // Set Models
-export const setModels = (appId: string, set): void => {
+export const setModels = (appId: string, set: FlowsManagerSetter): void => {
+  const catalog = { appId, status: 'loading' as const };
   set({
-    loadingModels: true,
+    modelCatalog: catalog,
+    sparkLlmModels: [],
+    decisionMakingModels: [],
+    extractorParameterModels: [],
+    knowledgeProModels: [],
+    questionAnswerModels: [],
   });
-  Promise.all([
-    getFlowModelList(appId, 'spark-llm'),
-    getFlowModelList(appId, 'decision-making'),
-    getFlowModelList(appId, 'extractor-parameter'),
-    getFlowModelList(appId, 'agent'),
-    getFlowModelList(appId, 'knowledge-pro-base'),
-    getFlowModelList(appId, 'question-answer'),
-  ])
+  const nodeTypes = [
+    'spark-llm',
+    'decision-making',
+    'extractor-parameter',
+    'knowledge-pro-base',
+    'question-answer',
+  ];
+  Promise.all(
+    nodeTypes.map(async nodeType => {
+      const result = await getFlowModelList(appId, nodeType);
+      return result.workflow.flatMap(group => group.modelList);
+    })
+  )
     .then(
       ([
-        sparkLlmModelsData,
-        decisionMakingModelsData,
-        extractorParameterModelsData,
-        agentData,
-        knowledgeProData,
-        questionAnswerData,
+        sparkLlmModels,
+        decisionMakingModels,
+        extractorParameterModels,
+        knowledgeProModels,
+        questionAnswerModels,
       ]) => {
-        const sparkLlmModels = sparkLlmModelsData?.workflow.flatMap(
-          function (item) {
-            return item.modelList;
-          }
+        set(state =>
+          state.modelCatalog !== catalog
+            ? state
+            : {
+                modelCatalog: { appId, status: 'ready' },
+                sparkLlmModels,
+                decisionMakingModels,
+                extractorParameterModels,
+                knowledgeProModels,
+                questionAnswerModels,
+                currentStore: useFlowStore,
+              }
         );
-        const decisionMakingModels = decisionMakingModelsData?.workflow.flatMap(
-          function (item) {
-            return item.modelList;
-          }
-        );
-        const extractorParameterModels =
-          extractorParameterModelsData?.workflow.flatMap(function (item) {
-            return item.modelList;
-          });
-        const agentModels = agentData?.workflow.flatMap(function (item) {
-          return item.modelList;
-        });
-        const knowledgeProModels = knowledgeProData?.workflow.flatMap(
-          function (item) {
-            return item.modelList;
-          }
-        );
-        const questionAnswerModels = questionAnswerData?.workflow.flatMap(
-          function (item) {
-            return item.modelList;
-          }
-        );
-        set({
-          sparkLlmModels,
-          decisionMakingModels,
-          extractorParameterModels,
-          agentModels,
-          knowledgeProModels,
-          questionAnswerModels,
-          currentStore: useFlowStore,
-        });
       }
     )
-    .finally(() => set({ loadingModels: false }));
+    .catch(() => {
+      set(state =>
+        state.modelCatalog !== catalog
+          ? state
+          : { modelCatalog: { appId, status: 'error' } }
+      );
+    });
 };
 // Remove Text Node Separator Config
 export const removeTextNodeConfig = async (
   id: string,
-  get
-): Promise<unknown> => {
+  get: FlowsManagerGetter
+) => {
   await textNodeConfigClearAPI(id);
   const textNodeConfigList = await textNodeConfigListAPI();
   get().setTextNodeConfigList(textNodeConfigList);
   return textNodeConfigList;
 };
 // Get Flow Detail
-export const getFlowDetail = (get): void => {
-  get().setIsLoading(true);
-  getFlowDetailAPI(get().currentFlow?.id || '')
-    .then(data => {
-      get().setCurrentFlow({
-        ...data,
-        originData: data?.data,
-      });
-      window.setTimeout(() => {
-        get().setUpdateNodeInputData(!get().updateNodeInputData);
-      }, 0);
-    })
-    .finally(() => get().setIsLoading(false));
+export const getFlowDetail = (get: FlowsManagerGetter): void => {
+  const id = get().currentFlow?.id;
+  if (id)
+    void get()
+      .initFlowData(id)
+      .catch(() => undefined);
 };
-// Init Flow Data
-export const initFlowData = async (id: string, set): Promise<void> => {
+/** Install the authoritative response before permitting any draft saves. */
+export const adoptWorkflowDraft = (
+  flow: FlowType,
+  set: FlowsManagerSetter
+): void => {
+  const graph = JSON.parse(flow.data || '{"nodes":[],"edges":[]}');
+  if (!Array.isArray(graph.nodes) || !Array.isArray(graph.edges))
+    throw new Error('工作流图数据无效');
+  resetCurrentFlowSave();
+  set({
+    draftLoaded: false,
+    canvasesDisabled: true,
+    draftSaveGeneration: ++draftGeneration,
+  });
+  const canvas = useFlowStore.getState();
+  canvas.setNodes(
+    graph.nodes.map((node: WorkflowNode) => ({
+      ...node,
+      type: 'custom',
+      nodeType: node.id.split('::')[0] || node.nodeType,
+      selected: false,
+      data: { ...node.data, status: '' },
+    }))
+  );
+  canvas.setEdges(graph.edges);
+  loadedGraphBaseline = graphFingerprint(graph);
+  set({
+    currentFlow: { ...flow, originData: flow.data },
+    edgeType: graph.edges[0]?.data?.edgeType || 'curve',
+    draftLoaded: true,
+    historyVersion: false,
+    historyVersionData: null,
+    initializationError: '',
+    isLoading: false,
+    canvasesDisabled: false,
+  });
+};
+
+// Loading invalidates the old canvas before any request can fail.
+export const initFlowData = async (
+  id: string,
+  set: FlowsManagerSetter
+): Promise<void> => {
+  resetCurrentFlowSave();
+  const generation = ++draftGeneration;
   set({
     isLoading: true,
+    draftLoaded: false,
+    initializationError: '',
+    canvasesDisabled: true,
+    currentFlow: undefined,
+    draftSaveGeneration: generation,
   });
-  const [
-    flow,
-    nodeTemplate,
-    textNodeConfigList,
-    agentStrategy,
-    knowledgeProStrategy,
-  ] = await Promise.all([
-    getFlowDetailAPI(id),
-    flowsNodeTemplate(),
-    textNodeConfigListAPI(),
-    getAgentStrategyAPI(),
-    getKnowledgeProStrategyAPI(),
-  ]);
-  const nodeList = appendVariableAggregationNodeTemplate(nodeTemplate).map(
-    category => ({
-      ...category,
-      nodes: category.nodes?.map(node =>
-        node?.idType === 'loop'
-          ? {
-              ...node,
-              data: {
-                ...node.data,
-                icon: loopNodeIcon,
-              },
-              icon: loopNodeIcon,
-            }
-          : node
-      ),
-    })
-  );
-
-  set({
-    currentFlow: {
-      ...flow,
-      originData: flow?.data,
-    },
-    isLoading: false,
-    nodeList,
-    textNodeConfigList,
-    agentStrategy,
-    knowledgeProStrategy,
-    controlMode: window.localStorage.getItem('controlMode') || 'mouse',
-  });
+  useFlowStore.getState().setNodes([]);
+  useFlowStore.getState().setEdges([]);
+  try {
+    const [flow, nodeTemplate, textNodeConfigList, knowledgeProStrategy] =
+      await Promise.all([
+        getFlowDetailAPI(id),
+        flowsNodeTemplate(),
+        textNodeConfigListAPI(),
+        getKnowledgeProStrategyAPI(),
+      ]);
+    if (generation !== draftGeneration) return;
+    const nodeList = normalizeWorkflowNodeIcons(
+      appendVariableAggregationNodeTemplate(nodeTemplate)
+    );
+    adoptWorkflowDraft(flow, set);
+    useFlowStore.getState().setHistorys([]);
+    set({
+      nodeList,
+      textNodeConfigList,
+      knowledgeProStrategy,
+      controlMode: window.localStorage.getItem('controlMode') || 'mouse',
+    });
+  } catch (error) {
+    if (generation === draftGeneration)
+      set({
+        isLoading: false,
+        draftLoaded: false,
+        canvasesDisabled: true,
+        initializationError: '工作流加载失败，请重试或返回列表',
+      });
+    throw error;
+  } finally {
+    // A newer load owns its own loading state.
+    if (generation === draftGeneration) set({ isLoading: false });
+  }
 };
 
-let saveTimeoutId: number | null = null;
-// Auto Save Current Flow
-export const autoSaveCurrentFlow = (get): void => {
-  if (saveTimeoutId) {
-    window.clearTimeout(saveTimeoutId);
-  }
-  saveTimeoutId = window.setTimeout(() => {
-    const currentFlow = get().currentFlow;
-    const flowStore = useFlowStore.getState();
-    const nodes = flowStore.nodes;
-    const edges = flowStore.edges;
-    if (currentFlow) {
-      const params = {
-        id: currentFlow?.id,
-        flowId: currentFlow?.flowId,
-        name: currentFlow?.name,
-        description: currentFlow?.description,
-        data: {
-          nodes: nodes?.map(({ nodeType, ...reset }) => ({
-            ...reset,
-            data: {
-              ...reset?.data,
-              updatable: false,
+interface WorkflowSaveParams {
+  id?: string;
+  flowId?: string;
+  name?: string;
+  description?: string;
+  expectedRevision?: number;
+  data: {
+    nodes: Node<WorkflowNodeData>[];
+    edges: Edge[];
+  };
+}
+
+interface WorkflowSaveResult {
+  draftRevision?: number;
+  updateTime?: string;
+  data?: string;
+}
+
+let draftGeneration = 0;
+let loadedGraphBaseline: string | undefined;
+
+// Only these editor-owned paths contain transient fields. Defaults, literal
+// content and other user JSON must retain every key, even names such as data,
+// nodes, status or *ErrMsg. This projection never changes the saved payload.
+interface GraphComparisonShape {
+  omit?: string[];
+  omitEmpty?: string[];
+  fields?: Record<string, GraphComparisonShape>;
+  items?: GraphComparisonShape;
+}
+const parameterShape: GraphComparisonShape = {
+  omit: ['nameErrMsg', 'descriptionErrMsg'],
+};
+parameterShape.fields = {
+  properties: { items: parameterShape },
+  schema: {
+    omit: ['descriptionErrMsg'],
+    fields: {
+      properties: { items: parameterShape },
+      value: { omit: ['contentErrMsg'] },
+    },
+  },
+};
+const conditionShape: GraphComparisonShape = {
+  omit: ['compareOperatorErrMsg', 'fieldErrMsg'],
+};
+const graphComparisonShape: GraphComparisonShape = {
+  fields: {
+    nodes: {
+      items: {
+        omit: [
+          'type',
+          'nodeType',
+          'selected',
+          'width',
+          'height',
+          'measured',
+          'dragging',
+          'resizing',
+          'positionAbsolute',
+        ],
+        fields: {
+          data: {
+            omit: ['status', 'updatable', 'debuggerResult'],
+            fields: {
+              inputs: { items: parameterShape },
+              outputs: { items: parameterShape },
+              nodeParam: {
+                omit: [
+                  'templateErrMsg',
+                  'questionErrMsg',
+                  'repoIdErrMsg',
+                  'codeErrMsg',
+                  'maxLoopCountErrMsg',
+                  'separatorErrMsg',
+                  'dbErrMsg',
+                  'tableNameErrMsg',
+                  'fieldNameErrMsg',
+                  'sqlErrMsg',
+                  'llmIdErrMsg',
+                  'agentIdErrMsg',
+                  'setAnswerContentErrMsg',
+                  'promptPrefixErrMsg',
+                  'fallbackValueErrMsg',
+                ],
+                // Reference-node validation creates this empty wrapper.
+                omitEmpty: ['instruction'],
+                fields: {
+                  instruction: { omit: ['queryErrMsg'] },
+                  intentChains: {
+                    items: { omit: ['nameErrMsg', 'descriptionErrMsg'] },
+                  },
+                  optionAnswer: { items: { omit: ['contentErrMsg'] } },
+                  cases: {
+                    items: {
+                      fields: { conditions: { items: conditionShape } },
+                    },
+                  },
+                  termination: {
+                    fields: { conditions: { items: conditionShape } },
+                  },
+                },
+              },
             },
-          })),
-          edges,
+          },
         },
-      };
-      get().setIsLoading(true);
-      saveFlowAPI(params)
-        .then(data =>
-          get().setCurrentFlow({
-            ...currentFlow,
-            updateTime: data.updateTime,
-            originData: data.data,
-          })
+      },
+    },
+    edges: {
+      items: {
+        omit: ['type', 'selected', 'animated', 'style', 'markerEnd'],
+      },
+    },
+  },
+};
+const graphFingerprint = (graph: unknown): string => {
+  const normalize = (value: unknown, shape?: GraphComparisonShape): unknown => {
+    if (Array.isArray(value))
+      return value.map(item => normalize(item, shape?.items));
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([key]) => !shape?.omit?.includes(key))
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, item]) => [key, normalize(item, shape?.fields?.[key])])
+        .filter(
+          ([key, item]) =>
+            !(
+              shape?.omitEmpty?.includes(key as string) &&
+              item &&
+              typeof item === 'object' &&
+              !Array.isArray(item) &&
+              !Object.keys(item).length
+            )
         )
-        .finally(() => get().setIsLoading(false));
-    }
-  }, 300);
+    );
+  };
+  return JSON.stringify(normalize(graph, graphComparisonShape));
+};
+let currentFlowSaveCoordinator: SaveCoordinator | undefined;
+let advancedConfigPersistence:
+  | ReturnType<typeof createAdvancedConfigPersistence>
+  | undefined;
+
+export const saveAdvancedConfig = (
+  get: FlowsManagerGetter,
+  patch: AdvancedConfigUpdate,
+  delayed: boolean,
+  generation: number
+): void => {
+  const state = get();
+  if (
+    !state.draftLoaded ||
+    state.historyVersion ||
+    state.canvasesDisabled ||
+    generation !== state.draftSaveGeneration ||
+    !state.currentFlow
+  )
+    return;
+  if (!advancedConfigPersistence) {
+    const { id, flowId } = state.currentFlow;
+    advancedConfigPersistence = createAdvancedConfigPersistence(
+      advancedConfig => saveFlowAPI({ id, flowId, advancedConfig }),
+      error => {
+        if (shouldShowRequestError(error))
+          message.error(
+            error instanceof Error ? error.message : '高级配置保存失败'
+          );
+      }
+    );
+  }
+  advancedConfigPersistence.update(patch, delayed);
+};
+
+export const hasPendingFlowConfig = (): boolean =>
+  advancedConfigPersistence?.hasPending() ?? false;
+export const hasPendingFlowSave = (id?: unknown): boolean =>
+  hasPendingFlowConfig() ||
+  (currentFlowSaveCoordinator?.hasPending() ?? false) ||
+  hasPendingWorkflowSaves(id);
+
+const captureCurrentFlowSnapshot = (
+  get: FlowsManagerGetter
+): SaveSnapshot<WorkflowSaveParams> | undefined => {
+  const currentFlow = get().currentFlow;
+  if (
+    !currentFlow ||
+    !get().draftLoaded ||
+    loadedGraphBaseline === undefined ||
+    !shouldPersistWorkflowDraft(get().historyVersion)
+  ) {
+    return undefined;
+  }
+
+  const flowStore = useFlowStore.getState();
+  const params: WorkflowSaveParams = cloneDeep({
+    id: currentFlow.id,
+    flowId: currentFlow.flowId,
+    expectedRevision: currentFlow.draftRevision,
+    name: currentFlow.name,
+    description: currentFlow.description,
+    data: {
+      nodes: flowStore.nodes?.map(({ nodeType, ...reset }) => ({
+        ...reset,
+        data: {
+          ...reset?.data,
+          updatable: false,
+        },
+      })),
+      edges: flowStore.edges,
+    },
+  });
+
+  if (graphFingerprint(params.data) === loadedGraphBaseline) return undefined;
+  return { value: params, fingerprint: graphFingerprint(params.data) };
+};
+
+export const hasUnsavedCurrentFlow = (get: FlowsManagerGetter): boolean => {
+  return (
+    !!captureCurrentFlowSnapshot(get) ||
+    hasPendingFlowSave(get().currentFlow?.id)
+  );
+};
+
+const getCurrentFlowSaveCoordinator = (
+  get: FlowsManagerGetter
+): SaveCoordinator => {
+  if (!currentFlowSaveCoordinator) {
+    currentFlowSaveCoordinator = createSaveCoordinator<
+      WorkflowSaveParams,
+      WorkflowSaveResult
+    >({
+      captureSnapshot: () => captureCurrentFlowSnapshot(get),
+      persistSnapshot: params => saveFlowAPI(params),
+      isSnapshotCurrent: params => {
+        const currentFlow = get().currentFlow;
+        return (
+          shouldPersistWorkflowDraft(get().historyVersion) &&
+          currentFlow?.id === params.id &&
+          currentFlow?.flowId === params.flowId
+        );
+      },
+      onPersisted: (data, params) => {
+        const currentFlow = get().currentFlow;
+        if (
+          !currentFlow ||
+          currentFlow.id !== params.id ||
+          currentFlow.flowId !== params.flowId
+        ) {
+          return;
+        }
+        loadedGraphBaseline = graphFingerprint(params.data);
+        get().setCurrentFlow({
+          ...currentFlow,
+          updateTime: data.updateTime,
+          draftRevision: data.draftRevision ?? currentFlow.draftRevision,
+          originData: data.data,
+        });
+      },
+      onSavingChange: saving => get().setIsLoading(saving),
+    });
+  }
+  return currentFlowSaveCoordinator;
+};
+
+// Debounce background saves while preserving a single, ordered write stream.
+export const autoSaveCurrentFlow = (get: FlowsManagerGetter): void => {
+  if (!captureCurrentFlowSnapshot(get)) return;
+  getCurrentFlowSaveCoordinator(get).schedule();
+};
+
+// Persist the latest editable main-canvas snapshot before a server preflight.
+export const flushCurrentFlow = async (
+  get: FlowsManagerGetter
+): Promise<void> => {
+  // Historical canvases are never captured, but writes started in the draft
+  // must still settle before a restore or navigation.
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const before = captureCurrentFlowSnapshot(get)?.fingerprint;
+    await Promise.all([
+      getCurrentFlowSaveCoordinator(get).flush(),
+      advancedConfigPersistence?.flush(),
+      waitForWorkflowSaves(get().currentFlow?.id),
+    ]);
+    await waitForWorkflowSaves(get().currentFlow?.id);
+    if (
+      before === captureCurrentFlowSnapshot(get)?.fingerprint &&
+      !hasPendingFlowConfig()
+    )
+      return;
+  }
+  throw new Error('工作流仍在变化，请停止编辑后重试');
+};
+
+export const resetCurrentFlowSave = (): void => {
+  // Also invalidate any load that could complete after the editor unmounts.
+  draftGeneration += 1;
+  loadedGraphBaseline = undefined;
+  currentFlowSaveCoordinator?.reset();
+  advancedConfigPersistence?.reset();
+  advancedConfigPersistence = undefined;
 };
 // Can Publish Set Not
-export const canPublishSetNot = (get): void => {
+export const canPublishSetNot = (get: FlowsManagerGetter): void => {
   //改变画布时，如果调试页面打开的话需要关闭进行重新校验
   get().openOperationResult &&
     get().errNodes?.length === 0 &&
     get().setOpenOperationResult(false);
   //改变画布时，将画布可发布态置为false
-  !get().chatMode &&
-    get().canPublish &&
-    canPublishSetNotAPI(get().currentFlow?.id).then(() => {
-      get().setCanPublish(false);
-    });
+  // This flag only caches client-side graph validation. Console validates and
+  // freezes the current draft independently when running or publishing it.
+  // Editing must not invoke the removed legacy eligibility-mutation endpoint.
+  if (get().canPublish) get().setCanPublish(false);
 };
 // Set Current Store
-export const setCurrentStore = (type: string, set): void => {
+export const setCurrentStore = (
+  type: string,
+  set: FlowsManagerSetter
+): void => {
   set({
     currentStore: type === 'iterator' ? useIteratorFlowStore : useFlowStore,
   });
 };
 // Get Current Store
 export const getCurrentStore = (
-  get
+  get: FlowsManagerGetter
 ): UseBoundStore<StoreApi<FlowStoreType>> => {
   const store = get().currentStore;
   if (!store) {
@@ -385,35 +677,38 @@ export const getCurrentStore = (
   return store;
 };
 // Reset Flows Manager
-export const resetFlowsManager = (set): void => {
+export const resetFlowsManager = (set: FlowsManagerSetter): void => {
   set({
     ...initialStatus,
   });
 };
 // Set Flow Result
-export const setFlowResult = (flowResult, set): void => {
+export const setFlowResult = (
+  flowResult: FlowsManagerStoreType['flowResult'],
+  set: FlowsManagerSetter
+): void => {
   set({
     flowResult,
   });
 };
 // Set Text Node Config List
-export const setTextNodeConfigList = (change, get, set): void => {
+export const setTextNodeConfigList = (
+  change: Parameters<FlowsManagerStoreType['setTextNodeConfigList']>[0],
+  get: FlowsManagerGetter,
+  set: FlowsManagerSetter
+): void => {
   const textNodeConfigList =
     typeof change === 'function' ? change(get().textNodeConfigList) : change;
   set({
     textNodeConfigList,
   });
 };
-// Set Agent Strategy
-export const setAgentStrategy = (change, get, set): void => {
-  const agentStrategy =
-    typeof change === 'function' ? change(get().agentStrategy) : change;
-  set({
-    agentStrategy,
-  });
-};
 // Set Knowledge Pro Strategy
-export const setKnowledgeProStrategy = (change, get, set): void => {
+export const setKnowledgeProStrategy = (
+  change: Parameters<FlowsManagerStoreType['setKnowledgeProStrategy']>[0],
+  get: FlowsManagerGetter,
+  set: FlowsManagerSetter
+): void => {
   const knowledgeProStrategy =
     typeof change === 'function' ? change(get().knowledgeProStrategy) : change;
   set({
@@ -422,11 +717,20 @@ export const setKnowledgeProStrategy = (change, get, set): void => {
 };
 
 // Add Error Node
-function addErrNode({ errNodes, currentNode, msg }): void {
+function addErrNode({
+  errNodes,
+  currentNode,
+  msg,
+}: {
+  errNodes: ErrNodeType[];
+  currentNode: WorkflowNode;
+  msg: string;
+}): void {
   const isExist = errNodes?.find(node => node?.id === currentNode?.id);
   if (isExist) return;
-  const errNode = {
-    id: currentNode?.id,
+  const errNode: ErrNodeType = {
+    id: currentNode.id,
+    icon: currentNode.data.icon ?? '',
     name: currentNode?.data?.label,
     nodeType: currentNode?.nodeType,
     errorMsg: msg,
@@ -441,13 +745,22 @@ function validateNodeBase({
   variableNodes,
   checkNode,
   errNodes,
+}: {
+  currentCheckNode: WorkflowNode;
+  variableNodes: WorkflowNode[];
+  checkNode: FlowStoreType['checkNode'];
+  errNodes: ErrNodeType[];
 }): void {
-  if (
-    !checkNode(
-      currentCheckNode.id,
-      variableNodes.filter(node => node.id !== currentCheckNode.id)
-    )
-  ) {
+  const importIssues = getActiveImportDependencyIssues([currentCheckNode]);
+  if (importIssues.length > 0) {
+    addErrNode({
+      errNodes,
+      currentNode: currentCheckNode,
+      msg: getFlowErrorMsg('importDependencyUnresolved'),
+    });
+    return;
+  }
+  if (!checkNode(currentCheckNode.id)) {
     addErrNode({
       errNodes,
       currentNode: currentCheckNode,
@@ -467,8 +780,8 @@ function validateDecisionMakingNode({
   currentCheckNode,
   outgoingEdges,
   errNodes,
-}): void {
-  const intentChains = currentCheckNode?.data?.nodeParam?.intentChains;
+}: NodeValidationContext): void {
+  const intentChains = currentCheckNode.data.nodeParam.intentChains ?? [];
   let flag = true;
   let errorNodeMsg = '';
   intentChains.forEach((intentChain, index) => {
@@ -494,8 +807,8 @@ function validateIfElseNode({
   currentCheckNode,
   outgoingEdges,
   errNodes,
-}): void {
-  const cases = currentCheckNode?.data?.nodeParam?.cases;
+}: NodeValidationContext): void {
+  const cases = currentCheckNode.data.nodeParam.cases ?? [];
   let flag = true;
   let errorNodeMsg = '';
   cases.forEach((intentCase, index) => {
@@ -522,8 +835,8 @@ function validateQuestionAnswerNode({
   currentCheckNode,
   outgoingEdges,
   errNodes,
-}): void {
-  const optionAnswer = currentCheckNode.data.nodeParam.optionAnswer;
+}: NodeValidationContext): void {
+  const optionAnswer = currentCheckNode.data.nodeParam.optionAnswer ?? [];
   let flag = true;
   let errorNodeMsg = '';
   optionAnswer.forEach(option => {
@@ -548,7 +861,7 @@ function validateRetryConfigNode({
   currentCheckNode,
   outgoingEdges,
   errNodes,
-}): void {
+}: NodeValidationContext): void {
   if (
     currentCheckNode?.data?.retryConfig?.shouldRetry &&
     currentCheckNode?.data?.retryConfig?.errorStrategy === 2
@@ -584,7 +897,7 @@ function validateOutgoingEdges({
   errNodes,
   cycleEdges,
   dfs,
-}): void | boolean {
+}: TraversalContext): void | boolean {
   if (currentCheckNode?.nodeType === 'loop-exit') {
     recStack.delete(currentCheckNode.id);
     return;
@@ -601,7 +914,7 @@ function validateOutgoingEdges({
   for (const edge of outgoingEdges) {
     const targetNode = nodes.find(node => node.id === edge.target);
     if (!targetNode) return false;
-    if (!targetNode.data.label.trim()) return false;
+    if (!targetNode.data.label?.trim()) return false;
     if (recStack.has(targetNode.id)) {
       cycleEdges.push(edge);
       addErrNode({
@@ -621,7 +934,15 @@ function validateOutgoingEdges({
 }
 
 // Check Iterator/Loop Node
-function checkIteratorNode({ iteratorId, outerErrNodes, cycleEdges }): void {
+function checkIteratorNode({
+  iteratorId,
+  outerErrNodes,
+  cycleEdges,
+}: {
+  iteratorId: string;
+  outerErrNodes: ErrNodeType[];
+  cycleEdges: Edge[];
+}): void {
   const {
     nodes: allNodes,
     edges: allEdges,
@@ -648,15 +969,20 @@ function checkIteratorNode({ iteratorId, outerErrNodes, cycleEdges }): void {
       : node.nodeType === 'iteration-node-end'
   );
 
-  const visitedNodes = new Set();
-  const errNodes: unknown = [];
-  const stack: unknown[] = [{ nodeId: startNode?.id }];
-  const variableNodes: unknown[] = [];
-  const recStack = new Set();
+  const visitedNodes = new Set<string>();
+  const errNodes: ErrNodeType[] = [];
+  const stack: { nodeId: string }[] = startNode
+    ? [{ nodeId: startNode.id }]
+    : [];
+  const variableNodes: WorkflowNode[] = [];
+  const recStack = new Set<string>();
 
   function dfs(): void {
-    const { nodeId } = stack.pop();
+    const next = stack.pop();
+    if (!next) return;
+    const { nodeId } = next;
     const currentCheckNode = nodes.find(node => node.id === nodeId);
+    if (!currentCheckNode || !nodeId) return;
 
     if (!visitedNodes.has(nodeId)) {
       visitedNodes.add(nodeId);
@@ -665,7 +991,7 @@ function checkIteratorNode({ iteratorId, outerErrNodes, cycleEdges }): void {
 
     validateNodeBase({ currentCheckNode, variableNodes, checkNode, errNodes });
 
-    if (nodeId === endNode.id) {
+    if (nodeId === endNode?.id) {
       recStack.delete(nodeId);
       return;
     }
@@ -710,7 +1036,18 @@ function checkIteratorNode({ iteratorId, outerErrNodes, cycleEdges }): void {
 
   dfs();
 
+  const endsWithBreak =
+    isLoop &&
+    nodes.some(
+      node => node.nodeType === 'loop-exit' && visitedNodes.has(node.id)
+    );
   nodes.forEach(node => {
+    if (
+      endsWithBreak &&
+      node.id === endNode?.id &&
+      !edges.some(edge => edge.source === node.id || edge.target === node.id)
+    )
+      return;
     if (!visitedNodes.has(node.id))
       addErrNode({
         errNodes,
@@ -725,6 +1062,7 @@ function checkIteratorNode({ iteratorId, outerErrNodes, cycleEdges }): void {
     );
     if (currentIteratorNode) currentIteratorNode.childErrList = errNodes;
     else {
+      if (!iteratorNodeInfo) return;
       iteratorNodeInfo.childErrList = errNodes;
       addErrNode({
         errNodes: outerErrNodes,
@@ -736,26 +1074,26 @@ function checkIteratorNode({ iteratorId, outerErrNodes, cycleEdges }): void {
 }
 
 // Check Flow
-export function checkFlow(get): boolean {
+export function checkFlow(get: FlowsManagerGetter): boolean {
   const { nodes, edges, checkNode, setEdges } = useFlowStore.getState();
-  const errNodes: unknown[] = [];
-  const cycleEdges: unknown[] = [];
+  const errNodes: ErrNodeType[] = [];
+  const cycleEdges: Edge[] = [];
 
   const startNode = nodes.find(node => node.nodeType === 'node-start');
   const endNode = nodes.find(node => node.nodeType === 'node-end');
-  const visitedNodes = new Set();
-  const recStack = new Set();
-  const stack: { nodeId: string | null }[] = [
-    { nodeId: startNode?.id || null },
-  ];
-  const variableNodes: unknown[] = [];
+  const visitedNodes = new Set<string>();
+  const recStack = new Set<string>();
+  const stack: { nodeId: string }[] = startNode
+    ? [{ nodeId: startNode.id }]
+    : [];
+  const variableNodes: WorkflowNode[] = [];
 
   function dfs(): void {
     const nodeInfo = stack.pop();
     const nodeId = nodeInfo?.nodeId;
     const currentCheckNode = nodes.find(node => node.id === nodeId);
 
-    if (!currentCheckNode) return;
+    if (!currentCheckNode || !nodeId) return;
 
     if (!visitedNodes.has(nodeId)) {
       visitedNodes.add(nodeId);

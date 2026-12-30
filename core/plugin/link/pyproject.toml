@@ -6,6 +6,7 @@ authors = ["iflytek"]
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "PyJWT>=2.10,<3",
     "fastapi>=0.111.0",
     "jsonschema>=4.22.0",
     "anyio>=4.5,<5",
@@ -27,6 +28,7 @@ dependencies = [
     "orjson>=3.10.15",
     "mcp>=1.28.1,<2",
     "aiohttp>=3.12.15",
+    "yarl>=1.20.1",
     "rich>=14.1.0",
     "toml>=0.10.2",
     "confluent-kafka>=2.11.1",

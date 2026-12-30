@@ -3,26 +3,34 @@ export interface SkillSandboxConfig {
   enabled: boolean;
   apiKey: string;
   apiKeyMasked?: boolean;
+  domain?: string;
+  defaultDomain?: string;
+  /** The endpoint the saved API key was entered for. */
+  apiKeyDomain?: string;
   timeoutSeconds: number;
   allowInternetAccess: boolean;
+  e2bAllowInternetAccess?: boolean;
+  localAvailable?: boolean;
   lastTestStatus?: string;
   lastTestMessage?: string;
   lastTestTime?: string;
-  artifactUploadUrl?: string;
-  artifactUploadToken?: string;
   spaceId?: number;
 }
 
-export interface WorkflowArtifact {
-  id: number;
-  workflowId: number;
-  runId?: string;
-  nodeId?: string;
-  skillId?: string;
-  fileName: string;
-  contentType?: string;
-  fileSize?: number;
-  source?: string;
-  downloadUrl?: string;
-  createTime?: string;
+export interface SandboxFileEntry {
+  name: string;
+  path: string;
+  size: number;
+  modifiedAt: string;
+  fileRef?: string;
+}
+
+export interface SandboxFileListing {
+  provider: string | null;
+  directory: string | null;
+  canDelete?: boolean;
+  entries: SandboxFileEntry[];
+  partial?: boolean;
+  truncated: boolean;
+  nextCursor?: string | null;
 }

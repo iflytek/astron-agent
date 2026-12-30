@@ -1,6 +1,7 @@
 """Test KnowledgePlugin and KnowledgePluginFactory"""
 
 import asyncio
+import json
 import os
 from dataclasses import dataclass
 from typing import Any
@@ -10,6 +11,9 @@ import aiohttp
 import pytest
 from common.otlp import sid as sid_module
 from common.otlp.trace.span import Span
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from agent.exceptions.plugin_exc import PluginExc
 from agent.service.plugin.knowledge import KnowledgePlugin, KnowledgePluginFactory
@@ -62,11 +66,27 @@ class TestKnowledgePluginFactory:
         assert callable(plugin.run)
 
     @pytest.mark.asyncio
-    async def test_retrieve_success(self, factory: KnowledgePluginFactory) -> None:
+    async def test_retrieve_success(
+        self,
+        factory: KnowledgePluginFactory,
+        monkeypatch: pytest.MonkeyPatch,
+        request: pytest.FixtureRequest,
+    ) -> None:
         """Test successful knowledge retrieval"""
+        monkeypatch.setenv("LANGFUSE_ENABLED", "true")
+        monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
+        monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-test")
+        monkeypatch.delenv("LANGFUSE_CAPTURE_INPUT_OUTPUT", raising=False)
+        monkeypatch.setenv("KNOWLEDGE_CALL_TIMEOUT", "90")
         span = Span(app_id="test_app", uid="test_uid")
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        request.addfinalizer(provider.shutdown)
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        span.tracer = provider.get_tracer("knowledge-test")
 
         mock_response_data: dict[str, Any] = {
+            "code": 0,
             "data": {
                 "results": [
                     {
@@ -76,7 +96,7 @@ class TestKnowledgePluginFactory:
                         "references": {},
                     }
                 ]
-            }
+            },
         }
 
         def mock_post(*args: Any, **kwargs: Any) -> AsyncMock:  # noqa: ANN001
@@ -96,33 +116,47 @@ class TestKnowledgePluginFactory:
                 assert "data" in result
                 assert "results" in result["data"]
 
+        exported = [
+            item for item in exporter.get_finished_spans() if item.name == "retrieve"
+        ]
+        assert len(exported) == 1
+        attributes = exported[0].attributes
+        assert attributes is not None
+        assert attributes["langfuse.observation.type"] == "retriever"
+        assert attributes["gen_ai.operation.name"] == "retrieval"
+        assert attributes["langfuse.observation.metadata.rag_type"] == "AIUI-RAG2"
+        assert attributes["langfuse.observation.metadata.result_count"] == "1"
+        assert "langfuse.observation.input" not in attributes
+        assert "langfuse.observation.output" not in attributes
+        serialized_attributes = json.dumps(dict(attributes), ensure_ascii=False)
+        for sensitive_value in ("test query", "repo1", "doc1", "Test content"):
+            assert sensitive_value not in serialized_attributes
+
     @pytest.mark.asyncio
     async def test_retrieve_no_repo_ids(self, factory: KnowledgePluginFactory) -> None:
         """Test returning empty result when no repo_ids"""
         factory.repo_ids = []
         span = Span(app_id="test_app", uid="test_uid")
 
-        result = await factory.retrieve(span)
-
-        assert result == {}
+        with pytest.raises(PluginExc):
+            await factory.retrieve(span)
 
     @pytest.mark.asyncio
-    async def test_retrieve_cbg_rag_with_doc_ids(
-        self, factory: KnowledgePluginFactory
+    @pytest.mark.parametrize("rag_type", ["AIUI-RAG2", "CBG-RAG", "Ragflow-RAG"])
+    async def test_retrieve_preserves_authorized_document_filter(
+        self, factory: KnowledgePluginFactory, rag_type: str
     ) -> None:
-        """Test CBG-RAG type containing doc_ids"""
-        factory.rag_type = "CBG-RAG"
+        """Every backend must receive the Console's enabled-document allowlist."""
+        factory.rag_type = rag_type
         factory.doc_ids = ["doc1", "doc2"]
         span = Span(app_id="test_app", uid="test_uid")
 
-        mock_response_data: dict[str, Any] = {"data": {"results": []}}
+        mock_response_data: dict[str, Any] = {"code": 0, "data": {"results": []}}
 
         def mock_post(*args: Any, **kwargs: Any) -> AsyncMock:  # noqa: ANN001
-            # Verify request data contains docIds
-            request_data = kwargs.get("json", {})
-            if "match" in request_data and "docIds" in request_data["match"]:
-                assert "doc1" in request_data["match"]["docIds"]
-                assert "doc2" in request_data["match"]["docIds"]
+            request_data = kwargs["json"]
+            assert request_data["ragType"] == rag_type
+            assert request_data["match"]["docIds"] == ["doc1", "doc2"]
 
             mock_resp = AsyncMock()
             mock_resp.status = 200
@@ -200,7 +234,9 @@ class TestKnowledgePluginFactory:
             captured_data.update(kwargs.get("json", {}))
             mock_resp = AsyncMock()
             mock_resp.status = 200
-            mock_resp.json = AsyncMock(return_value={"data": {"results": []}})
+            mock_resp.json = AsyncMock(
+                return_value={"code": 0, "data": {"results": []}}
+            )
             mock_resp.raise_for_status = MagicMock()
             mock_resp.read = AsyncMock(return_value=b'{"data": {}}')
             mock_resp.__aenter__.return_value = mock_resp
@@ -232,7 +268,9 @@ class TestKnowledgePluginFactory:
             captured_headers.update(kwargs.get("headers", {}))
             mock_resp = AsyncMock()
             mock_resp.status = 200
-            mock_resp.json = AsyncMock(return_value={"data": {"results": []}})
+            mock_resp.json = AsyncMock(
+                return_value={"code": 0, "data": {"results": []}}
+            )
             mock_resp.raise_for_status = MagicMock()
             mock_resp.read = AsyncMock(return_value=b'{"data": {}}')
             mock_resp.__aenter__.return_value = mock_resp
@@ -247,6 +285,7 @@ class TestKnowledgePluginFactory:
                 await factory.retrieve(span)
 
         assert captured_data["match"]["datasetId"] == ["dataset-1"]
+        assert captured_data["match"]["docIds"] == ["doc1"]
         assert captured_headers == {"Content-Type": "application/json"}
 
 
@@ -266,3 +305,24 @@ class TestKnowledgePlugin:
         assert plugin.name == "knowledge"
         assert plugin.typ == "knowledge"
         assert callable(plugin.run)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"code": 503, "message": "secret", "data": {"results": []}},
+        {"code": 0, "data": {}},
+        {"code": 0, "data": {"results": None}},
+        {"code": 0, "data": {"results": [{"docId": "doc", "content": None}]}},
+    ],
+)
+def test_failed_or_malformed_retrieval_is_not_an_empty_success(payload: Any) -> None:
+    with pytest.raises(PluginExc) as error:
+        KnowledgePluginFactory.validate_response(payload)
+    assert error.value.c == 40025
+    assert "secret" not in str(error.value)
+
+
+def test_successful_empty_retrieval_is_valid() -> None:
+    KnowledgePluginFactory.validate_response({"code": 0, "data": {"results": []}})

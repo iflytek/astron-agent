@@ -1,6 +1,6 @@
 // Build-time data loader: reads the community workflow examples under examples/
 // and exposes their metadata to the docs site gallery.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 
 export interface ExampleMeta {
@@ -14,6 +14,8 @@ export interface ExampleMeta {
   dslVersion: string;
   event: string;
   repoPath: string; // e.g. examples/history-knowledge-qa
+  hasPreview: boolean;
+  previewPath: string;
 }
 
 declare const data: ExampleMeta[];
@@ -48,15 +50,17 @@ function parseFrontmatter(md: string): Record<string, string | string[]> | null 
 }
 
 export default {
-  // Re-run when any example README changes.
-  watch: ["../../examples/*/README.md"],
+  // Re-run when example metadata or preview availability changes.
+  watch: ["../../examples/*/README.md", "../../examples/*/preview.png"],
   load(watchedFiles: string[]): ExampleMeta[] {
     const examples: ExampleMeta[] = [];
-    for (const file of watchedFiles) {
+    for (const file of watchedFiles.filter((file) => basename(file) === "README.md")) {
       const id = basename(dirname(file));
       if (id === "TEMPLATE") continue;
       const fm = parseFrontmatter(readFileSync(file, "utf8"));
       if (!fm || !fm.id) continue;
+      const previewPath = `${dirname(file)}/preview.png`;
+      const hasPreview = existsSync(previewPath);
       examples.push({
         id: String(fm.id),
         title: String(fm.title ?? fm.id),
@@ -67,7 +71,9 @@ export default {
         sourceUrl: String(fm.sourceUrl ?? ""),
         dslVersion: String(fm.dslVersion ?? ""),
         event: String(fm.event ?? ""),
-        repoPath: `examples/${id}`
+        repoPath: `examples/${id}`,
+        hasPreview,
+        previewPath: hasPreview ? `examples/${id}/preview.png` : ""
       });
     }
     return examples.sort((a, b) => a.category.localeCompare(b.category) || a.title.localeCompare(b.title));

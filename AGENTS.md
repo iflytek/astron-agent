@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Astron Agent is an enterprise-grade Agentic Workflow development platform. It includes the console frontend and backend, multiple core microservices, a plugin system, and deployment and infrastructure configuration. The repository uses a multi-language, multi-module structure. The primary languages are TypeScript, Java, Python, and Go.
+Astron Agent is an enterprise-grade Agentic Workflow development platform. It includes the console frontend and backend, multiple core microservices, a plugin system, and deployment and infrastructure configuration. The repository uses a multi-language, multi-module structure. The primary languages are TypeScript and Python.
 
 ## Repository Structure
 
@@ -12,30 +12,28 @@ Astron Agent is an enterprise-grade Agentic Workflow development platform. It in
   - React 18 + TypeScript + Vite frontend application
   - Responsible for the console UI, agent creation, chat interface, workflow visualization, model management, plugin marketplace, and related features
 - `console/backend`
-  - Java Spring Boot backend
+  - Python Django 5.2 ASGI backend
   - Responsible for console REST APIs, SSE, authentication, management capabilities, and business aggregation
-  - Main submodules:
-    - `hub`
-    - `toolkit`
-    - `commons`
+  - Domain modules under `astron_console`: accounts, spaces, resources, knowledge, agents, workflows, publishing
+  - Django owns management, authorization, immutable releases, and execution records; core services own Agent and workflow execution
 
 ### Core Microservices
 
 - `core/agent`
   - Python FastAPI service
-  - Responsible for the agent execution engine, Chat/CoT/CoT Process Agent, plugin invocation, and session context handling
+  - Responsible for unified Deep Agents execution for standalone Agents and workflow Agent nodes, tool invocation, and execution context
 - `core/workflow`
   - Python FastAPI service
-  - Responsible for workflow orchestration, execution, debugging, versioning, and event handling
+  - Responsible for workflow orchestration, execution, debugging, and execution events; Console owns release versions
 - `core/knowledge`
   - Python FastAPI service
   - Responsible for the knowledge base, document processing, vectorization, retrieval, and RAG integration
 - `core/memory`
   - Python module
-  - Responsible for conversation history, short-term and long-term memory, and session persistence
+  - Provides database, table, and SQL operations under `core/memory/database`; Console owns conversation history and optional Mem0 integration
 - `core/tenant`
-  - Go service
-  - Responsible for multi-tenancy, space isolation, organization management, and resource quota management
+  - Python FastAPI service
+  - Responsible for application and API key management and verification; Console owns space membership and resource authorization
 - `core/plugin`
   - Plugin capability directory
   - Includes plugin services such as `aitools`, `rpa`, and `link`
@@ -56,95 +54,31 @@ Astron Agent is an enterprise-grade Agentic Workflow development platform. It in
 ## Typical Communication Flows
 
 - Frontend -> Console Backend: HTTP/REST, SSE
-- Console Backend -> Core Services: HTTP/REST
-- Core Services -> Core Services: Kafka event-driven communication
-
-## Behavioral Guidelines to Reduce Common LLM Coding Mistakes
-
-Merge these with project-specific instructions as needed.
-
-Tradeoff: These guidelines prioritize caution over speed. Use judgment for trivial tasks.
-
-### 1. Think Before Coding
-
-Do not assume. Do not hide confusion. Surface tradeoffs.
-
-Before implementing:
-
-- State your assumptions explicitly. If uncertain, ask.
-- If multiple interpretations exist, present them instead of choosing silently.
-- If a simpler approach exists, say so. Push back when warranted.
-- If something is unclear, stop. Identify what is confusing and ask.
-
-### 2. Simplicity First
-
-Write the minimum code that solves the problem. Nothing speculative.
-
-- Do not add features beyond what was asked.
-- Do not add abstractions for single-use code.
-- Do not add "flexibility" or "configurability" that was not requested.
-- Do not add error handling for impossible scenarios.
-- If you write 200 lines and the same result could be achieved in 50, rewrite it.
-- Ask yourself: "Would a senior engineer say this is overcomplicated?" If yes, simplify.
-
-### 3. Surgical Changes
-
-Touch only what you must. Clean up only your own mess.
-
-When editing existing code:
-
-- Do not "improve" adjacent code, comments, or formatting.
-- Do not refactor things that are not broken.
-- Match the existing style, even if you would normally do it differently.
-- If you notice unrelated dead code, mention it. Do not delete it.
-
-When your changes create orphans:
-
-- Remove imports, variables, or functions that become unused because of your changes.
-- Do not remove pre-existing dead code unless asked.
-- Use this test: every changed line should trace directly to the user's request.
-
-### 4. Goal-Driven Execution
-
-Define success criteria. Iterate until verified.
-
-Turn tasks into verifiable goals:
-
-- "Add validation" -> "Write tests for invalid inputs, then make them pass"
-- "Fix the bug" -> "Write a test that reproduces it, then make it pass"
-- "Refactor X" -> "Ensure tests pass before and after"
-
-For multi-step tasks, state a brief plan:
-
-1. [Step] -> verify: [check]
-2. [Step] -> verify: [check]
-3. [Step] -> verify: [check]
-
-Strong success criteria allow you to work independently in a loop. Weak criteria such as "make it work" require constant clarification.
-
-These guidelines are working if there are fewer unnecessary changes in diffs, fewer rewrites caused by overcomplication, and more clarifying questions before implementation rather than after mistakes.
-
-## Modification Recommendations
-
-- Before making changes, first identify the target module. Do not modify shared layers directly before understanding the call chain.
-- If a change involves multiple services, make the call chain and dependency direction explicit.
-- If Kafka, Redis, MinIO, or authentication is involved, evaluate the impact on other services first.
+- Console Backend -> Core Services: HTTP/REST, SSE
+- Workflow -> Agent / Knowledge / Plugins / Database: HTTP, SSE
+- Agent -> Console: internal configuration and resource APIs
 
 ## Important Notes
 
-- Before implementation, first confirm the target module, upstream and downstream dependencies, and the verification approach.
+- Before making any changes, clearly identify the target module along with its complete call chain and upstream/downstream dependencies. For cross‑service changes, explicitly document the invocation path and dependency direction. Direct modifications to shared layers are strictly prohibited without a thorough impact assessment.
+- If Redis, MinIO, or authentication is involved, evaluate the impact on other services first.
 - **Always prioritize official frameworks, SDKs, and APIs.** When an official framework, SDK, or API exists for a task, you MUST use it instead of hand-rolling a custom implementation, reimplementing existing capabilities, or calling lower-level interfaces directly. Only fall back to a custom approach when no official option covers the need, and state explicitly why the official option was insufficient.
 - If it is a complete feature request or a complex bug, add logs at key points as much as reasonably possible to help with troubleshooting, but do not add excessive logging.
 
-## Key Workflow Expectations
+# Context7 Usage Rules
 
-Once feature development and testing are complete, run the following release-and-acceptance loop **autonomously, end to end, without asking the user to confirm any step**. Steps 1–3 each dispatch a new subagent to run the named skill under `.codex\skills\`. Step 4 is different: the main agent reads and runs the skill itself, then spawns its own testing subagent as the skill directs — do not hand the whole skill to a single subagent. Repeat the loop until acceptance passes.
+In the following scenarios, you **must** use the Context7 MCP tools (`resolve-library-id` + `query-docs`) first to retrieve the latest official documentation before answering or writing code. Do not answer solely from training data:
 
-1. **Publish and merge** — Dispatch a subagent to execute the `astron-agent-pr-publish` skill. It commits the eligible local changes, pushes the current branch to `origin`, opens a same-branch pull request into `iflytek/astron-agent`, and merges it once the PR has no conflicts.
-2. **Wait for the image build** — Merging into the upstream branch triggers the image-build workflow `.github/workflows/build-push.yml` in `iflytek/astron-agent`, which builds and pushes all service images to GHCR and takes ~16 minutes. Do not deploy before it finishes. Poll the run with `gh run list` / `gh run watch -R iflytek/astron-agent` on the branch you merged into (rather than sleeping a fixed time), and proceed only when it concludes with `success`. If the build fails, fix the cause and restart from step 1.
-3. **Deploy** — After the build succeeds, dispatch a subagent to execute the `astron-agent-server-deploy` skill, which pulls the new images, restarts the stack, and prunes dangling images on the server. Wait until the deployment completes and all services are up.
-4. **Acceptance test** — Once all services are running, the **main agent itself** reads and runs the `astron-agent-e2e-acceptance` skill (do not delegate the whole skill to a subagent). Following the skill, the main agent selects the feature points to verify, dispatches a testing-only subagent to drive the browser via the Chrome plugin, and uses the returned evidence to judge pass/fail.
-   - **Pass** → the loop is complete; report the result and stop.
-   - **Fail** → the main agent automatically diagnoses and fixes the issues surfaced by the subagent's evidence, then restarts from step 1. Keep iterating until acceptance passes.
+1. **Library/framework/SDK API usage** - Querying the syntax, component APIs, method signatures, parameter details, or usage patterns of any library, framework, or official SDK. This includes widely used libraries such as React, Next.js, Vue, Django, Spring Boot, and Tailwind, as well as vendor SDKs such as Anthropic, OpenAI, AWS, Azure, Google Cloud, Stripe, WeChat Open Platform, Alipay Open Platform, and similar official SDKs.
+2. **Version migrations** - Any framework or SDK upgrade or breaking-change question, such as Next.js 14 to 15, AWS SDK v2 to v3, or Pydantic v1 to v2.
+3. **Configuration and installation** - Configuration-file syntax, CLI flags, environment setup, or installation steps for a specific tool or library.
+4. **Library-specific error debugging** - When an error message is related to behavior specific to a third-party library, check that library's documentation before drawing conclusions.
+5. **New or niche libraries** - For libraries that may have little or no coverage in training data, Context7 documentation must be treated as authoritative.
 
-Safety net: if the same failure persists across several full iterations with no progress, stop and report to the user instead of looping indefinitely.
+Exceptions where Context7 is not required:
+
+- General programming concepts such as closures, data structures, and design patterns.
+- Refactoring, code review, or debugging of the user's own business logic.
+- Writing scripts from scratch when no specific library documentation is involved.
+
+Note: Even if you believe you already know the answer, if the request matches any scenario above, verify it with Context7 first to avoid giving outdated API guidance.

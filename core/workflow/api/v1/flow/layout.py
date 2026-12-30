@@ -23,7 +23,11 @@ from starlette.responses import JSONResponse, StreamingResponse
 
 from workflow.cache.flow import del_flow_by_id
 from workflow.consts.comparisons import Tag
-from workflow.domain.entities.compare_flow import DeleteComparisonVo, SaveComparisonVo
+from workflow.domain.entities.compare_flow import (
+    DeleteComparisonVo,
+    ReadComparisonVo,
+    SaveComparisonVo,
+)
 from workflow.domain.entities.flow import FlowRead, FlowUpdate
 from workflow.domain.entities.response import Resp, Streaming
 from workflow.domain.models.flow import Flow
@@ -31,13 +35,30 @@ from workflow.engine.dsl_engine import WorkflowEngineFactory
 from workflow.engine.entities.workflow_dsl import WorkflowDSL
 from workflow.exception.e import CustomException
 from workflow.exception.errors.err_code import CodeEnum
+from workflow.extensions.fastapi.middleware.auth import (
+    require_workflow_internal_api_key,
+)
 from workflow.extensions.middleware.cache.base import BaseCacheService
 from workflow.extensions.middleware.getters import get_cache_service, get_session
 from workflow.extensions.otlp.metric.meter import Meter
 from workflow.extensions.otlp.trace.span import Span
 from workflow.service import app_service, flow_service
+from workflow.utils.protocol_sanitization import (
+    sanitize_protocol,
+    sanitize_protocol_document_for_use,
+)
 
-router = APIRouter(tags=["Flows"])
+router = APIRouter(
+    tags=["Flows"], dependencies=[Depends(require_workflow_internal_api_key)]
+)
+
+
+def _protocol_validation_exception(error: ValidationError) -> CustomException:
+    """Create a client-safe protocol validation exception."""
+    return CustomException(
+        err_code=CodeEnum.PARAM_ERROR,
+        err_msg=ValidationParse.validation_error(error),
+    )
 
 
 @router.post("/protocol/add", status_code=status.HTTP_200_OK)
@@ -57,7 +78,7 @@ async def add(
         attributes={"flow_id": flow.id},
     ) as current_span:
         try:
-            await current_span.add_info_event_async(f"add flow vo: {flow.json()}")
+            await current_span.add_info_event_async(f"add flow start: {flow.id}")
 
             app_info = await app_service.get_info(flow.app_id, session, current_span)
             db_flow = flow_service.save(flow, app_info, session, current_span)
@@ -65,19 +86,18 @@ async def add(
             if flow.data:
                 try:
                     await current_span.add_info_event_async("Protocol validation start")
-                    sparkflow_protocol = flow.data
+                    sparkflow_protocol = sanitize_protocol_document_for_use(
+                        db_flow.data
+                    )
                     if isinstance(sparkflow_protocol, str):
                         sparkflow_protocol = json.loads(sparkflow_protocol)
                     WorkflowEngineFactory.create_engine(
-                        WorkflowDSL.model_validate(flow.data.get("data")), current_span
+                        WorkflowDSL.model_validate(sparkflow_protocol.get("data")),
+                        current_span,
                     )
                     await current_span.add_info_event_async("Protocol validation end")
                 except ValidationError as err:
-                    current_span.record_exception(err)
-                    raise CustomException(
-                        err_code=CodeEnum.PARAM_ERROR,
-                        err_msg=ValidationParse.validation_error(err),
-                    )
+                    raise _protocol_validation_exception(err) from None
                 except CustomException as err:
                     current_span.record_exception(err)
                     raise err
@@ -152,23 +172,30 @@ async def update(
         try:
             await current_span.add_info_event_async(f"update start: {flow_id}")
             del_flow_by_id(flow_id)
-            update_content = json.dumps(flow.__dict__, ensure_ascii=False)
-            await current_span.add_info_event_async(f"update vo: {update_content}")
-            sparkflow_protocol = flow.data
+            sparkflow_protocol = sanitize_protocol_document_for_use(flow.data)
             if sparkflow_protocol:
                 if isinstance(sparkflow_protocol, str):
                     sparkflow_protocol = json.loads(sparkflow_protocol)
                 WorkflowEngineFactory.create_engine(
-                    WorkflowDSL.model_validate((flow.data or {}).get("data")),
+                    WorkflowDSL.model_validate(sparkflow_protocol.get("data")),
                     current_span,
                 )
             db_flow = session.query(Flow).filter_by(id=int(flow_id)).first()
             if not db_flow:
                 raise CustomException(CodeEnum.FLOW_NOT_FOUND_ERROR)
 
-            flow_service.update(session, db_flow, flow, flow_id, current_span)
+            flow_service.update(session, db_flow, flow)
             m.in_success_count()
             return Resp.success(None, span.sid)
+        except ValidationError as err:
+            validation_err = _protocol_validation_exception(err)
+            current_span.record_exception(validation_err)
+            m.in_error_count(validation_err.code, span=current_span)
+            return Resp.error(
+                validation_err.code,
+                validation_err.message,
+                span.sid,
+            )
         except CustomException as err:
             current_span.record_exception(err)
             m.in_error_count(err.code, span=current_span)
@@ -330,7 +357,7 @@ def save_comparisons(
             comparison_data = Flow(
                 group_id=db_flow.group_id,
                 name=db_flow.name,
-                data=chat_input.data,
+                data=sanitize_protocol(chat_input.data),
                 description=db_flow.description,
                 app_id=db_flow.app_id,
                 source=db_flow.source,
@@ -356,6 +383,40 @@ def save_comparisons(
             )
 
         return Resp.success(None, span.sid)
+
+
+@router.post("/protocol/compare/get")
+def get_comparison(
+    read_input: ReadComparisonVo,
+    session: Session = Depends(get_session),
+) -> JSONResponse:
+    """Return one exact comparison snapshot for server-side authorization checks."""
+    m = Meter()
+    span = Span()
+    with span.start(
+        attributes={"flow_id": read_input.flow_id},
+    ) as span_context:
+        try:
+            comparison = flow_service.get_comparison(
+                read_input.flow_id,
+                read_input.version,
+                session,
+                span_context,
+            )
+            m.in_success_count()
+            return Resp.success(comparison.data, span.sid)
+        except CustomException as err:
+            span_context.record_exception(err)
+            m.in_error_count(err.code, span=span_context)
+            return Resp.error(err.code, err.message, span.sid)
+        except Exception as err:
+            span_context.record_exception(err)
+            m.in_error_count(CodeEnum.PROTOCOL_GET_ERROR.code, span=span_context)
+            return Resp.error(
+                CodeEnum.PROTOCOL_GET_ERROR.code,
+                CodeEnum.PROTOCOL_GET_ERROR.msg,
+                span.sid,
+            )
 
 
 @router.delete("/protocol/compare/delete")

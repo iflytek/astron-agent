@@ -11,37 +11,6 @@
 2. 接口地址: 填对应的 API 地址。
 3. API 密钥: 填对应的 Key。
 
-## 添加本地模型报错「URL validation failed」/ IP 在黑名单？
-
-端点填写私有网段地址（如 `http://192.168.60.13:9090/v1/chat/completions`）时，
-控制台后端会在**发出模型校验请求之前**先做 SSRF / 私有 IP 校验，因此即使该地址
-本身可达，也会被拦下并报「URL validation failed」。
-
-**推荐做法：把可信 IP 加入白名单**（自 [#1562](https://github.com/iflytek/astron-agent/pull/1562)
-起支持），而不是清空黑名单——白名单是精确的显式放行，安全性更好：
-
-```sql
-START TRANSACTION;
-
--- 精确到单个 IP（推荐，范围最小），也可用 CIDR 如 192.168.60.0/24
-UPDATE config_info
-SET `value` = '192.168.60.13', is_valid = 1, update_time = NOW()
-WHERE category = 'IP_WHITE_LIST' AND code = 'ip_white_list';
-
-UPDATE config_info_en
-SET `value` = '192.168.60.13', is_valid = 1, update_time = NOW()
-WHERE category = 'IP_WHITE_LIST' AND code = 'ip_white_list';
-
-COMMIT;
-```
-
-注意：
-- `config_info` 和 `config_info_en` **两张表都要改**，配置表按请求语言（locale）选取。
-- 白名单只接受 IP 或 CIDR，**不要**填完整 URL 或域名；端口不影响匹配。
-- **不要清空** `NETWORK_SEGMENT_BLACK_LIST`，用白名单显式放行即可。
-- 改完后确认 **console-backend 容器**能访问该端点。若报错随后变成 OpenAI 兼容性错误，
-  参见下一条「消耗 0 token」及模型校验对非流式响应结构的要求。
-
 ## 显示“消耗 0 token”调试成功的情况？
 
 通过open ai 的sdk调用，有的模型确实不返回token消耗，如下所示，usage为null。
@@ -56,9 +25,21 @@ COMMIT;
 - 使用宿主机的局域网 IP（如 192.168.x.x ）或 Docker 的特殊 DNS
 host.docker.internal （视 Docker 版本和系统而定）。
 
-2. 私有网段拦截：默认配置会禁止连接私有网段（如 192.168.x.x ）。如果遇到「URL validation
-failed」拦截，请按上文「添加本地模型报错」一条，把该 IP / CIDR 加入 `IP_WHITE_LIST` 白名单
-（`config_info` 与 `config_info_en` 两张表都要改），不要清空黑名单。
+2. 在模型管理中添加服务地址和模型 ID。OpenAI 兼容服务未启用认证时，选择“无需鉴权”。旧部署入口创建的记录随升级删除，如仍在使用对应的推理服务，请重新添加并在 Agent 或工作流中选用新记录。
+
+## 本地模型在宿主机上能调用，在 Astron Agent 中却连接失败？
+
+先在模型服务端确认实际监听地址、端口、模型 ID 和鉴权方式。Docker 部署时，容器里的 `localhost` 指向容器本身。请使用部署环境可达的服务名或地址，并仅向需要访问模型的服务开放相应端口。
+
+在模型管理中使用服务实际支持的 OpenAI 兼容地址测试连接。出现 401 或 403 时核对密钥和模型权限；出现 404 时核对 API 路径与模型 ID。连接测试通过后，在原工作流里重新选择保存的模型并运行一次，确认执行环境也能访问该地址。
+
+下面的 `TOOL_BUSINESS_NETWORKS` 设置用于 HTTP 工具和 MCP 服务。模型连接应从模型管理及推理服务配置排查。
+
+## 如何让 Agent 和工作流调用局域网的 HTTP 工具和 MCP 服务？
+
+部署时将承载业务工具的独立网段填入 Compose 的 `TOOL_BUSINESS_NETWORKS` 或 Helm 的 `coreLink.env.toolBusinessNetworks`，例如 `192.168.50.0/24`。填写实际路由可达的业务子网，并将平台控制面和管理服务放在该网段之外。多个网段用逗号分隔。
+
+有登记权限的成员在工具管理中填写业务 IP 或内部域名，保存后可以直接调试，并在 Agent 或工作流中选择该工具。域名由 Link 容器解析。HTTP 工具的路径、MCP 的服务发现和调用共用部署网段配置。普通模型的地址由模型执行服务访问。
 
 ## 图片理解/OCR 插件报错？
 
@@ -118,6 +99,6 @@ RAGFlow 是第三方组件，其内部并未兼容星火大模型（包括 embed
 - 临时方案：切换为不带长思考过程的模型（如 `deepseek-chat`）。
 - 也可关注并尝试调整 `CODE_EXEC_TIMEOUT_SEC` 配置，但核心侧的超时机制较难直接修改。
 
-## 开源版支持用第三方（如硅基流动）兼容接口做图像 / 视频生成吗？
+## 如何试用豆包 Seedream 等第三方生图模型？
 
-暂不支持。开源版的图像 / 视频生成能力目前主要依赖讯飞的付费资源包，尚不支持直接配置其他兼容接口。文本类模型不受此限制，任意 OpenAI 协议兼容模型均可接入。
+在「模型管理」中添加 OpenAI 兼容连接，用途选择「图像生成」，填写网关提供的 API 地址、模型 ID 和密钥。打开模型详情，输入图片描述并点击生成，结果会直接显示在试用区域。对于 Seedream，平台请求返回图片数据，可直接保存和预览。Agent 配置中绑定该模型后，可在对话中描述希望生成的图片。视频生成需要另外的服务接口。

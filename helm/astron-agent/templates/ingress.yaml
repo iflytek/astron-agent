@@ -1,4 +1,18 @@
 {{- if .Values.ingress.enabled -}}
+{{- $consoleApiPath := "/console-api(/|$)(.*)" -}}
+{{- $agentsApiPath := "/console-api/(agents(/|$).*)" -}}
+{{- $gatewayAuthDenyPath := "/console-api/internal/gateway/auth/workflow(/|$)(.*)" -}}
+{{- $artifactUploadDenyPath := "/console-api/workflow/artifacts/(internal|console)-upload(/|$)(.*)" -}}
+{{- $runtimeConfigDenyPath := "/console-api/skill-sandbox/internal-runtime-config(/|$)(.*)" -}}
+{{- $workflowInternalDenyPath := "/console-api/workflow/internal(/|$)(.*)" -}}
+{{- $agentInternalDenyPath := "/console-api/agents/internal(/|$)(.*)" -}}
+{{- $agentArtifactDenyPath := "/console-api/agents/artifacts/internal-upload(/|$)(.*)" -}}
+{{- range $path := list $gatewayAuthDenyPath $artifactUploadDenyPath $runtimeConfigDenyPath $agentInternalDenyPath $agentArtifactDenyPath $workflowInternalDenyPath -}}
+{{- if or (le (len $path) (len $consoleApiPath)) (le (len $path) (len $agentsApiPath)) -}}
+{{- fail "internal console API deny paths must remain longer than the Agent and generic API regexes so ingress-nginx orders them first" -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.consoleFrontend.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -14,11 +28,6 @@ metadata:
     nginx.ingress.kubernetes.io/proxy-body-size: "20m"
     nginx.ingress.kubernetes.io/ssl-redirect: "false"
     nginx.ingress.kubernetes.io/force-ssl-redirect: "false"
-    # Security headers
-    nginx.ingress.kubernetes.io/configuration-snippet: |
-      add_header X-Frame-Options "SAMEORIGIN" always;
-      add_header X-XSS-Protection "1; mode=block" always;
-      add_header X-Content-Type-Options "nosniff" always;
     {{- with .Values.ingress.annotations }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
@@ -50,6 +59,8 @@ spec:
                 port:
                   number: {{ $.Values.consoleFrontend.service.port }}
     {{- end }}
+{{- end }}
+{{- if .Values.consoleHub.enabled }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -58,6 +69,8 @@ metadata:
   labels:
     {{- include "astron-agent.labels" . | nindent 4 }}
   annotations:
+    # Other Ingresses on this host use regex rewrites; anchor every public API.
+    nginx.ingress.kubernetes.io/use-regex: "true"
     # SSE support for long-lived connections
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "1800"
@@ -65,14 +78,10 @@ metadata:
     nginx.ingress.kubernetes.io/proxy-body-size: "20m"
     nginx.ingress.kubernetes.io/ssl-redirect: "false"
     nginx.ingress.kubernetes.io/force-ssl-redirect: "false"
-    nginx.ingress.kubernetes.io/auth-url: "http://{{ include "astron-agent.fullname" . }}-console-hub.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.consoleHub.service.port }}/internal/gateway/auth/workflow"
+    nginx.ingress.kubernetes.io/auth-url: "http://{{ include "astron-agent.fullname" . }}-console-hub.{{ .Release.Namespace }}.svc.{{ .Values.global.clusterDomain }}:{{ .Values.consoleHub.service.port }}/internal/gateway/auth/workflow"
     nginx.ingress.kubernetes.io/auth-method: "GET"
-    nginx.ingress.kubernetes.io/auth-response-headers: "X-Consumer-Username"
-    nginx.ingress.kubernetes.io/configuration-snippet: |
-      proxy_set_header Authorization "";
-      add_header X-Frame-Options "SAMEORIGIN" always;
-      add_header X-XSS-Protection "1; mode=block" always;
-      add_header X-Content-Type-Options "nosniff" always;
+    # Overwrite spoofed service identity headers; auth must never return an internal key.
+    nginx.ingress.kubernetes.io/auth-response-headers: "X-Consumer-Username,X-Workflow-Gateway-Timestamp,X-Workflow-Gateway-Signature,X-Workflow-Internal-Key"
     {{- with .Values.ingress.annotations }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
@@ -95,31 +104,46 @@ spec:
     - host: {{ .host | quote }}
       http:
         paths:
-          - path: /workflow/v1/chat/completions
-            pathType: Exact
+          - path: "/agent/v1/chat/completions$"
+            pathType: ImplementationSpecific
             backend:
               service:
-                name: {{ include "astron-agent.fullname" $ }}-core-workflow
+                name: {{ include "astron-agent.fullname" $ }}-console-hub
                 port:
-                  number: {{ $.Values.coreWorkflow.service.port }}
-          - path: /workflow/v1/resume
-            pathType: Exact
+                  number: {{ $.Values.consoleHub.service.port }}
+          - path: "/workflow/v1/chat/completions$"
+            pathType: ImplementationSpecific
             backend:
               service:
-                name: {{ include "astron-agent.fullname" $ }}-core-workflow
+                name: {{ include "astron-agent.fullname" $ }}-console-hub
                 port:
-                  number: {{ $.Values.coreWorkflow.service.port }}
+                  number: {{ $.Values.consoleHub.service.port }}
+          - path: "/workflow/v1/resume$"
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: {{ include "astron-agent.fullname" $ }}-console-hub
+                port:
+                  number: {{ $.Values.consoleHub.service.port }}
+          - path: "/workflow/v1/stop$"
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: {{ include "astron-agent.fullname" $ }}-console-hub
+                port:
+                  number: {{ $.Values.consoleHub.service.port }}
     {{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: {{ include "astron-agent.fullname" . }}-console-api-chat
+  name: {{ include "astron-agent.fullname" . }}-console-api-agents
   labels:
     {{- include "astron-agent.labels" . | nindent 4 }}
   annotations:
     nginx.ingress.kubernetes.io/use-regex: "true"
-    nginx.ingress.kubernetes.io/rewrite-target: /chat-message/$2
+    # Capture the complete Agent path: the collection must stay /agents, not /agents/.
+    nginx.ingress.kubernetes.io/rewrite-target: /$1
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "1800"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "1800"
@@ -127,10 +151,6 @@ metadata:
     nginx.ingress.kubernetes.io/proxy-body-size: "20m"
     nginx.ingress.kubernetes.io/ssl-redirect: "false"
     nginx.ingress.kubernetes.io/force-ssl-redirect: "false"
-    nginx.ingress.kubernetes.io/configuration-snippet: |
-      add_header X-Frame-Options "SAMEORIGIN" always;
-      add_header X-XSS-Protection "1; mode=block" always;
-      add_header X-Content-Type-Options "nosniff" always;
     {{- with .Values.ingress.annotations }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
@@ -143,7 +163,7 @@ spec:
     - host: {{ .host | quote }}
       http:
         paths:
-          - path: /console-api/chat-message(/|$)(.*)
+          - path: {{ $agentsApiPath | quote }}
             pathType: ImplementationSpecific
             backend:
               service:
@@ -168,14 +188,6 @@ metadata:
     nginx.ingress.kubernetes.io/proxy-body-size: "20m"
     nginx.ingress.kubernetes.io/ssl-redirect: "false"
     nginx.ingress.kubernetes.io/force-ssl-redirect: "false"
-    nginx.ingress.kubernetes.io/configuration-snippet: |
-      add_header X-Frame-Options "SAMEORIGIN" always;
-      add_header X-XSS-Protection "1; mode=block" always;
-      add_header X-Content-Type-Options "nosniff" always;
-    nginx.ingress.kubernetes.io/server-snippet: |
-      location = /console-api/internal/gateway/auth/workflow {
-        return 404;
-      }
     {{- with .Values.ingress.annotations }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
@@ -188,7 +200,52 @@ spec:
     - host: {{ .host | quote }}
       http:
         paths:
-          - path: /console-api(/|$)(.*)
+          # ingress-nginx sorts regex locations by descending path length. These
+          # service-only paths are longer than both Agent and generic routes and
+          # terminate at a selectorless Service with no endpoints (HTTP 503).
+          - path: {{ $gatewayAuthDenyPath | quote }}
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: {{ include "astron-agent.fullname" $ }}-console-api-deny
+                port:
+                  number: 80
+          - path: {{ $artifactUploadDenyPath | quote }}
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: {{ include "astron-agent.fullname" $ }}-console-api-deny
+                port:
+                  number: 80
+          - path: {{ $runtimeConfigDenyPath | quote }}
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: {{ include "astron-agent.fullname" $ }}-console-api-deny
+                port:
+                  number: 80
+          - path: {{ $workflowInternalDenyPath | quote }}
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: {{ include "astron-agent.fullname" $ }}-console-api-deny
+                port:
+                  number: 80
+          - path: {{ $agentInternalDenyPath | quote }}
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: {{ include "astron-agent.fullname" $ }}-console-api-deny
+                port:
+                  number: 80
+          - path: {{ $agentArtifactDenyPath | quote }}
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: {{ include "astron-agent.fullname" $ }}-console-api-deny
+                port:
+                  number: 80
+          - path: {{ $consoleApiPath | quote }}
             pathType: ImplementationSpecific
             backend:
               service:
@@ -196,4 +253,5 @@ spec:
                 port:
                   number: {{ $.Values.consoleHub.service.port }}
     {{- end }}
+{{- end }}
 {{- end }}
